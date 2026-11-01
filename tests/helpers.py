@@ -51,8 +51,6 @@ RAW = textwrap.dedent("""\
     ```
     """)
 
-INDEX_LINE = "* [SDK のリンクに要るライブラリ](wiki/build/sdk-link.md) - SDK 3.2 の静的リンクには foo.lib と bar.lib が要る。\n"
-
 
 def run(*args: str, cwd: Path | None = None, stdin: str | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "GIT_CONFIG_NOSYSTEM": "1"}
@@ -87,11 +85,14 @@ class VaultCase(unittest.TestCase):
     def add_valid_page(self) -> None:
         self.write("wiki/build/sdk-link.md", PAGE)
         self.write("raw/2026-10-26-sdk-link.md", RAW)
-        self.write("index.md", self.read("index.md") + "\n" + INDEX_LINE)
 
     def lint(self, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
         vault = root or self.vault
         return run(sys.executable, str(vault / "scripts" / "wiki_lint.py"), "--root", str(vault), "--now", NOW, *args)
+
+    def update(self, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
+        vault = root or self.vault
+        return run(sys.executable, str(vault / "scripts" / "wiki_update.py"), "--root", str(vault), "--now", NOW, *args)
 
     def setup_script(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
         return run(sys.executable, str(self.vault / "scripts" / "setup.py"), *args, stdin=stdin)

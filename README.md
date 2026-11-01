@@ -7,6 +7,7 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 - スキルは Claude Code と GitHub Copilot CLI の両方で動く(同じプラグインのフォルダをそのまま入れる)
 - 根拠(`raw/`)とページ(`wiki/`)を分ける。根拠は足すだけで、変えない・消さない
 - 規約に沿っているかは、スクリプト(`wiki_lint.py`)が LLM を使わずに検査する
+- 一覧(`index.md`)と履歴(`log.md`)はスクリプト(`wiki_update.py`)が作る生成物で、git では管理しない
 - vault の場所は人ごとに違うので、作業ディレクトリのローカルな設定ファイル(`.llm-wiki.json`)で解決する。git で共有されるファイルにはパスを書かない
 
 ## 入っているもの
@@ -14,8 +15,8 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 | 場所 | 中身 | 使い方 |
 | --- | --- | --- |
 | `plugin/` | スキル 3 本(`wiki-query` / `wiki-ingest` / `wiki-lint`)のプラグイン | 自分の marketplace にコピーして登録する |
-| `vault-template/` | vault の雛形(規約・空の `wiki/` と `raw/`・点検・setup) | 丸ごと別の場所にコピーして、vault として使う |
-| `tests/` | `setup.py` と `wiki_lint.py` のテスト | このテンプレートを直すときに使う |
+| `vault-template/` | vault の雛形(規約・空の `wiki/` と `raw/`・点検・生成・setup) | 丸ごと別の場所にコピーして、vault として使う |
+| `tests/` | `setup.py`・`wiki_lint.py`・`wiki_update.py` のテスト | このテンプレートを直すときに使う |
 
 `vault-template/` の中身:
 
@@ -23,13 +24,13 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 | --- | --- |
 | `AGENTS.md` | 規約(ページと根拠の形、格納の条件、Query / Ingest / Lint の手順、git) |
 | `CLAUDE.md` | Claude Code 向けに `AGENTS.md` を読み込むだけのファイル |
-| `index.md` / `log.md` | 空の一覧と空の操作ログ(OKF の予約ファイル) |
 | `wiki/` / `raw/` | 空(ページと根拠はここに増えていく) |
 | `setup.bat` / `setup.sh` | 作業ディレクトリと紐づける(下記)。`setup.bat` はダブルクリックで動く |
 | `wiki-lint.bat` | 機械の点検をダブルクリックで実行する |
-| `scripts/setup.py` / `scripts/wiki_lint.py` | 上の 2 つの本体 |
+| `update.bat` | `index.md` と `log.md` をダブルクリックで作り直す |
+| `scripts/setup.py` / `scripts/wiki_lint.py` / `scripts/wiki_update.py` | 上の 3 つの本体 |
 | `scripts/llm-wiki.schema.json` | `.llm-wiki.json` の JSON Schema(エディタの補完と検査に使われる) |
-| `.githooks/pre-push` | push の前に機械の点検を走らせる |
+| `.githooks/` | push の前に機械の点検を走らせる(`pre-push`)。コミット・merge・checkout・rebase のあとに `index.md` と `log.md` を作り直す(`post-*`) |
 | `.gitlab-ci.yml` | GitLab の MR と既定ブランチへの push で機械の点検を走らせる |
 
 必要なもの: git と Python 3.9 以上(標準ライブラリだけで動く)。
@@ -105,7 +106,7 @@ setup が作業ディレクトリに書くもの:
 | `CLAUDE.md` | 無ければ `@AGENTS.md` の 1 行で作る。あって `AGENTS.md` を読み込んでいなければ、その行を足す | 管理する |
 | `.github/copilot-instructions.md` | すでにあるときだけ、同じ節を書く | 管理する |
 
-あわせて、vault が git のリポジトリなら、vault で push 前の点検を有効にする(`git config --local core.hooksPath .githooks`)。
+あわせて、vault が git のリポジトリなら、vault でフックを有効にし(`git config --local core.hooksPath .githooks`)、`index.md` と `log.md` を作る。
 
 - 何度実行しても同じ結果になる。節はマーカー(`<!-- llm-wiki:begin -->` 〜 `<!-- llm-wiki:end -->`)の間だけを書き換える。既存のファイルの残りの部分・改行コード・BOM は変えない。
 - Copilot CLI と Copilot のクラウドエージェントは `AGENTS.md` を直接読む。Claude Code は `CLAUDE.md` 経由で読む。`.github/copilot-instructions.md` は Copilot のどの面(VS Code・Visual Studio を含む)でも読まれる最も互換の高い場所なので、`AGENTS.md` の読み方が面によって違うのが気になるときは `--copilot-instructions` を付けて、そちらにも書く。
@@ -140,7 +141,7 @@ push は人が行う。
 OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶための公開仕様(Google Cloud、Apache 2.0)。この vault は OKF の適合条件を満たすので、OKF を読めるほかのツールにもそのまま渡せる。
 
 - 予約ファイル(`index.md`・`log.md`)以外のすべての `.md` が、`type` を持つ frontmatter を持つ。ページは `Finding`、根拠は `Evidence`、規約は `Schema`。
-- `index.md` は `* [題名](パス) - 説明` の一覧、`log.md` は `## YYYY-MM-DD` の見出しで新しいものを上に積む。
+- `index.md` は見出しの下の `* [題名](パス) - 説明` の一覧、`log.md` は `## YYYY-MM-DD` の見出しで新しいものが上。OKF はどちらも任意とし、`index.md` の自動生成を認めている(§8, §9)ので、git で管理しない生成物にしている。ほかのツールに渡す前に `wiki_update.py` を実行すれば、両方が揃った形で渡せる。
 - ページの `sources`(根拠)、`generated`(誰がいつ書いたか)、`verified`(誰がいつ確かめたか)、`status`、`stale_after` は OKF の項目をそのまま使う。人が根拠と突き合わせたページには `verified` に `human:<名前>` が入り、OKF の「人がレビュー済み」になる。
 - この規約が足しているのは、確度(`confidence: ◎ / ○`)、最初に書いた日(`created`)、根拠ファイルの `date`・`kind`・`watch`。OKF は知らないキーを無視してよいと決めているので、ほかのツールでも読める。
 - ページ同士は `[[ページ名]]` でなく、Markdown のリンク(相対パス)でつなぐ。
@@ -153,11 +154,40 @@ OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶ
 
 1. `vault-template/` から非公開のリポジトリを作る。各自は好きな場所に clone してよい。
 2. 各自が自分の clone で setup を実行し、作業リポジトリと紐づける。**vault の名前は全員で揃える**(`--id <名前>`)。作業リポジトリの `AGENTS.md` の節には名前だけが入るので、それをコミットして共有できる。`.llm-wiki.json` は各自の手元にだけ置かれる。
-3. vault の `AGENTS.md` の「git」の「書き込むブランチ」の行を、`ingest/<YYYY-MM-DD>-<短い名前>` のブランチを切る形に書き換える(規約の変更として `log.md` に `**Schema**` の項目で残す)。エージェントはそのブランチにコミットし、push と MR は本人が行う。マージは決めた人(リーダー)だけが行う。未マージのブランチは他の人のエージェントに読まれないので、確認前の知見が次の回答の根拠になることはない。
+3. vault の `AGENTS.md` の「git」の「書き込むブランチ」の行を、`ingest/<YYYY-MM-DD>-<短い名前>` のブランチを切る形に書き換える(`schema: ` で始まるコミットにする)。エージェントはそのブランチにコミットし、push と MR は本人が行う。マージは決めた人(リーダー)だけが行う。未マージのブランチは他の人のエージェントに読まれないので、確認前の知見が次の回答の根拠になることはない。
 4. 話題の範囲が複数あるなら、`wiki/` と `raw/` をドメインのサブフォルダで分ける(例: `wiki/common/`、`wiki/plan-a/`)。
 5. 題材のリポジトリのファイルを根拠にしたページは、`watch` で「要再確認」が出る。移植や改修の途中は題材が毎日変わるので、**CI では `--fail-on-stale` を付けず警告のままにし**、週 1 回の見直しで取り直す。`wiki-lint.repos.json` は各自の手元にだけ置く(CI には題材リポジトリが無いので、`watch` は手元でだけ確かめられる)。
-6. 題材が Shift-JIS(CP932)のソースなら、`raw/` に抜粋を写すときに UTF-8 へ変換する。機械の点検は UTF-8 で読めないファイルをエラーにする。
-7. 確度は規約どおり ◎ と ○ の 2 段階だけにし、推定のラベルを足さない。
+6. MR を squash してマージするなら、squash したコミットの件名を `ingest: ...` の形にし、本文の `- 見送り: ...` の行を残す(`log.md` はこのコミットから作られる)。merge コミットでマージするなら、そのままブランチのコミットが載る。
+7. 題材が Shift-JIS(CP932)のソースなら、`raw/` に抜粋を写すときに UTF-8 へ変換する。機械の点検は UTF-8 で読めないファイルをエラーにする。
+8. 確度は規約どおり ◎ と ○ の 2 段階だけにし、推定のラベルを足さない。
+
+## index.md と log.md の生成(wiki_update.py)
+
+`index.md` と `log.md` は手で書かず、スクリプトが毎回まるごと作る。git では管理しない(`.gitignore` 済み)ので、差分やマージの衝突が起きない。
+
+| ファイル | 元になるもの | 見やすくしている点 |
+| --- | --- | --- |
+| `index.md` | `wiki/` のページの frontmatter | 先頭に件数(確度・`draft`・`deprecated`・要再確認)とタグの集計。`wiki/` 直下のフォルダごとに、各ページの確度・`status`・更新日・タグを説明の下の行に出す |
+| `log.md` | `ingest: ` / `lint: ` / `schema: ` で始まるコミット | 日付ごとにまとめ、種類・時刻・要旨・コミット、作成・更新・削除したページへのリンク、コミット本文の `- ` の行を出す |
+
+```markdown
+## build
+
+* [SDK のリンクに要るライブラリ](wiki/build/sdk-link.md) - SDK 3.2 の静的リンクには foo.lib と bar.lib が要る。
+  * ◎ / stable / 更新 2026-10-26 / #build #sdk
+```
+
+作り直すタイミング:
+
+- setup が有効にするフックが、コミット・merge(pull)・checkout・rebase のあとに実行する。
+- スキルが、vault を読む前に実行する。
+- 手で実行するなら、vault の `update.bat` をダブルクリックするか、vault で次を実行する。
+
+```bash
+python scripts/wiki_update.py
+```
+
+見送りの記録はコミットの本文に書く(`- 見送り: 〇〇 — 裏取りが無い`)。ページを 1 つも書かなかった Ingest は `git commit --allow-empty` で記録する。履歴から作るので、コミットを書き換えると `log.md` も変わる(以前の「足すだけ」の点検は、git の履歴そのものに任せている)。
 
 ## 機械の点検(wiki_lint.py)
 
@@ -175,17 +205,16 @@ python scripts/wiki_lint.py
 | エラー | ページの frontmatter: `title`・`description`・`created`・`generated`・`verified`・`confidence`・`sources` が揃っていない、日時が時差つきの ISO 8601 でない、書き手の形が違う、`confidence` が ◎ か ○ でない、`status` の値が違う |
 | エラー | `sources` が空、`/raw/` の外を挙げている、挙げた根拠ファイルが無い、`id` が重なっている、脚注 `[^id]` に対応する `id` が無い |
 | エラー | 見出しか **要点** が無い、推定のラベル(△ ▲)がある、`[[リンク]]` の形がある、リンク先が無い・バンドルの外 |
-| エラー | `index.md` に載っていないページ・二重に載っているページ・無いファイルへの行がある、ルート以外の `index.md` に frontmatter がある |
-| エラー | `log.md` の日付の見出しが `## YYYY-MM-DD` でない・新しい順でない・同じ日付が 2 回ある、項目が `* **Ingest\|Lint\|Schema** HH:MM 要旨` でない |
+| エラー | 生成物の `index.md`・`log.md` が git で管理されている、ルート以外に置かれている |
 | エラー | 根拠ファイルの `type` が `Evidence` でない、`date`・`kind`・`watch` の形が違う |
-| エラー | 既存の根拠ファイルが変わった・消えた、`log.md` の既存の行が変わった・消えた(比べる相手があるときだけ。下記) |
+| エラー | 既存の根拠ファイルが変わった・消えた(比べる相手があるときだけ。下記) |
 | エラー | 認証情報らしき文字列(API キー・トークン・秘密鍵)がある、UTF-8 で読めないファイルがある |
 | 警告 | 要再確認: `watch` に書いた題材のファイルが記録したコミット以降に変わった、`stale_after` を過ぎた(`--fail-on-stale` でエラーにできる) |
 | 警告 | `watch` を確かめられない: 題材の場所が git のリポジトリでない、コミットが無い、そのコミットにパスが無い |
-| 警告 | 見出しが `title` と違う、`index.md` の題名・説明がページと違う・行の形が違う、`okf_version` が無い、ファイル名が別のフォルダと重なっている、孤立ページ、どのページにも引用されていない根拠ファイル、`log.md` のその日の時刻が新しい順でない、規約が変わったのに `log.md` に記録が無い |
+| 警告 | 見出しが `title` と違う、ファイル名が別のフォルダと重なっている、孤立ページ、どのページにも引用されていない根拠ファイル、規約が変わったのに `schema: ` のコミットになっていない |
 | 情報 | 未解決の矛盾(`> ⚠️ 矛盾:`)があるページ、廃止(`deprecated`)のページへのリンク、確かめられなかった項目 |
 
-**比べる相手**: 根拠が「足すだけ」、`log.md` が「既存の行を変えない」になっているかは、過去のコミットと比べて確かめる。
+**比べる相手**: 根拠が「足すだけ」になっているか、規約の変更が `schema: ` のコミットになっているかは、過去のコミットと比べて確かめる。
 
 - 手元で実行したとき: upstream(push 先のブランチ)と、作業ツリー(未コミットの変更を含む)を比べる。upstream が無ければ確かめない。
 - pre-push: 送り先にすでにあるコミットと、push するコミットを比べる。新しいブランチなら、送り先の既定ブランチ(`refs/remotes/<リモート>/HEAD`)と比べる。それも無いとき(空のリモートへの最初の push)は確かめない。
@@ -209,7 +238,9 @@ python scripts/wiki_lint.py
 
 ## 前の形の vault から移る
 
-`[[ページ名]]` のリンクや `created` / `updated` だけの frontmatter を使っていた前の形の vault は、この点検でエラーになる。移るときは、新しい `AGENTS.md` と `scripts/` を vault に写し、点検のエラーを 1 つずつ直す(ページに `type`・`title`・`description`・`generated`・`verified`・`confidence` を足す、`sources` を `{ id, resource: /raw/... }` の形にする、リンクを Markdown のリンクにする、`index.md` と `log.md` を新しい形にする)。`log.md` の書き換えは既存の行の変更になるので、移る操作のコミットだけは、点検の履歴の比較(pre-push)を通らない。そのコミットは人が確かめて push する。
+`[[ページ名]]` のリンクや `created` / `updated` だけの frontmatter を使っていた前の形の vault は、この点検でエラーになる。移るときは、新しい `AGENTS.md` と `scripts/` を vault に写し、点検のエラーを 1 つずつ直す(ページに `type`・`title`・`description`・`generated`・`verified`・`confidence` を足す、`sources` を `{ id, resource: /raw/... }` の形にする、リンクを Markdown のリンクにする)。
+
+`index.md` と `log.md` を git で管理していた vault は、新しい `.gitignore`・`.githooks/`・`update.bat` も写し、`git rm --cached index.md log.md` で管理から外して `update.bat` を実行する。以前の `log.md` の内容のうち、コミットから作れない行(見送りなど)は生成後の `log.md` には載らず、git の履歴にだけ残る。
 
 ## このテンプレートを直す
 

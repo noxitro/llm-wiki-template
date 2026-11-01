@@ -2,7 +2,7 @@
 wiki-lint:
   image: python:3.12
   variables:
-    GIT_DEPTH: "0" # raw/ と log.md を比べる相手のコミットまで取る
+    GIT_DEPTH: "0" # raw/ と規約を比べる相手のコミットまで取る
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       variables:

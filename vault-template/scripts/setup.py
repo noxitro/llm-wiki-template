@@ -8,7 +8,8 @@
 - `CLAUDE.md`: 無ければ `@AGENTS.md` の 1 行で作る。あって AGENTS.md を読み込んでいなければ、その行を足す
 - `.github/copilot-instructions.md`: すでにあるときだけ、同じ節を書く(`--copilot-instructions` で新しく作る)
 
-あわせて、vault が git のリポジトリなら push 前の点検(.githooks)を有効にする。
+あわせて、vault が git のリポジトリなら .githooks(push 前の点検、index.md と log.md の生成)を有効にし、
+index.md と log.md を作る。
 
     python scripts/setup.py <作業ディレクトリ>            # 紐づける
     python scripts/setup.py <作業ディレクトリ> --unlink   # 紐づけを外す
@@ -52,7 +53,7 @@ def slug(name: str) -> str:
 
 
 def is_vault(path: Path) -> bool:
-    return all((path / name).is_file() for name in ("AGENTS.md", "index.md", "log.md"))
+    return all((path / name).is_file() for name in ("AGENTS.md", "scripts/wiki_update.py"))
 
 
 def posix(path: Path) -> str:
@@ -71,7 +72,7 @@ def render_block(config: dict) -> str:
 この作業ディレクトリは LLM Wiki の vault {names} を使う。
 
 - vault の場所は、このフォルダの `{CONFIG_NAME}` の `vaults.<名前>.path` にある(各自の手元にだけある。git では管理しない)。ファイルが無い・名前が無いときは、推測で探さず、vault のフォルダで `setup` を実行して紐づけるよう人に伝える。
-- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、まず vault の `index.md` を読む。該当するページがあれば精読して前提にし、ページの題名を出典として挙げる。該当が無ければ何も言わずに続ける。
+- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、まず vault の `index.md` を読む(git で管理しない生成物なので、無ければ vault で `python scripts/wiki_update.py` を実行する)。該当するページがあれば精読して前提にし、ページの題名を出典として挙げる。該当が無ければ何も言わずに続ける。
 - 書き込みは、人が「wiki に取り込んで」「格納する知見はある?」「wiki を点検して」と頼んだときだけ行う。規約は vault の `AGENTS.md` にある。push はしない。
 {END}
 """
@@ -172,19 +173,27 @@ def ensure_claude_import(work: Path, plan: Plan) -> None:
 def enable_hooks(plan: Plan) -> None:
     top = git(VAULT_ROOT, "rev-parse", "--show-toplevel")
     if top.returncode != 0 or Path(top.stdout.strip()).resolve() != VAULT_ROOT:
-        plan.note(f"情報      vault({VAULT_ROOT})が git のリポジトリのルートでないので、push 前の点検は設定していない(git init の後に setup をもう一度実行する)")
+        plan.note(f"情報      vault({VAULT_ROOT})が git のリポジトリのルートでないので、.githooks は設定していない(git init の後に setup をもう一度実行する)")
         return
     # 全体設定(--global)の hooksPath は、vault のリポジトリ単位の設定で上書きしてよい
     current = git(VAULT_ROOT, "config", "--local", "--get", "core.hooksPath").stdout.strip()
     if current == ".githooks":
-        plan.note("変更なし  vault の push 前の点検(core.hooksPath)")
+        plan.note("変更なし  vault の .githooks(core.hooksPath)")
         return
     if current:
-        plan.note(f"警告      vault の core.hooksPath が {current} になっているので変えていない(.githooks/pre-push を手で組み込む)")
+        plan.note(f"警告      vault の core.hooksPath が {current} になっているので変えていない(.githooks の中身を手で組み込む)")
         return
-    plan.note("設定      vault の push 前の点検(git config --local core.hooksPath .githooks)")
+    plan.note("設定      vault の .githooks(git config --local core.hooksPath .githooks)")
     if not plan.dry_run:
         git(VAULT_ROOT, "config", "--local", "core.hooksPath", ".githooks")
+
+
+def generate(plan: Plan) -> None:
+    plan.note("生成      vault の index.md と log.md(scripts/wiki_update.py)")
+    if not plan.dry_run:
+        done = subprocess.run([sys.executable, str(VAULT_ROOT / "scripts" / "wiki_update.py")], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if done.returncode != 0:
+            raise SetupError(f"index.md と log.md を作れなかった: {done.stderr.strip()}")
 
 
 def link(work: Path, vault_id: str, make_default: bool, copilot: bool, plan: Plan) -> None:
@@ -213,6 +222,7 @@ def link(work: Path, vault_id: str, make_default: bool, copilot: bool, plan: Pla
     else:
         plan.note(f"情報      {copilot_path} が無いので作っていない(VS Code の Copilot にも読ませるなら --copilot-instructions)")
     enable_hooks(plan)
+    generate(plan)
 
 
 def unlink(work: Path, vault_id: str, plan: Plan) -> None:
@@ -262,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8")
     if not is_vault(VAULT_ROOT):
-        print(f"vault のルートでない({VAULT_ROOT} に AGENTS.md・index.md・log.md が揃っていない)", file=sys.stderr)
+        print(f"vault のルートでない({VAULT_ROOT} に AGENTS.md と scripts/wiki_update.py が揃っていない)", file=sys.stderr)
         return 2
     work = args.work
     if work is None:
