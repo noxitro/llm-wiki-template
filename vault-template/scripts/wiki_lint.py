@@ -46,6 +46,29 @@ FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\](?!:)")
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]\s]+)\]:")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
+SETTINGS_NAME = "llm-wiki.vault.json"
+ROLES = ("public", "personal")
+APPROVALS = ("auto", "human")
+SUBMITS = ("merge-request", "push", "none")
+SCOPE_KINDS = ("project", "role")
+SCOPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# 設定ファイルが無い vault(前の形)は、前と同じ動き(人の承認・push しない・昇格の条件なし)にする
+DEFAULT_SETTINGS = {
+    "role": "public",
+    "approval": "human",
+    "submit": "none",
+    "promote": {"min_verifications": 1},
+    "max_changed_pages": None,
+    "scopes": {"project": {}, "role": {}},
+}
+
+# public の vault に書かない個人の情報(ローカルのユーザーフォルダ・メールアドレス)
+PERSONAL_PATTERNS = [
+    ("ローカルのユーザーフォルダ", re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+(?!(?:public|default|all users)(?:[\\/]|$))[^\\/\s<>\"'`*%$({]+")),
+    ("ローカルのユーザーフォルダ", re.compile(r"(?<![\w.~])/(?:home|Users)/(?!(?:runner|user|username|shared)(?:/|$))[^/\s<>\"'`*%$({]+")),
+    ("メールアドレス", re.compile(r"(?<![\w.+-])(?!git@)[\w.+-]+@(?!example\.(?:com|org|net)\b)(?![\w.-]*noreply)[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b")),
+]
+
 SECRET_PATTERNS = [
     ("AWS アクセスキー", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("GitHub トークン", re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,})")),
@@ -343,6 +366,66 @@ def parse_date(value) -> dt.date | None:
         return None
 
 
+def load_settings(root: Path) -> tuple[dict, list[str]]:
+    """vault の設定(llm-wiki.vault.json)を読み、(既定で埋めた設定, 誤りの一覧) を返す。"""
+    settings = json.loads(json.dumps(DEFAULT_SETTINGS))
+    path = root / SETTINGS_NAME
+    if not path.is_file():
+        return settings, []
+    try:
+        data = json.loads(read_text(path))
+    except json.JSONDecodeError as exc:
+        return settings, [f"JSON として読めない: {exc}"]
+    if not isinstance(data, dict):
+        return settings, ["{ ... } の形でない"]
+    errors = []
+
+    def choice(key: str, values: tuple[str, ...]) -> None:
+        if key in data:
+            if data[key] in values:
+                settings[key] = data[key]
+            else:
+                errors.append(f"{key} が {' / '.join(values)} のどれでもない: {data[key]}")
+
+    choice("role", ROLES)
+    choice("approval", APPROVALS)
+    choice("submit", SUBMITS)
+    promote = data.get("promote", {})
+    minimum = promote.get("min_verifications", 1) if isinstance(promote, dict) else None
+    if isinstance(minimum, int) and not isinstance(minimum, bool) and minimum >= 1:
+        settings["promote"] = {"min_verifications": minimum}
+    else:
+        errors.append(f"promote.min_verifications が 1 以上の整数でない: {minimum if minimum is not None else promote}")
+    limit = data.get("max_changed_pages")
+    if limit is None or (isinstance(limit, int) and not isinstance(limit, bool) and limit >= 1):
+        settings["max_changed_pages"] = limit
+    else:
+        errors.append(f"max_changed_pages が 1 以上の整数か null でない: {limit}")
+    scopes = data.get("scopes", {})
+    seen: dict[str, str] = {}
+    if not isinstance(scopes, dict):
+        errors.append("scopes が { project: {...}, role: {...} } の形でない")
+        scopes = {}
+    for kind, names in scopes.items():
+        if kind not in SCOPE_KINDS:
+            errors.append(f"scopes の種類が {' / '.join(SCOPE_KINDS)} のどれでもない: {kind}")
+            continue
+        if not isinstance(names, dict):
+            errors.append(f"scopes.{kind} が {{ 名前: 説明 }} の形でない")
+            continue
+        for name, description in names.items():
+            if not SCOPE_NAME_RE.match(name):
+                errors.append(f"scopes.{kind} の名前は英小文字・数字・- だけにする(ページのタグに使う): {name}")
+            elif name in seen:
+                errors.append(f"scope「{name}」が scopes.{seen[name]} と scopes.{kind} の両方にある")
+            elif not isinstance(description, str):
+                errors.append(f"scopes.{kind}.{name} の説明が文字列でない")
+            else:
+                seen[name] = kind
+                settings["scopes"][kind][name] = description
+    return settings, errors
+
+
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "-c", "core.quotepath=false", "-C", str(root), *args],
@@ -436,7 +519,22 @@ def check_actor_events(rel: str, key: str, value, report: Report, required: bool
     return times
 
 
-def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stale: bool, report: Report):
+def check_promotion(rel: str, fm: dict, source_ids: set[str], minimum: int, report: Report) -> None:
+    """verified の evidence が sources の id を指しているか、stable に要る確認の件数があるかを確かめる。"""
+    evidence = set()
+    for event in as_list(fm.get("verified")):
+        if not isinstance(event, dict) or "evidence" not in event:
+            continue
+        if event["evidence"] in source_ids:
+            evidence.add(event["evidence"])
+        else:
+            report.add(ERROR, rel, f"verified.evidence が sources の id を指していない: {event['evidence']}")
+    if minimum >= 2 and fm.get("status", "stable") == "stable" and len(evidence) < minimum:
+        report.add(ERROR, rel, f"stable(status の省略を含む)には、別々の根拠で確かめた記録(verified の evidence)が {minimum} 件要る"
+                               f"(今は {len(evidence)} 件)。足りないうちは status: draft にする")
+
+
+def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stale: bool, settings: dict, report: Report):
     """ページを点検し、(ページの rel → Doc, raw の rel → 引用しているページ) を返す。"""
     pages = {rel: doc for rel, doc in docs.items() if rel.startswith("wiki/") and doc.path.name not in RESERVED}
     stems: dict[str, str] = {}
@@ -504,6 +602,8 @@ def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stal
                 report.add(ERROR, rel, f"sources の根拠ファイルが無い: {resource}")
             else:
                 cited[resource.lstrip("/")].append(rel)
+        if fm:
+            check_promotion(rel, fm, source_ids, settings["promote"]["min_verifications"], report)
 
         lines = prose_lines(doc)
         heading = next((line[2:].strip() for _, line in lines if line.startswith("# ")), None)
@@ -624,8 +724,9 @@ def check_watches(watches, cited, repos_path: Path, fail_on_stale: bool, report:
             report.add(WARN, where, f"差分を取れない: {diff.stderr.strip()}")
 
 
-def check_history(root: Path, base: str | None, head: str | None, require: bool, report: Report) -> None:
-    """raw/ が足すだけになっているか、規約の変更が schema: のコミットになっているかを、base と比べて確かめる。"""
+def check_history(root: Path, base: str | None, head: str | None, require: bool, max_pages: int | None, report: Report) -> None:
+    """raw/ が足すだけになっているか、変わったページが上限を超えていないか、規約の変更が schema: のコミットになっているかを、
+    base と比べて確かめる。"""
     skipped = ERROR if require else INFO
     if git(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
         report.add(skipped, "", "git の作業ツリーとして読めないので、raw/ と規約の履歴は確かめていない")
@@ -654,6 +755,16 @@ def check_history(root: Path, base: str | None, head: str | None, require: bool,
             kind = "消されている" if status.startswith("D") else "変えられている"
             report.add(ERROR, path, f"既存の根拠ファイルが{kind}(raw/ は足すだけ。取り直した根拠は新しいファイルにする)")
 
+    if max_pages:
+        changed = git(root, "diff", "--name-only", "--no-renames", "--relative", "-z", merge_base, *target, "--", "wiki/")
+        pages = {path for path in changed.stdout.split("\0") if path.endswith(".md")}
+        if not head:  # 作業ツリーと比べるときは、まだ git に足していないページも数える
+            untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", "wiki/")
+            pages |= {path for path in untracked.stdout.split("\0") if path.endswith(".md")}
+        if len(pages) > max_pages:
+            report.add(ERROR, "", f"1 回で変わったページが {len(pages)} 件ある(上限 {max_pages} 件。{SETTINGS_NAME} の max_changed_pages)。"
+                                  "分けて出すか、人が中身を確かめてから上限を上げる")
+
     if git(root, "diff", "--quiet", merge_base, *target, "--", "AGENTS.md").returncode == 1:
         subjects = git(root, "log", "--format=%s", f"{merge_base}..{head or 'HEAD'}", "--", "AGENTS.md").stdout
         if not any(line.startswith("schema: ") for line in subjects.split("\n")):
@@ -666,6 +777,21 @@ def check_secrets(docs: dict[str, Doc], report: Report) -> None:
             for label, pattern in SECRET_PATTERNS:
                 if pattern.search(line):
                     report.add(ERROR, f"{rel}:{number}", f"認証情報らしき文字列({label})がある。伏せ字にする(raw/ の場合は人に相談する)")
+
+
+def check_personal_info(docs: dict[str, Doc], settings: dict, report: Report) -> None:
+    """public の vault の wiki/ と raw/ に、個人の情報(ユーザーフォルダ・メールアドレス)が無いかを確かめる。"""
+    if settings["role"] != "public":
+        return
+    for rel, doc in docs.items():
+        if not rel.startswith(("wiki/", "raw/")):
+            continue
+        for number, line in enumerate(read_text(doc.path).split("\n"), start=1):
+            for label, pattern in PERSONAL_PATTERNS:
+                match = pattern.search(line)
+                if match:
+                    report.add(ERROR, f"{rel}:{number}", f"個人の情報らしき文字列({label}: {match.group(0)})がある。public の vault には書かない"
+                                                         "(<ユーザー> などに置き換えるか、その人だけに当てはまるなら personal の vault に書く)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -691,18 +817,22 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     report = Report()
+    settings, errors = load_settings(root)
+    for message in errors:
+        report.add(ERROR, SETTINGS_NAME, message)
     files = bundle_files(root)
     check_encoding(root, files, report)
     docs = {doc.rel: doc for doc in (load_doc(root, path) for path in files)}
     check_conformance(docs, report)
-    pages, cited = check_pages(root, docs, now, args.fail_on_stale, report)
+    pages, cited = check_pages(root, docs, now, args.fail_on_stale, settings, report)
     check_generated(root, docs, report)
     watches = check_raw(docs, cited, report)
     check_watches(watches, cited, args.repos or root / "wiki-lint.repos.json", args.fail_on_stale, report)
-    check_history(root, args.base or None, args.head or None, args.require_history, report)
+    check_history(root, args.base or None, args.head or None, args.require_history, settings["max_changed_pages"], report)
     check_secrets(docs, report)
+    check_personal_info(docs, settings, report)
 
-    print(f"wiki: {root}  ページ {len(pages)} 件(OKF v{OKF_VERSION})")
+    print(f"wiki: {root}  ページ {len(pages)} 件(OKF v{OKF_VERSION}、{settings['role']})")
     report.print()
     return 1 if report.count(ERROR) else 0
 

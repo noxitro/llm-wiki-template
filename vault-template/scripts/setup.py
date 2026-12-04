@@ -4,6 +4,7 @@
 作業ディレクトリに次を書く。
 
 - `.llm-wiki.json`: vault の名前 → この PC での場所。人ごとに違うので git では管理しない(.git/info/exclude に足す)
+- `.llm-wiki.project.json`: このプロジェクトが使う public の vault の名前と scope。git で共有する(public の vault のときだけ)
 - `AGENTS.md` の llm-wiki の節: この作業ディレクトリが使う vault の名前と、参照・書き込みの決まり(パスは含まない)
 - `CLAUDE.md`: 無ければ `@AGENTS.md` の 1 行で作る。あって AGENTS.md を読み込んでいなければ、その行を足す
 - `.github/copilot-instructions.md`: すでにあるときだけ、同じ節を書く(`--copilot-instructions` で新しく作る)
@@ -11,8 +12,14 @@
 あわせて、vault が git のリポジトリなら .githooks(push 前の点検、index.md と log.md の生成)を有効にし、
 index.md と log.md を作る。
 
-    python scripts/setup.py <作業ディレクトリ>            # 紐づける
-    python scripts/setup.py <作業ディレクトリ> --unlink   # 紐づけを外す
+ほかに、人ごとの設定(`~/.llm-wiki.json`)として、担当の scope と personal の vault を登録する。
+personal の vault が無ければ、この vault の規約とスクリプトから作る。
+
+    python scripts/setup.py <作業ディレクトリ>                          # 紐づける
+    python scripts/setup.py <作業ディレクトリ> --scope unity           # プロジェクトの scope も決める
+    python scripts/setup.py --my-scope ta --personal D:/wiki/personal  # 担当の scope と personal の vault
+    python scripts/setup.py --show <作業ディレクトリ>                   # スキルが読む、まとめた設定を JSON で出す
+    python scripts/setup.py <作業ディレクトリ> --unlink                 # 紐づけを外す
 
 標準ライブラリだけで動く(Python 3.9 以上)。終了コード: 0 = 成功 / 1 = 失敗 / 2 = 使い方の誤り
 """
@@ -20,10 +27,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from wiki_lint import SETTINGS_NAME, load_settings
 
 CONFIG_NAME = ".llm-wiki.json"
 SCHEMA_NAME = "llm-wiki.schema.json"
@@ -32,6 +43,19 @@ END = "<!-- llm-wiki:end -->"
 BLOCK_RE = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", re.S)
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 CLAUDE_IMPORT = "@AGENTS.md"
+PROJECT_NAME = ".llm-wiki.project.json"
+PERSONAL_ID = "personal"
+# personal の vault を作る・揃えるときに写すもの(ページ・根拠・vault の設定・CI は写さない)
+SHARED_FILES = ("AGENTS.md", "CLAUDE.md", ".gitignore", ".gitattributes", "setup.bat", "setup.sh", "update.bat", "wiki-lint.bat")
+SHARED_DIRS = ("scripts", ".githooks")
+PERSONAL_SETTINGS = {
+    "$schema": "./scripts/llm-wiki.vault.schema.json",
+    "role": "personal",
+    "approval": "auto",
+    "submit": "none",
+    "promote": {"min_verifications": 1},
+    "max_changed_pages": None,
+}
 
 VAULT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,11 +93,12 @@ def render_block(config: dict) -> str:
 
 <!-- この節は LLM Wiki の setup が書く。手で直さない(外すときは vault で setup --unlink)。 -->
 
-この作業ディレクトリは LLM Wiki の vault {names} を使う。
+この作業ディレクトリは LLM Wiki の vault {names} を使う。プロジェクトの scope は `{PROJECT_NAME}`(共有)に、vault の手元の場所は `{CONFIG_NAME}` と `~/{CONFIG_NAME}`(各自。git で管理しない)にある。
 
-- vault の場所は、このフォルダの `{CONFIG_NAME}` の `vaults.<名前>.path` にある(各自の手元にだけある。git では管理しない)。ファイルが無い・名前が無いときは、推測で探さず、vault のフォルダで `setup` を実行して紐づけるよう人に伝える。
-- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、まず vault の `index.md` を読む(git で管理しない生成物なので、無ければ vault で `python scripts/wiki_update.py` を実行する)。該当するページがあれば精読して前提にし、ページの題名を出典として挙げる。該当が無ければ何も言わずに続ける。
-- 書き込みは、人が「wiki に取り込んで」「格納する知見はある?」「wiki を点検して」と頼んだときだけ行う。規約は vault の `AGENTS.md` にある。push はしない。
+- 使う vault・場所・scope は推測せず、どれかの vault で `python <vault>/scripts/setup.py --show <この作業ディレクトリ>` を実行して確かめる。紐づいていなければ、人に `/wiki-setup` を勧める。
+- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、public と personal の vault の `index.md` を、scope のタグが付いたページ(と scope のタグが無いページ)を優先して読む。該当があれば精読して前提にし、vault の名前とページの題名を出典として挙げる。無ければ何も言わずに続ける。
+- 書き込みの規約は vault の `AGENTS.md` にある。vault の設定 `approval` が `auto` なら、作業の区切りで Ingest と Verify を承認を待たずに行い、手元にコミットする。`human` なら人に頼まれたときだけ行う。
+- 外へ出す(push・MR)のは、人が `/wiki-submit` を頼んだときだけ。
 {END}
 """
 
@@ -112,6 +137,14 @@ class Plan:
                            newline="\r\n" if b"\r\n" in raw else "\n") as f:
                 f.write(text)
 
+    def copy(self, source: Path, path: Path, label: str) -> None:
+        if path.is_file() and path.read_bytes() == source.read_bytes():
+            return
+        self.lines.append(f"{'作成' if not path.is_file() else '更新'}      {path}({label})")
+        if not self.dry_run:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, path)  # フックとシェルの実行権限も写す
+
     def delete(self, path: Path, label: str) -> None:
         if path.is_file():
             self.lines.append(f"削除      {path}({label})")
@@ -135,7 +168,7 @@ def load_config(path: Path) -> dict:
 
 
 def dump_config(config: dict) -> str:
-    ordered = {key: config[key] for key in ("$schema", "default", "vaults") if key in config}
+    ordered = {key: config[key] for key in ("$schema", "default", "scope", "vaults") if key in config}
     ordered.update({k: v for k, v in config.items() if k not in ordered})
     return json.dumps(ordered, ensure_ascii=False, indent=2) + "\n"
 
@@ -170,13 +203,13 @@ def ensure_claude_import(work: Path, plan: Plan) -> None:
         plan.write(claude, text.rstrip("\n") + "\n\n" + CLAUDE_IMPORT + "\n", "AGENTS.md の読み込みを足す")
 
 
-def enable_hooks(plan: Plan) -> None:
-    top = git(VAULT_ROOT, "rev-parse", "--show-toplevel")
-    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != VAULT_ROOT:
-        plan.note(f"情報      vault({VAULT_ROOT})が git のリポジトリのルートでないので、.githooks は設定していない(git init の後に setup をもう一度実行する)")
+def enable_hooks(plan: Plan, root: Path = VAULT_ROOT) -> None:
+    top = git(root, "rev-parse", "--show-toplevel")
+    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != root:
+        plan.note(f"情報      vault({root})が git のリポジトリのルートでないので、.githooks は設定していない(git init の後に setup をもう一度実行する)")
         return
     # 全体設定(--global)の hooksPath は、vault のリポジトリ単位の設定で上書きしてよい
-    current = git(VAULT_ROOT, "config", "--local", "--get", "core.hooksPath").stdout.strip()
+    current = git(root, "config", "--local", "--get", "core.hooksPath").stdout.strip()
     if current == ".githooks":
         plan.note("変更なし  vault の .githooks(core.hooksPath)")
         return
@@ -185,18 +218,77 @@ def enable_hooks(plan: Plan) -> None:
         return
     plan.note("設定      vault の .githooks(git config --local core.hooksPath .githooks)")
     if not plan.dry_run:
-        git(VAULT_ROOT, "config", "--local", "core.hooksPath", ".githooks")
+        git(root, "config", "--local", "core.hooksPath", ".githooks")
 
 
-def generate(plan: Plan) -> None:
-    plan.note("生成      vault の index.md と log.md(scripts/wiki_update.py)")
+def generate(plan: Plan, root: Path = VAULT_ROOT) -> None:
+    plan.note(f"生成      vault({root.name})の index.md と log.md(scripts/wiki_update.py)")
     if not plan.dry_run:
-        done = subprocess.run([sys.executable, str(VAULT_ROOT / "scripts" / "wiki_update.py")], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        done = subprocess.run([sys.executable, str(root / "scripts" / "wiki_update.py")], capture_output=True, text=True, encoding="utf-8", errors="replace")
         if done.returncode != 0:
             raise SetupError(f"index.md と log.md を作れなかった: {done.stderr.strip()}")
 
 
-def link(work: Path, vault_id: str, make_default: bool, copilot: bool, plan: Plan) -> None:
+def home_dir() -> Path:
+    # テストでは LLM_WIKI_HOME で差し替える
+    return Path(os.environ.get("LLM_WIKI_HOME") or Path.home()).expanduser().resolve()
+
+
+def load_json(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(read(path))
+    except json.JSONDecodeError as exc:
+        raise SetupError(f"{path} を JSON として読めない: {exc}") from None
+    if not isinstance(data, dict):
+        raise SetupError(f"{path} が {{ ... }} の形でない")
+    return data
+
+
+def dump_json(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def vault_settings(root: Path) -> dict:
+    settings, errors = load_settings(root)
+    if errors:
+        raise SetupError(f"{root / SETTINGS_NAME} に誤りがある: " + " / ".join(errors))
+    return settings
+
+
+def check_scopes(names: list[str], kind: str, settings: dict) -> None:
+    known = settings["scopes"][kind]
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        listed = ", ".join(sorted(known)) or "(まだ無い)"
+        raise SetupError(f"scope {', '.join(unknown)} が vault の {SETTINGS_NAME} の scopes.{kind} に無い(使える名前: {listed})。"
+                         f"増やすときは vault の {SETTINGS_NAME} に足してコミットする")
+
+
+def write_project(work: Path, vault_id: str, scope: list[str] | None, make_default: bool, plan: Plan) -> None:
+    """プロジェクトで共有する .llm-wiki.project.json に、public の vault の名前と scope を書く。"""
+    settings = vault_settings(VAULT_ROOT)
+    if settings["role"] != "public":
+        if scope is not None:
+            raise SetupError("personal の vault にはプロジェクトの scope を付けない(--scope は public の vault の setup で指定する)")
+        return
+    path = work / PROJECT_NAME
+    data = load_json(path)
+    updated = dict(data)
+    if not updated.get("vault") or make_default:
+        updated["vault"] = vault_id
+    elif updated["vault"] != vault_id:
+        plan.note(f"情報      {PROJECT_NAME} の vault は「{updated['vault']}」のまま(--default で「{vault_id}」に変えられる)")
+    if scope is not None:
+        check_scopes(scope, "project", settings)
+        updated["scope"] = scope
+    updated.setdefault("scope", [])
+    if updated != data or not path.is_file():
+        plan.write(path, dump_json(updated), "プロジェクトの vault と scope。git で共有する")
+
+
+def link(work: Path, vault_id: str, make_default: bool, copilot: bool, scope: list[str] | None, plan: Plan) -> None:
     config_path = work / CONFIG_NAME
     config = load_config(config_path)
     config["$schema"] = (VAULT_ROOT / "scripts" / SCHEMA_NAME).resolve().as_uri()
@@ -211,6 +303,7 @@ def link(work: Path, vault_id: str, make_default: bool, copilot: bool, plan: Pla
         plan.note(f"情報      既定の vault は「{config['default']}」のまま(--default で「{vault_id}」に変えられる)")
     plan.write(config_path, dump_config(config), "vault の場所")
     exclude_from_git(work, plan)
+    write_project(work, vault_id, scope, make_default, plan)
 
     block = render_block(config)
     agents = work / "AGENTS.md"
@@ -236,6 +329,9 @@ def unlink(work: Path, vault_id: str, plan: Plan) -> None:
         config.pop("default")
         if len(vaults) == 1:
             config["default"] = next(iter(vaults))
+    project = work / PROJECT_NAME
+    if load_json(project).get("vault") == vault_id:
+        plan.delete(project, "プロジェクトの vault と scope")
     targets = [work / "AGENTS.md", work / ".github" / "copilot-instructions.md"]
     if vaults:
         plan.write(config_path, dump_config(config), "vault の場所")
@@ -259,13 +355,133 @@ def unlink(work: Path, vault_id: str, plan: Plan) -> None:
                 plan.delete(claude, "AGENTS.md の読み込みだけだった")
 
 
+def set_my_scope(scope: list[str], plan: Plan) -> None:
+    """人ごとの設定(~/.llm-wiki.json)に、担当の scope を書く。"""
+    check_scopes(scope, "role", vault_settings(VAULT_ROOT))
+    path = home_dir() / CONFIG_NAME
+    config = load_config(path)
+    config["scope"] = scope
+    plan.write(path, dump_config(config), "担当の scope(人ごと)")
+
+
+def shared_files(root: Path) -> list[str]:
+    """personal の vault に写すファイルの、vault のルートからのパス。"""
+    files = [name for name in SHARED_FILES if (root / name).is_file()]
+    for folder in SHARED_DIRS:
+        files += sorted(p.relative_to(root).as_posix() for p in (root / folder).rglob("*")
+                        if p.is_file() and "__pycache__" not in p.parts)
+    return files
+
+
+def make_personal(target: Path, plan: Plan) -> None:
+    """personal の vault を、この vault の規約とスクリプトから作る(あれば揃える)。~/.llm-wiki.json に登録する。"""
+    target = target.expanduser().resolve()
+    if target == VAULT_ROOT:
+        raise SetupError("この vault 自身は personal にできない(別のフォルダを指定する)")
+    creating = not is_vault(target)
+    if creating and target.is_dir() and any(target.iterdir()):
+        raise SetupError(f"{target} は空でなく、vault でもない(空のフォルダか、まだ無いパスを指定する)")
+    if not creating and vault_settings(target)["role"] != "personal":
+        raise SetupError(f"{target} は personal の vault でない({SETTINGS_NAME} の role)")
+    if vault_settings(VAULT_ROOT)["role"] != "public":
+        raise SetupError("personal の vault は public の vault の setup から作る(規約とスクリプトをそこから写す)")
+
+    for rel in shared_files(VAULT_ROOT):
+        plan.copy(VAULT_ROOT / rel, target / rel, "public の vault から写す")
+    if creating:
+        for rel in ("wiki/.gitkeep", "raw/.gitkeep"):
+            plan.write(target / rel, "", "空のフォルダ")
+        plan.write(target / SETTINGS_NAME, dump_json(PERSONAL_SETTINGS), "personal の vault の設定")
+    if not plan.dry_run:
+        if git(target, "rev-parse", "--is-inside-work-tree").returncode != 0:
+            git(target, "init", "-q")
+            plan.note(f"作成      {target} を git のリポジトリにした(リモートは付けていない)")
+        commit_personal(target, creating, plan)
+    enable_hooks(plan, target)
+    generate(plan, target)
+
+    path = home_dir() / CONFIG_NAME
+    config = load_config(path)
+    vaults = config.setdefault("vaults", {})
+    vaults[PERSONAL_ID] = {**vaults.get(PERSONAL_ID, {}), "path": posix(target)}
+    config.setdefault("default", PERSONAL_ID)
+    plan.write(path, dump_config(config), "personal の vault の場所(人ごと)")
+
+
+def commit_personal(target: Path, creating: bool, plan: Plan) -> None:
+    git(target, "add", "-A", "--", ".")
+    if git(target, "diff", "--cached", "--quiet").returncode == 0:
+        return
+    message = "schema: personal の vault を作った" if creating else f"schema: 規約とスクリプトを public の vault({VAULT_ROOT.name})に揃えた"
+    done = git(target, "commit", "-q", "-m", message)
+    if done.returncode == 0:
+        plan.note(f"コミット  {target}: {message}")
+    else:
+        plan.note(f"警告      {target} でコミットできなかった(git の user.name と user.email を設定してから、手でコミットする): {done.stderr.strip()}")
+
+
+def find_upward(start: Path, name: str, stop: Path | None = None) -> Path | None:
+    for folder in (start, *start.parents):
+        if stop is not None and folder == stop:
+            return None
+        if (folder / name).is_file():
+            return folder / name
+    return None
+
+
+def show(work: Path) -> dict:
+    """スキルが読む、まとめた設定。プロジェクトの .llm-wiki.json が ~/.llm-wiki.json より優先する。"""
+    home = home_dir()
+    home_config = load_config(home / CONFIG_NAME)
+    local_path = find_upward(work, CONFIG_NAME, stop=home)
+    local = load_config(local_path) if local_path else {}
+    project_path = find_upward(work, PROJECT_NAME)
+    project = load_json(project_path) if project_path else {}
+
+    vaults = {}
+    for name, entry in {**home_config.get("vaults", {}), **local.get("vaults", {})}.items():
+        root = Path(entry.get("path", "")) if isinstance(entry, dict) else None
+        info: dict = {"path": entry.get("path") if isinstance(entry, dict) else None, "found": bool(root and is_vault(root))}
+        if info["found"]:
+            settings, errors = load_settings(root)
+            info.update({key: settings[key] for key in ("role", "approval", "submit")})
+            if errors:
+                info["errors"] = errors
+        vaults[name] = info
+    user_scope = local["scope"] if "scope" in local else home_config.get("scope", [])
+    scope = list(dict.fromkeys([*project.get("scope", []), *user_scope]))
+    default = project.get("vault") or local.get("default") or home_config.get("default")
+    return {
+        "work": posix(work),
+        "files": {
+            "project": posix(project_path) if project_path else None,
+            "local": posix(local_path) if local_path else None,
+            "home": posix(home / CONFIG_NAME) if (home / CONFIG_NAME).is_file() else None,
+        },
+        "default": default,
+        "personal": [name for name, info in vaults.items() if info.get("role") == "personal"],
+        "scope": {"project": project.get("scope", []), "role": user_scope, "effective": scope},
+        "vaults": vaults,
+    }
+
+
+def split_names(text: str | None) -> list[str] | None:
+    if text is None:
+        return None
+    return [name.strip() for name in text.split(",") if name.strip()]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="この LLM Wiki の vault を作業ディレクトリに紐づける")
     parser.add_argument("work", nargs="?", type=Path, help="紐づける作業ディレクトリ(省略すると聞く)")
     parser.add_argument("--id", help=f"vault の名前(既定: vault のフォルダ名「{slug(VAULT_ROOT.name)}」)")
     parser.add_argument("--default", action="store_true", help="この vault を作業ディレクトリの既定にする(最初に紐づけた vault は自動で既定になる)")
+    parser.add_argument("--scope", help="プロジェクトの scope(カンマ区切り。vault の scopes.project の名前)。.llm-wiki.project.json に書く")
+    parser.add_argument("--my-scope", help="自分の担当の scope(カンマ区切り。vault の scopes.role の名前)。~/.llm-wiki.json に書く")
+    parser.add_argument("--personal", type=Path, help="personal の vault の場所。無ければこの vault の規約とスクリプトから作り、あれば揃える")
     parser.add_argument("--copilot-instructions", action="store_true", help=".github/copilot-instructions.md が無くても作って節を書く")
     parser.add_argument("--unlink", action="store_true", help="紐づけを外す")
+    parser.add_argument("--show", action="store_true", help="作業ディレクトリから見た設定(vault・scope・personal)を JSON で出す。何も書かない")
     parser.add_argument("--dry-run", action="store_true", help="書き込まずに、何をするかだけを見せる")
     args = parser.parse_args(argv)
 
@@ -274,8 +490,17 @@ def main(argv: list[str] | None = None) -> int:
     if not is_vault(VAULT_ROOT):
         print(f"vault のルートでない({VAULT_ROOT} に AGENTS.md と scripts/wiki_update.py が揃っていない)", file=sys.stderr)
         return 2
+    if args.show:
+        try:
+            print(json.dumps(show((args.work or Path.cwd()).expanduser().resolve()), ensure_ascii=False, indent=2))
+        except SetupError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        return 0
+
+    personal_only = args.work is None and (args.personal or args.my_scope is not None)
     work = args.work
-    if work is None:
+    if work is None and not personal_only:
         if not sys.stdin.isatty():
             parser.print_usage(sys.stderr)
             return 2
@@ -284,30 +509,39 @@ def main(argv: list[str] | None = None) -> int:
             print("パスが空なので何もしない", file=sys.stderr)
             return 2
         work = Path(answer)
-    work = work.expanduser().resolve()
-    if not work.is_dir():
-        print(f"作業ディレクトリが無い: {work}", file=sys.stderr)
-        return 2
-    if work == VAULT_ROOT:
-        print("vault 自身は紐づけられない(作業するリポジトリのフォルダを指定する)", file=sys.stderr)
-        return 2
     vault_id = args.id or slug(VAULT_ROOT.name)
-    if not ID_RE.match(vault_id or ""):
-        print(f"vault の名前は英小文字・数字・- だけにする: {vault_id or '(空)'}(--id で指定する)", file=sys.stderr)
-        return 2
+    if work is not None:
+        work = work.expanduser().resolve()
+        if not work.is_dir():
+            print(f"作業ディレクトリが無い: {work}", file=sys.stderr)
+            return 2
+        if work == VAULT_ROOT:
+            print("vault 自身は紐づけられない(作業するリポジトリのフォルダを指定する)", file=sys.stderr)
+            return 2
+        if not ID_RE.match(vault_id or ""):
+            print(f"vault の名前は英小文字・数字・- だけにする: {vault_id or '(空)'}(--id で指定する)", file=sys.stderr)
+            return 2
 
     plan = Plan(args.dry_run)
     try:
-        if args.unlink:
-            unlink(work, vault_id, plan)
-        else:
-            link(work, vault_id, args.default, args.copilot_instructions, plan)
+        if args.personal:
+            make_personal(args.personal, plan)
+        if args.my_scope is not None:
+            set_my_scope(split_names(args.my_scope), plan)
+        if work is not None:
+            if args.unlink:
+                unlink(work, vault_id, plan)
+            else:
+                link(work, vault_id, args.default, args.copilot_instructions, split_names(args.scope), plan)
     except SetupError as exc:
         print(exc, file=sys.stderr)
         return 1
     title = "(--dry-run: 書き込んでいない)" if args.dry_run else ""
-    action = "外した" if args.unlink else "紐づけた"
-    print(f"vault「{vault_id}」({posix(VAULT_ROOT)})を {work} から{action}{title}")
+    if work is None:
+        print(f"人ごとの設定を書いた{title}")
+    else:
+        action = "外した" if args.unlink else "紐づけた"
+        print(f"vault「{vault_id}」({posix(VAULT_ROOT)})を {work} から{action}{title}")
     for line in plan.lines:
         print("  " + line)
     return 0

@@ -3,18 +3,19 @@ name: wiki-lint
 description: 「wiki を点検して」「wiki の lint」と頼まれたときだけ使う。LLM Wiki を機械の点検と意味の点検の 2 層で点検し、結果を表で報告して、承認された項目だけを直す。先頭に --vault <名前> を付けると既定以外の vault を対象にする。コードの lint とは無関係。
 ---
 
-LLM Wiki を点検する。
+LLM Wiki を点検する。対象は `default` の vault(`--vault` の指定があればその vault)。
 
-## vault の場所
+## vault の場所と設定
 
 推測で探さず、次の順で決める。
 
-1. 頼まれた文(スキルに渡された引数を含む)の先頭が `--vault <名前>` なら、その名前を使う。残りが本来の依頼になる。
-2. 作業フォルダから親のフォルダへ順に `.llm-wiki.json` を探し、最初に見つかったものを読む。どこにも無ければ `~/.llm-wiki.json` を読む。
-3. 1 の名前(無ければ `default`)を `vaults.<名前>.path` で引く。それが vault の場所。
-4. ファイルが無い・名前が見つからないときは止まり、vault のフォルダで `setup` を実行して作業フォルダと紐づけるよう人に伝える(`setup.bat` か `./setup.sh <作業フォルダ>`)。
-5. その場所に `AGENTS.md` と `scripts/wiki_update.py` が揃っていなければ vault ではない。止まって人に伝える。
-6. vault が作業フォルダの外にあって読めない(許可されない)ときは、vault を追加のディレクトリとして許可するよう人に伝えて止まる(Claude Code と Copilot CLI は `--add-dir <vault>`)。シェルで無理に読み書きしにいかない。
+1. 作業フォルダから親のフォルダへ順に `.llm-wiki.json` を探し、無ければ `~/.llm-wiki.json` を見る。どちらにも無ければ止まり、人に `/wiki-setup` を勧める。
+2. そこに書かれたどれかの vault の `path` で `python <path>/scripts/setup.py --show <作業フォルダ>` を実行し、出力の JSON を読む。以降はこの JSON に従う。
+   - `default`: 作業フォルダの既定の vault(public)/ `personal`: personal の vault の名前の一覧 / `scope.effective`: 使う scope
+   - `vaults.<名前>`: `path`(場所)・`found`(vault が見つかったか)・`role`・`approval`・`submit`
+3. 頼まれた文(スキルに渡された引数を含む)の先頭が `--vault <名前>` なら、その vault だけを対象にする。残りが本来の依頼になる。
+4. `found` が false の vault は使わず、人に伝える(vault のフォルダを動かしたなら `/wiki-setup` をやり直す)。
+5. vault が作業フォルダの外にあって読めない(許可されない)ときは、vault を追加のディレクトリとして許可するよう人に伝えて止まる(Claude Code と Copilot CLI は `--add-dir <vault>`)。シェルで無理に読み書きしにいかない。
 
 ## 手順
 
@@ -26,6 +27,6 @@ LLM Wiki を点検する。
    - 「要再確認」のページ(`watch` の題材が変わった、`stale_after` を過ぎた)は、根拠を取り直して今も成り立つかを確かめる(コマンドを実行する・ファイルを開き直す・文書を開く)。
 5. 結果を表で人に報告する: 種類 / 対象 / 内容 / 直し方の案。**ここで止まり、人の承認を待つ。承認の前に vault へ書かない**。
 6. 承認された項目だけを、規約の「Lint」の 3 のとおりに直す。
-7. 機械の点検をもう一度通し(エラー 0)、規約の「git」に従ってコミットする(`lint: <概要>`)。push はしない。
+7. 機械の点検をもう一度通し(エラー 0)、規約の「git」に従ってコミットする(`lint: <概要>`)。push はしない(外に出すのは `/wiki-submit`)。
 
 「知識の穴」や「次に聞くべき問い」は wiki に書かず、報告に挙げるだけにする。

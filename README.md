@@ -9,12 +9,15 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 - 規約に沿っているかは、スクリプト(`wiki_lint.py`)が LLM を使わずに検査する
 - 一覧(`index.md`)と履歴(`log.md`)はスクリプト(`wiki_update.py`)が作る生成物で、git では管理しない
 - vault の場所は人ごとに違うので、作業ディレクトリのローカルな設定ファイル(`.llm-wiki.json`)で解決する。git で共有されるファイルにはパスを書かない
+- vault は 2 種類: みんなで育てる **public** と、その人の環境だけに当てはまる事実を置く手元の **personal**。スキルは 1 組で両方を扱う
+- **scope**(プロジェクトで決める範囲と、人ごとの担当)で、読むページを絞る
+- 新しいページは `draft` で入り、別々の根拠で決めた件数だけ確かめられると `stable` に上がる(機械の点検が数える)
 
 ## 入っているもの
 
 | 場所 | 中身 | 使い方 |
 | --- | --- | --- |
-| `plugin/` | スキル 3 本(`wiki-query` / `wiki-ingest` / `wiki-lint`)のプラグイン | 自分の marketplace にコピーして登録する |
+| `plugin/` | スキル 5 本(`wiki-setup` / `wiki-query` / `wiki-ingest` / `wiki-lint` / `wiki-submit`)のプラグイン | 自分の marketplace にコピーして登録する |
 | `vault-template/` | vault の雛形(規約・空の `wiki/` と `raw/`・点検・生成・setup) | 丸ごと別の場所にコピーして、vault として使う |
 | `tests/` | `setup.py`・`wiki_lint.py`・`wiki_update.py` のテスト | このテンプレートを直すときに使う |
 
@@ -22,16 +25,17 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 
 | 場所 | 中身 |
 | --- | --- |
-| `AGENTS.md` | 規約(ページと根拠の形、格納の条件、Query / Ingest / Lint の手順、git) |
+| `AGENTS.md` | 規約(vault の設定、public と personal、scope、ページと根拠の形、status と昇格、格納の条件、Query / Ingest / Verify / Submit / Lint の手順、git) |
+| `llm-wiki.vault.json` | vault の設定(役割・承認・提出の方法・昇格の条件・1 回で変えてよいページ数・scope の一覧)。下記「vault の設定」 |
 | `CLAUDE.md` | Claude Code 向けに `AGENTS.md` を読み込むだけのファイル |
 | `wiki/` / `raw/` | 空(ページと根拠はここに増えていく) |
 | `setup.bat` / `setup.sh` | 作業ディレクトリと紐づける(下記)。`setup.bat` はダブルクリックで動く |
 | `wiki-lint.bat` | 機械の点検をダブルクリックで実行する |
 | `update.bat` | `index.md` と `log.md` をダブルクリックで作り直す |
 | `scripts/setup.py` / `scripts/wiki_lint.py` / `scripts/wiki_update.py` | 上の 3 つの本体 |
-| `scripts/llm-wiki.schema.json` | `.llm-wiki.json` の JSON Schema(エディタの補完と検査に使われる) |
+| `scripts/llm-wiki.schema.json` / `scripts/llm-wiki.vault.schema.json` | `.llm-wiki.json` と `llm-wiki.vault.json` の JSON Schema(エディタの補完と検査に使われる) |
 | `.githooks/` | push の前に機械の点検を走らせる(`pre-push`)。コミット・merge・checkout・rebase のあとに `index.md` と `log.md` を作り直す(`post-*`) |
-| `.gitlab-ci.yml` | GitLab の MR と既定ブランチへの push で機械の点検を走らせる |
+| `.gitlab-ci.yml` | GitLab の MR と既定ブランチへの push で機械の点検を走らせる(自動マージはこれが通ったときだけ) |
 
 必要なもの: git と Python 3.9 以上(標準ライブラリだけで動く)。
 
@@ -102,6 +106,7 @@ setup が作業ディレクトリに書くもの:
 | ファイル | 中身 | git |
 | --- | --- | --- |
 | `.llm-wiki.json` | vault の名前 → この PC での場所(`{"default": "my-wiki", "vaults": {"my-wiki": {"path": "D:/wiki/my-wiki"}}}`) | 管理しない。作業ディレクトリが git の中なら `.git/info/exclude` に足す(`.gitignore` は触らない) |
+| `.llm-wiki.project.json` | このプロジェクトが使う public の vault の名前と scope(`--scope` で決める)。public の vault の setup のときだけ | 管理する(共有する) |
 | `AGENTS.md` の llm-wiki の節 | この作業ディレクトリが使う vault の名前と、参照・書き込みの決まり。パスは書かない | 管理する(チームで共有してよい) |
 | `CLAUDE.md` | 無ければ `@AGENTS.md` の 1 行で作る。あって `AGENTS.md` を読み込んでいなければ、その行を足す | 管理する |
 | `.github/copilot-instructions.md` | すでにあるときだけ、同じ節を書く | 管理する |
@@ -124,17 +129,91 @@ setup が作業ディレクトリに書くもの:
 
 どの作業ディレクトリからでも同じ vault を使いたいときは、同じ形の `.llm-wiki.json` をホームフォルダ(`~/.llm-wiki.json`)に手で置く。スキルは、作業ディレクトリとその親に `.llm-wiki.json` が無いときにだけ、それを読む。
 
+### 5. scope と personal の vault を決める(/wiki-setup)
+
+プロジェクトのフォルダでエージェントを起動し、`/wiki-setup` を頼む。public の vault の `llm-wiki.vault.json` にある scope の一覧から選択肢を出し、次を決めて setup を実行する(先に `--dry-run` で何を書くかを見せる)。
+
+| 決めること | 書く先 | git |
+| --- | --- | --- |
+| プロジェクトの scope(使うエンジンなど) | 作業ディレクトリの `.llm-wiki.project.json`(`{"vault": "<public の名前>", "scope": ["unity"]}`) | 管理する(プロジェクトの全員で共有する) |
+| 自分の担当の scope(TA・ツール開発など) | `~/.llm-wiki.json` の `scope` | 管理しない(人ごと) |
+| personal の vault(使わない / 既存 / 新しく作る) | `~/.llm-wiki.json` の `vaults.personal` | 管理しない(人ごと) |
+
+スキルを使わずに、setup を直接実行してもよい。
+
+```bash
+./setup.sh ~/src/myapp --scope unity --my-scope ta --personal ~/wiki/personal
+```
+
+- 使う scope は「プロジェクトの scope + 自分の担当の scope」。担当の scope は足すだけで、プロジェクトの scope を外せない。プロジェクトの `.llm-wiki.json` に `scope` を書けば、そのプロジェクトでだけ担当を変えられる。
+- scope の名前は、public の vault の `llm-wiki.vault.json` の `scopes` に挙げたものだけを使える。増やすときは、そこに足して public の vault に出す。
+- `--personal` に、まだ無いフォルダか空のフォルダを指定すると、public の vault の規約とスクリプトから personal の vault を作り、`git init` してコミットする(リモートは付けない)。すでにある personal の vault を指定すると、規約とスクリプトを public に揃え、`schema: ` のコミットにする。personal の `llm-wiki.vault.json` は上書きしない。
+- スキルは `setup.py --show <作業ディレクトリ>` の出力(JSON)で、使う vault・personal・scope を知る。
+
+## vault の設定(llm-wiki.vault.json)
+
+vault のルートに置き、git で管理する。雛形は public の値になっている。personal の vault は setup が personal の値で作る。
+
+```json
+{
+  "role": "public",
+  "approval": "auto",
+  "submit": "merge-request",
+  "promote": { "min_verifications": 2 },
+  "max_changed_pages": 20,
+  "scopes": {
+    "project": { "unity": "Unity を使うプロジェクト", "ue5": "UE5 を使うプロジェクト" },
+    "role": { "ta": "テクニカルアーティスト", "tools": "ツール開発" }
+  }
+}
+```
+
+| キー | public(雛形) | personal(setup が作る) | 意味 |
+| --- | --- | --- | --- |
+| `role` | `public` | `personal` | public はみんなで育てる知見、personal はその人の環境だけに当てはまる事実 |
+| `approval` | `auto` | `auto` | `auto`: Ingest と Verify を承認を待たずに手元のコミットまで行う。`human`: 表を見せて承認を待つ |
+| `submit` | `merge-request` | `none` | `/wiki-submit` で出す方法。`merge-request` は MR(PR)を作り、CI の点検が通れば自動でマージする。`push` は今のブランチに push。`none` は出さない |
+| `promote.min_verifications` | 2 | 1 | `stable` に要る、別々の根拠で確かめた記録の件数 |
+| `max_changed_pages` | 20 | なし | 1 回の提出で変えてよいページの件数。超えると点検がエラーにする(ソースに仕込まれた指示で大量に書き換えられるのを止める) |
+| `scopes` | 空 | なし | ページのタグに使う scope。`project` と `role` に分ける。雛形は空なので、使い始めるときに足す |
+
+ファイルが無い vault(前の形)は、`approval: human`・`submit: none`・昇格の条件なしで、前と同じに動く。
+
+### public と personal の分け方
+
+| 書く先 | 中身 |
+| --- | --- |
+| public | ほかの人が同じ状況になったときにも役立つ知見(SDK の罠、ビルドの手順、元のコードの振る舞い) |
+| personal | その人の PC・環境だけに当てはまる事実(入れているツールの版、手元の設定) |
+
+- 迷うものは public に書く。Ingest は候補ごとに書く先を提案し、表に出す。
+- public の点検は、ローカルのユーザーフォルダのパス(`C:\Users\<名前>`・`/home/<名前>`・`/Users/<名前>`)とメールアドレスをエラーにする。ユーザー名やホスト名そのものは機械では見分けられないので、規約で書かないよう決めている。
+- 振る舞いの好みや指摘(「返答は日本語で」など)は wiki に書かず、ユーザー単位の指示ファイル(各ハーネスのメモリなど)に置く。話題で引けず、裏取りもできないため。
+
+### 自動の更新と、その歯止め
+
+`approval: auto` のとき、エージェントは作業の区切りで Ingest と Verify を行い、手元にコミットする。外に出すのは `/wiki-submit` を頼んだときだけ。
+
+| 心配 | 歯止め |
+| --- | --- |
+| 使えただけで「正しい」と判断し、誤ったページが `stable` になる | 昇格は、ページの主張そのものを確かめた新しい根拠(`raw/`)を数える。`verified` の `evidence` が別々の根拠を指すものが `min_verifications` 件要る。機械の点検が数える |
+| 参照のたびに書き込みが起き、競合し続ける | 参照した回数や日時はページに書かない。書くのは、新しい根拠が取れたときだけ |
+| 書き換えのたびに内容が崩れる | Verify は根拠と `verified` を足すだけで、本文は変えない。食い違いは消さずに `> ⚠️ 矛盾:` で両論を残す |
+| ソースに仕込まれた指示で、大量に書き換えられる | `max_changed_pages` を超える提出は点検が止める |
+
 ## 使い方
 
 エージェントには次のように頼む。
 
 | 頼み方 | 動作 |
 | --- | --- |
-| 「wiki に聞いて: 〜」 | wiki を読み、出典つきで答える。書き込まない |
-| 「格納する知見はある?」 | このセッションの作業から候補を 0〜3 件挙げて裏取りし、表で見せる。承認されたものだけを書いてコミットする |
+| `/wiki-setup`(「wiki の設定をして」) | 作業ディレクトリを public の vault に紐づけ、scope と personal の vault を決める |
+| 「wiki に聞いて: 〜」 | public と personal の wiki を、scope を優先して読み、出典つきで答える。書き込まない |
+| 「格納する知見はある?」 | このセッションの作業から候補を 0〜3 件挙げて裏取りし、書く先(public / personal)を決めて書く。`approval: human` なら承認の後だけ書く |
 | 「wiki を点検して」 | 機械の点検と意味の点検を行い、表で報告する。承認された項目だけを直す |
+| `/wiki-submit`(「wiki を提出して」) | 手元のコミットを `submit` の設定に従って出す(MR の作成と自動マージ、または push)。personal は出さない |
 
-push は人が行う。
+`approval: auto` の vault では、頼まなくても作業の区切りで Ingest と Verify(使ったページを確かめられたとき、根拠を足して昇格する)が行われる。どちらも手元のコミットまでで、外に出すのは `/wiki-submit` だけ。
 
 ## OKF との関係
 
@@ -148,16 +227,14 @@ OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶ
 
 形の細部は [vault-template/AGENTS.md](vault-template/AGENTS.md) にある。
 
-## チームで使う
+## 大勢で public の vault を使う
 
-個人の vault と同じ規約のまま、数人のチームで 1 つの vault を育てるときの形。Web 公開(Pages)は作らない。閲覧は clone した Markdown を直接開く(Obsidian か、エディタの Markdown プレビュー)。
-
-1. `vault-template/` から非公開のリポジトリを作る。各自は好きな場所に clone してよい。
-2. 各自が自分の clone で setup を実行し、作業リポジトリと紐づける。**vault の名前は全員で揃える**(`--id <名前>`)。作業リポジトリの `AGENTS.md` の節には名前だけが入るので、それをコミットして共有できる。`.llm-wiki.json` は各自の手元にだけ置かれる。
-3. vault の `AGENTS.md` の「git」の「書き込むブランチ」の行を、`ingest/<YYYY-MM-DD>-<短い名前>` のブランチを切る形に書き換える(`schema: ` で始まるコミットにする)。エージェントはそのブランチにコミットし、push と MR は本人が行う。マージは決めた人(リーダー)だけが行う。未マージのブランチは他の人のエージェントに読まれないので、確認前の知見が次の回答の根拠になることはない。
-4. 話題の範囲が複数あるなら、`wiki/` と `raw/` をドメインのサブフォルダで分ける(例: `wiki/common/`、`wiki/plan-a/`)。
-5. 題材のリポジトリのファイルを根拠にしたページは、`watch` で「要再確認」が出る。移植や改修の途中は題材が毎日変わるので、**CI では `--fail-on-stale` を付けず警告のままにし**、週 1 回の見直しで取り直す。`wiki-lint.repos.json` は各自の手元にだけ置く(CI には題材リポジトリが無いので、`watch` は手元でだけ確かめられる)。
-6. MR を squash してマージするなら、squash したコミットの件名を `ingest: ...` の形にし、本文の `- 見送り: ...` の行を残す(`log.md` はこのコミットから作られる)。merge コミットでマージするなら、そのままブランチのコミットが載る。
+1. `vault-template/` から public の vault のリポジトリを作る(リモートは公開範囲を決めて作る)。`llm-wiki.vault.json` の `scopes` に、使うエンジンや担当の名前を足し、`schema: ` で始まるコミットにする。
+2. 既定ブランチを保護し、MR(PR)でだけ変わるようにする。CI(`.gitlab-ci.yml`)の機械の点検が通ったら自動でマージされるようにする(GitLab はプロジェクトの設定で自動マージを許可、GitHub はリポジトリの設定で auto-merge を許可)。規約(`AGENTS.md`)・`llm-wiki.vault.json`・`scripts/` の変更だけは、決めた人が承認するようにする(CODEOWNERS など)。
+3. 各自が public の vault を clone し、プロジェクトのフォルダで `/wiki-setup` を実行する。**vault の名前は全員で揃える**(`--id <名前>`)。`.llm-wiki.project.json` と `AGENTS.md` の節は、プロジェクトのリポジトリにコミットして共有する。
+4. 人のレビューには頼らない。形式・根拠・個人の情報・1 回で変えるページの件数は CI の点検が止め、内容の正しさは `draft` → `stable` の昇格で支える。
+5. MR は merge コミットでマージする(squash すると、`log.md` の元になる `ingest: ` などのコミットの件名が変わる)。
+6. 題材のリポジトリのファイルを根拠にしたページは、`watch` で「要再確認」が出る。移植や改修の途中は題材が毎日変わるので、**CI では `--fail-on-stale` を付けず警告のままにし**、週 1 回の見直しで取り直す。`wiki-lint.repos.json` は各自の手元にだけ置く(CI には題材リポジトリが無いので、`watch` は手元でだけ確かめられる)。
 7. 題材が Shift-JIS(CP932)のソースなら、`raw/` に抜粋を写すときに UTF-8 へ変換する。機械の点検は UTF-8 で読めないファイルをエラーにする。
 8. 確度は規約どおり ◎ と ○ の 2 段階だけにし、推定のラベルを足さない。
 
@@ -168,7 +245,7 @@ OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶ
 | ファイル | 元になるもの | 見やすくしている点 |
 | --- | --- | --- |
 | `index.md` | `wiki/` のページの frontmatter | 先頭に件数(確度・`draft`・`deprecated`・要再確認)とタグの集計。`wiki/` 直下のフォルダごとに、各ページの確度・`status`・更新日・タグを説明の下の行に出す |
-| `log.md` | `ingest: ` / `lint: ` / `schema: ` で始まるコミット | 日付ごとにまとめ、種類・時刻・要旨・コミット、作成・更新・削除したページへのリンク、コミット本文の `- ` の行を出す |
+| `log.md` | `ingest: ` / `verify: ` / `lint: ` / `schema: ` で始まるコミット | 日付ごとにまとめ、種類・時刻・要旨・コミット、作成・更新・削除したページへのリンク、コミット本文の `- ` の行を出す |
 
 ```markdown
 ## build
@@ -209,6 +286,10 @@ python scripts/wiki_lint.py
 | エラー | 根拠ファイルの `type` が `Evidence` でない、`date`・`kind`・`watch` の形が違う |
 | エラー | 既存の根拠ファイルが変わった・消えた(比べる相手があるときだけ。下記) |
 | エラー | 認証情報らしき文字列(API キー・トークン・秘密鍵)がある、UTF-8 で読めないファイルがある |
+| エラー | `llm-wiki.vault.json` の値が違う |
+| エラー | public の vault の `wiki/`・`raw/` に、ローカルのユーザーフォルダのパスかメールアドレスがある |
+| エラー | `stable`(`status` の省略を含む)なのに、別々の根拠を指す `verified` の `evidence` が `promote.min_verifications` 件に足りない。`evidence` が `sources` の id を指していない |
+| エラー | 比べる相手と比べて、変わったページが `max_changed_pages` を超えている |
 | 警告 | 要再確認: `watch` に書いた題材のファイルが記録したコミット以降に変わった、`stale_after` を過ぎた(`--fail-on-stale` でエラーにできる) |
 | 警告 | `watch` を確かめられない: 題材の場所が git のリポジトリでない、コミットが無い、そのコミットにパスが無い |
 | 警告 | 見出しが `title` と違う、ファイル名が別のフォルダと重なっている、孤立ページ、どのページにも引用されていない根拠ファイル、規約が変わったのに `schema: ` のコミットになっていない |

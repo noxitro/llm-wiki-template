@@ -4,7 +4,7 @@
 どちらも git で管理しない生成物で、元になるものから毎回まるごと作る。
 
 - index.md: wiki/ のページの frontmatter
-- log.md: git の履歴のうち、`ingest: ` / `lint: ` / `schema: ` で始まるコミット
+- log.md: git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始まるコミット
 
 コミット・merge・checkout のたびに .githooks が実行する。手で実行するなら update.bat か次のコマンド。
 
@@ -24,7 +24,7 @@ from pathlib import Path
 
 from wiki_lint import OKF_VERSION, RESERVED, Doc, bundle_files, git, load_doc, parse_datetime
 
-COMMIT_SUBJECT_RE = re.compile(r"^(ingest|lint|schema): *(\S.*)$")
+COMMIT_SUBJECT_RE = re.compile(r"^(ingest|verify|lint|schema): *(\S.*)$")
 COMMIT_BODY_ITEM_RE = re.compile(r"^[*-] +(\S.*)$")
 FILE_VERBS = {"A": "作成", "M": "更新", "D": "削除"}
 UNGROUPED = "その他"
@@ -179,7 +179,7 @@ def render_log(entries: list[Entry], has_git: bool) -> str:
     lines = [
         "# Log",
         "",
-        "<!-- scripts/wiki_update.py の生成物。手で直さない(ingest: / lint: / schema: のコミットから作る)。 -->",
+        "<!-- scripts/wiki_update.py の生成物。手で直さない(ingest: / verify: / lint: / schema: のコミットから作る)。 -->",
     ]
     if not has_git:
         lines += ["", "git のリポジトリでないので、履歴は無い。"]
