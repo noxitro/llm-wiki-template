@@ -16,8 +16,8 @@
       "default": "human"
     },
     "submit": {
-      "description": "/wiki-submit で手元のコミットを出す方法。merge-request: ブランチを push して MR(PR)を作り、点検が通れば自動でマージする。push: 今のブランチに push する。none: 出さない(手元だけ)。",
-      "enum": ["merge-request", "push", "none"],
+      "description": "/wiki-submit で手元のコミットを出す方法。pull-request: ブランチを push して GitHub の PR を作り、点検が通れば自動でマージする。push: 今のブランチに push する。none: 出さない(手元だけ)。",
+      "enum": ["pull-request", "push", "none"],
       "default": "none"
     },
     "promote": {

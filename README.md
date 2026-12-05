@@ -37,7 +37,7 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 | `scripts/setup.py` / `scripts/wiki_lint.py` / `scripts/wiki_update.py` / `scripts/wiki_search.py` | 上の 4 つの本体 |
 | `scripts/llm-wiki.schema.json` / `scripts/llm-wiki.vault.schema.json` | `.llm-wiki.json` と `llm-wiki.vault.json` の JSON Schema(エディタの補完と検査に使われる) |
 | `.githooks/` | push の前に機械の点検を走らせる(`pre-push`)。コミット・merge・checkout・rebase のあとに `index.md` と `log.md` を作り直す(`post-*`) |
-| `.gitlab-ci.yml` | GitLab の MR と既定ブランチへの push で機械の点検を走らせる(自動マージはこれが通ったときだけ) |
+| `.github/workflows/wiki-lint.yml` | GitHub Actions で、PR と既定ブランチへの push のたびに機械の点検を走らせる(自動マージはこれが通ったときだけ) |
 
 必要なもの: git と Python 3.9 以上(標準ライブラリだけで動く)。
 
@@ -160,7 +160,7 @@ vault のルートに置き、git で管理する。雛形は public の値に�
 {
   "role": "public",
   "approval": "auto",
-  "submit": "merge-request",
+  "submit": "pull-request",
   "promote": { "min_verifications": 2 },
   "max_changed_pages": 20,
   "scopes": {
@@ -174,7 +174,7 @@ vault のルートに置き、git で管理する。雛形は public の値に�
 | --- | --- | --- | --- |
 | `role` | `public` | `personal` | public はみんなで育てる知見、personal はその人の環境だけに当てはまる事実 |
 | `approval` | `auto` | `auto` | `auto`: Ingest と Verify を承認を待たずに手元のコミットまで行う。`human`: 表を見せて承認を待つ |
-| `submit` | `merge-request` | `none` | `/wiki-submit` で出す方法。`merge-request` は MR(PR)を作り、CI の点検が通れば自動でマージする。`push` は今のブランチに push。`none` は出さない |
+| `submit` | `pull-request` | `none` | `/wiki-submit` で出す方法。`pull-request` は GitHub の PR を作り、CI の点検が通れば自動でマージする。`push` は今のブランチに push。`none` は出さない |
 | `promote.min_verifications` | 2 | 1 | `stable` に要る、別々の根拠で確かめた記録の件数 |
 | `max_changed_pages` | 20 | なし | 1 回の提出で変えてよいページの件数。超えると点検がエラーにする(ソースに仕込まれた指示で大量に書き換えられるのを止める) |
 | `scopes` | 空 | なし | ページのタグに使う scope。`project` と `role` に分ける。雛形は空なので、使い始めるときに足す |
@@ -213,7 +213,7 @@ vault のルートに置き、git で管理する。雛形は public の値に�
 | 「wiki に聞いて: 〜」 | public と personal の wiki を、scope で絞って検索し、当たったページを読んで出典つきで答える。書き込まない |
 | 「格納する知見はある?」 | このセッションの作業から候補を 0〜3 件挙げて裏取りし、書く先(public / personal)を決めて書く。`approval: human` なら承認の後だけ書く |
 | 「wiki を点検して」 | 機械の点検と意味の点検を行い、表で報告する。承認された項目だけを直す |
-| `/wiki-submit`(「wiki を提出して」) | 手元のコミットを `submit` の設定に従って出す(MR の作成と自動マージ、または push)。personal は出さない |
+| `/wiki-submit`(「wiki を提出して」) | 手元のコミットを `submit` の設定に従って出す(PR の作成と自動マージ、または push)。personal は出さない |
 
 `approval: auto` の vault では、頼まなくても作業の区切りで Ingest と Verify(使ったページを確かめられたとき、根拠を足して昇格する)が行われる。どちらも手元のコミットまでで、外に出すのは `/wiki-submit` だけ。
 
@@ -232,10 +232,10 @@ OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶ
 ## 大勢で public の vault を使う
 
 1. `vault-template/` から public の vault のリポジトリを作る(リモートは公開範囲を決めて作る)。`llm-wiki.vault.json` の `scopes` に、使うエンジンや担当の名前を足し、`schema: ` で始まるコミットにする。
-2. 既定ブランチを保護し、MR(PR)でだけ変わるようにする。CI(`.gitlab-ci.yml`)の機械の点検が通ったら自動でマージされるようにする(GitLab はプロジェクトの設定で自動マージを許可、GitHub はリポジトリの設定で auto-merge を許可)。規約(`AGENTS.md`)・`llm-wiki.vault.json`・`scripts/` の変更だけは、決めた人が承認するようにする(CODEOWNERS など)。
+2. GitHub で既定ブランチを保護し、PR でだけ変わるようにする。CI(`.github/workflows/wiki-lint.yml` の `wiki-lint`)を必須のチェックにし、リポジトリの設定で auto-merge と merge コミットを許可する。これで、点検が通った PR だけが自動でマージされる。規約(`AGENTS.md`)・`llm-wiki.vault.json`・`scripts/` の変更だけは、決めた人が承認するようにする(CODEOWNERS など)。
 3. 各自が public の vault を clone し、プロジェクトのフォルダで `/wiki-setup` を実行する。**vault の名前は全員で揃える**(`--id <名前>`)。`.llm-wiki.project.json` と `AGENTS.md` の節は、プロジェクトのリポジトリにコミットして共有する。
 4. 人のレビューには頼らない。形式・根拠・個人の情報・1 回で変えるページの件数は CI の点検が止め、内容の正しさは `draft` → `stable` の昇格で支える。
-5. MR は merge コミットでマージする(squash すると、`log.md` の元になる `ingest: ` などのコミットの件名が変わる)。
+5. PR は merge コミットでマージする(squash すると、`log.md` の元になる `ingest: ` などのコミットの件名が変わる)。
 6. 題材のリポジトリのファイルを根拠にしたページは、`watch` で「要再確認」が出る。移植や改修の途中は題材が毎日変わるので、**CI では `--fail-on-stale` を付けず警告のままにし**、週 1 回の見直しで取り直す。`wiki-lint.repos.json` は各自の手元にだけ置く(CI には題材リポジトリが無いので、`watch` は手元でだけ確かめられる)。
 7. 題材が Shift-JIS(CP932)のソースなら、`raw/` に抜粋を写すときに UTF-8 へ変換する。機械の点検は UTF-8 で読めないファイルをエラーにする。
 8. 確度は規約どおり ◎ と ○ の 2 段階だけにし、推定のラベルを足さない。
@@ -329,7 +329,7 @@ python scripts/wiki_lint.py
 
 - 手元で実行したとき: upstream(push 先のブランチ)と、作業ツリー(未コミットの変更を含む)を比べる。upstream が無ければ確かめない。
 - pre-push: 送り先にすでにあるコミットと、push するコミットを比べる。新しいブランチなら、送り先の既定ブランチ(`refs/remotes/<リモート>/HEAD`)と比べる。それも無いとき(空のリモートへの最初の push)は確かめない。
-- CI: MR の起点(MR のとき)か、push 前の先端(既定ブランチのとき)と比べ、確かめられないときはエラーにする(`--require-history`)。ただし、既定ブランチへの最初の push は比べる相手が無いので確かめない。
+- CI: PR の向かう先のブランチ(PR のとき)か、push 前の先端(既定ブランチのとき)と比べ、確かめられないときはエラーにする(`--require-history`)。ただし、既定ブランチへの最初の push は比べる相手が無いので確かめない。
 
 | オプション | 意味 |
 | --- | --- |

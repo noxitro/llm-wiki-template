@@ -34,7 +34,7 @@ vault のルートの `llm-wiki.vault.json` が、この vault の役割と運�
 | --- | --- | --- |
 | `role` | `public`: みんなで育てる vault / `personal`: その人だけに当てはまる事実を置く、手元の vault | `public` |
 | `approval` | `auto`: Ingest と Verify を承認を待たずに手元のコミットまで行う / `human`: 表を見せて承認を待つ | `human` |
-| `submit` | `/wiki-submit` で出す方法。`merge-request` / `push` / `none`(出さない) | `none` |
+| `submit` | `/wiki-submit` で出す方法。`pull-request`(GitHub の PR)/ `push` / `none`(出さない) | `none` |
 | `promote.min_verifications` | `stable` に要る、別々の根拠で確かめた記録の件数(下記「status と昇格」)。1 なら条件なし | 1 |
 | `max_changed_pages` | 1 回の提出で変えてよいページの件数。超えると点検がエラーにする | 上限なし |
 | `scopes` | ページのタグに使う scope の名前と説明。`project`(プロジェクトで決める。使うエンジンなど)と `role`(人ごとに決める。担当など) | なし |
@@ -295,11 +295,10 @@ git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始�
 2. `submit` で分かれる。
    - `none`: 出さない。手元のコミットの件数を伝えて終わる。
    - `push`: `git pull --rebase` で取り込み、競合を下の決まりで解決し、点検をもう一度通してから `git push` する。
-   - `merge-request`: 既定ブランチの最新を取り込み(`git pull --rebase`)、競合を下の決まりで解決する。点検を `--base <リモート>/<既定ブランチ> --require-history` 付きでもう一度通す。今のコミットを `wiki/<YYYY-MM-DD>-<短い名前>` のブランチとして push し、MR(PR)を作って、パイプラインが通ったら自動でマージされるようにする。
-     - GitLab: `git push <リモート> HEAD:refs/heads/<ブランチ> -o merge_request.create -o merge_request.target=<既定ブランチ> -o merge_request.auto_merge -o merge_request.remove_source_branch -o merge_request.title="<件名>"`(GitLab 17.11 より前は `merge_request.auto_merge` の代わりに `merge_request.merge_when_pipeline_succeeds`)
-     - GitHub: ブランチを push してから `gh pr create --base <既定ブランチ> --head <ブランチ> --fill` と `gh pr merge <ブランチ> --auto --merge`(リポジトリで自動マージを許可しておく)
+   - `pull-request`: 既定ブランチの最新を取り込み(`git pull --rebase`)、競合を下の決まりで解決する。点検を `--base <リモート>/<既定ブランチ> --require-history` 付きでもう一度通す。今のコミットを `wiki/<YYYY-MM-DD>-<短い名前>` のブランチとして push し、GitHub の PR を作って、CI の点検(`.github/workflows/wiki-lint.yml`)が通ったら自動でマージされるようにする。
+     - ブランチを push してから `gh pr create --base <既定ブランチ> --head <ブランチ> --fill` と `gh pr merge <ブランチ> --auto --merge --delete-branch` を実行する(リポジトリの設定で auto-merge を許可し、点検を必須のチェックにしておく)。
      - マージは merge コミットで行う(squash すると `log.md` の元になるコミットの件名が変わる)。
-3. 出したもの(ブランチ・MR の URL・コミットの件数)を人に伝える。
+3. 出したもの(ブランチ・PR の URL・コミットの件数)を人に伝える。
 
 競合の解決:
 

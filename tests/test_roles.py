@@ -158,7 +158,7 @@ class SetupRolesTest(VaultCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for rel in ("AGENTS.md", "scripts/wiki_lint.py", ".githooks/pre-push", "wiki/.gitkeep", "raw/.gitkeep", "index.md"):
             self.assertTrue((personal / rel).is_file(), rel)
-        self.assertFalse((personal / ".gitlab-ci.yml").exists(), "personal に CI は写さない")
+        self.assertFalse((personal / ".github").exists(), "personal に CI は写さない")
         self.assertEqual(json.loads(self.read("llm-wiki.vault.json", personal))["role"], "personal")
         self.assertEqual(git(personal, "log", "--format=%s").stdout.strip(), "schema: personal の vault を作った")
         self.assertEqual(git(personal, "config", "--get", "core.hooksPath").stdout.strip(), ".githooks")

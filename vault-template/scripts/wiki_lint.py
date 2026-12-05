@@ -50,7 +50,7 @@ SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 SETTINGS_NAME = "llm-wiki.vault.json"
 ROLES = ("public", "personal")
 APPROVALS = ("auto", "human")
-SUBMITS = ("merge-request", "push", "none")
+SUBMITS = ("pull-request", "push", "none")
 SCOPE_KINDS = ("project", "role")
 SCOPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # 設定ファイルが無い vault(前の形)は、前と同じ動き(人の承認・push しない・昇格の条件なし)にする

@@ -98,7 +98,7 @@ def render_block(config: dict) -> str:
 - 使う vault・場所・scope は推測せず、どれかの vault で `python <vault>/scripts/setup.py --show <この作業ディレクトリ>` を実行して確かめる。紐づいていなければ、人に `/wiki-setup` を勧める。
 - 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、`python <vault>/scripts/wiki_search.py --work <この作業ディレクトリ> <語...>` で探す(語は言い換えを並べる。`index.md` はまるごと読まない)。public と personal の vault を、この作業の scope で絞って探す。当たったページを精読して前提にし、vault の名前とページの題名を出典として挙げる。無ければ何も言わずに続ける。
 - 書き込みの規約は vault の `AGENTS.md` にある。vault の設定 `approval` が `auto` なら、作業の区切りで Ingest と Verify を承認を待たずに行い、手元にコミットする。`human` なら人に頼まれたときだけ行う。
-- 外へ出す(push・MR)のは、人が `/wiki-submit` を頼んだときだけ。
+- 外へ出す(push・PR)のは、人が `/wiki-submit` を頼んだときだけ。
 {END}
 """
 
