@@ -20,8 +20,11 @@ LLM Wiki に質問し、出典つきで答える。vault には書き込まな�
 ## 手順
 
 1. 対象は `default` の vault と `personal` の vault(`--vault` の指定があればその vault だけ)。それぞれの `AGENTS.md`(規約)を読む。以降はその規約に従う。
-2. 各 vault で `python scripts/wiki_update.py` を実行し、`index.md` を最新にする(生成物を作り直すだけなので、vault への書き込みには数えない)。
-3. 規約の「Query」の手順で答える(`index.md` → 関係するページ → 必要なら `raw/`)。`scope.effective` のタグが付いたページと、scope のタグが無いページを優先し、見つからなければ scope の外も探してそう伝える。
+2. 規約の「検索」で探す。質問から言い換え(日本語と英語、エラーコード、略称)を考えて並べ、1 回で渡す。`index.md` はまるごと読まない。
+   - 通常: `python <default の vault の path>/scripts/wiki_search.py --work <作業フォルダ> <語...>`(public と personal を、`scope.effective` で絞って探す)
+   - `--vault` の指定があるとき: `python <その vault の path>/scripts/wiki_search.py <語...>`
+   - 当たりが無いか scope の外に当たりがあれば、`--all-scopes` で探し直し、scope の外だったことを伝える。
+3. 規約の「Query」の手順で答える(検索の上位から関係するページ → 必要なら `raw/`)。
 4. vault の名前とページの題名を出典として挙げ、`status`(`draft` は 1 つのセッションでしか確かめていない)を添える。wiki に無いことは「無い」と答える。
 5. vault には書き込まない。格納したい知見があれば、人に「格納する知見はある?」で取り込めることを伝えるだけにする。
 

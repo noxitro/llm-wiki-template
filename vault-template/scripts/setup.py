@@ -46,7 +46,7 @@ CLAUDE_IMPORT = "@AGENTS.md"
 PROJECT_NAME = ".llm-wiki.project.json"
 PERSONAL_ID = "personal"
 # personal の vault を作る・揃えるときに写すもの(ページ・根拠・vault の設定・CI は写さない)
-SHARED_FILES = ("AGENTS.md", "CLAUDE.md", ".gitignore", ".gitattributes", "setup.bat", "setup.sh", "update.bat", "wiki-lint.bat")
+SHARED_FILES = ("AGENTS.md", "CLAUDE.md", ".gitignore", ".gitattributes", "setup.bat", "setup.sh", "update.bat", "wiki-lint.bat", "wiki-search.bat")
 SHARED_DIRS = ("scripts", ".githooks")
 PERSONAL_SETTINGS = {
     "$schema": "./scripts/llm-wiki.vault.schema.json",
@@ -96,7 +96,7 @@ def render_block(config: dict) -> str:
 この作業ディレクトリは LLM Wiki の vault {names} を使う。プロジェクトの scope は `{PROJECT_NAME}`(共有)に、vault の手元の場所は `{CONFIG_NAME}` と `~/{CONFIG_NAME}`(各自。git で管理しない)にある。
 
 - 使う vault・場所・scope は推測せず、どれかの vault で `python <vault>/scripts/setup.py --show <この作業ディレクトリ>` を実行して確かめる。紐づいていなければ、人に `/wiki-setup` を勧める。
-- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、public と personal の vault の `index.md` を、scope のタグが付いたページ(と scope のタグが無いページ)を優先して読む。該当があれば精読して前提にし、vault の名前とページの題名を出典として挙げる。無ければ何も言わずに続ける。
+- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、`python <vault>/scripts/wiki_search.py --work <この作業ディレクトリ> <語...>` で探す(語は言い換えを並べる。`index.md` はまるごと読まない)。public と personal の vault を、この作業の scope で絞って探す。当たったページを精読して前提にし、vault の名前とページの題名を出典として挙げる。無ければ何も言わずに続ける。
 - 書き込みの規約は vault の `AGENTS.md` にある。vault の設定 `approval` が `auto` なら、作業の区切りで Ingest と Verify を承認を待たずに行い、手元にコミットする。`human` なら人に頼まれたときだけ行う。
 - 外へ出す(push・MR)のは、人が `/wiki-submit` を頼んだときだけ。
 {END}

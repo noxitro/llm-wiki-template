@@ -17,6 +17,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -547,6 +548,7 @@ def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stal
 
     cited: dict[str, list[str]] = defaultdict(list)
     inbound: dict[str, int] = {rel: 0 for rel in pages}
+    titles: dict[str, str] = {}
     for rel, doc in pages.items():
         fm = doc.fm or {}
         if doc.fm is None or doc.fm_error:
@@ -578,8 +580,16 @@ def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stal
                     report.add(ERROR, rel, f"stale_after が時差つきの ISO 8601 日時でない: {fm.get('stale_after')}")
                 elif now >= stale_after:
                     report.add(ERROR if fail_on_stale else WARN, rel, f"要再確認: stale_after({fm['stale_after']})を過ぎた。根拠を取り直す")
-            if "tags" in fm and not (isinstance(fm["tags"], list) and all(isinstance(t, str) for t in fm["tags"])):
-                report.add(ERROR, rel, "tags が [a, b] の形の一覧でない")
+            for key in ("tags", "keywords"):
+                if key in fm and not (isinstance(fm[key], list) and all(isinstance(t, str) and t.strip() for t in fm[key])):
+                    report.add(ERROR, rel, f"{key} が [a, b] の形の一覧でない")
+            title = fm.get("title")
+            if isinstance(title, str) and title.strip() and fm.get("status") != "deprecated":
+                key = re.sub(r"\s+", "", unicodedata.normalize("NFKC", title)).lower()
+                if key in titles:
+                    report.add(WARN, rel, f"題名が {titles[key]} と同じ(同じ話題なら 1 つのページにまとめる)")
+                else:
+                    titles[key] = rel
 
         source_ids = set()
         sources = fm.get("sources") if fm else None

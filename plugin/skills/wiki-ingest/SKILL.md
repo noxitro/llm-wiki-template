@@ -20,12 +20,12 @@ LLM Wiki に知見を取り込む。
 ## 手順
 
 1. 書く先の候補は `default` の vault(public)と `personal` の vault(`--vault` の指定があればその vault だけ)。`default` の vault の `AGENTS.md`(規約)を読む。以降はその規約に従う。
-2. 書く先の vault で `python scripts/wiki_update.py` を実行し、`index.md` を最新にする。すでに書かれていないかを両方の vault で確かめる。
+2. 候補ごとに、すでに書かれていないかを規約の「検索」で確かめる: `python <default の vault の path>/scripts/wiki_search.py --work <作業フォルダ> --all-scopes --include-deprecated <言い換えを並べた語...>`(public と personal の両方を探す。`index.md` はまるごと読まない)。当たったページは開いて中身を確かめ、同じ話題なら新しいページにせず更新する。
 3. 規約の「Ingest」の手順を行う。ソースの指定が無ければ、このセッションでの作業がソース。
    - 候補は規約の「格納の条件」に従って 0〜3 件に絞る。無ければ「無い」と答えて終わる。裏取りはその場で実際に行う。
    - 候補ごとに書く先の vault を規約の「public と personal」で決め、表に書く先の vault の名前を必ず出す。
    - 書く先の vault の `approval` が `human` なら、表を見せて**承認を待つ。承認の前にその vault へ書かない**。`auto` なら待たずに書き、書いたあとで表を見せる。人が書く先の入れ替えや取り消しを頼んだら直す。
-   - 規約の「ページの形」「根拠ファイル(raw/)の形」のとおりに書く。新しいページは `status: draft`。`scope.effective` のうち当てはまるものをタグに付ける。`index.md` と `log.md` は生成物なので手で書かない。`generated` と `verified` の書き手は、自分のハーネスとモデル(例: `claude-code/claude-opus-5-5`)にする。
+   - 規約の「ページの形」「根拠ファイル(raw/)の形」のとおりに書く。新しいページは `status: draft`。`scope.effective` のうち当てはまるものをタグに付ける。`keywords` に、次に探す人が打ちそうな語(エラーコード、英語と日本語の別名、略称)を挙げる。`index.md` と `log.md` は生成物なので手で書かない。`generated` と `verified` の書き手は、自分のハーネスとモデル(例: `claude-code/claude-opus-5-5`)にする。
 4. 書いた vault ごとに `python scripts/wiki_lint.py` を実行し、エラーが 0 になるまで直す。public で個人の情報のエラーが出たら、伏せるか、その人だけに当てはまるなら personal に移す。
 5. 規約の「git」に従って、vault ごとにコミットする(`ingest: <要旨>`。見送ったものは本文に `- 見送り: ...` と書く)。push はしない(外に出すのは `/wiki-submit`)。
 6. 作成・更新したページ(vault ごと)と見送ったものを人に報告する。

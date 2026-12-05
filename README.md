@@ -8,6 +8,7 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 - 根拠(`raw/`)とページ(`wiki/`)を分ける。根拠は足すだけで、変えない・消さない
 - 規約に沿っているかは、スクリプト(`wiki_lint.py`)が LLM を使わずに検査する
 - 一覧(`index.md`)と履歴(`log.md`)はスクリプト(`wiki_update.py`)が作る生成物で、git では管理しない
+- ページはスクリプト(`wiki_search.py`)で探し、当たったページだけを読む。`index.md` をまるごと読まないので、ページが 1 万を超えても読む量は増えない
 - vault の場所は人ごとに違うので、作業ディレクトリのローカルな設定ファイル(`.llm-wiki.json`)で解決する。git で共有されるファイルにはパスを書かない
 - vault は 2 種類: みんなで育てる **public** と、その人の環境だけに当てはまる事実を置く手元の **personal**。スキルは 1 組で両方を扱う
 - **scope**(プロジェクトで決める範囲と、人ごとの担当)で、読むページを絞る
@@ -19,7 +20,7 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 | --- | --- | --- |
 | `plugin/` | スキル 5 本(`wiki-setup` / `wiki-query` / `wiki-ingest` / `wiki-lint` / `wiki-submit`)のプラグイン | 自分の marketplace にコピーして登録する |
 | `vault-template/` | vault の雛形(規約・空の `wiki/` と `raw/`・点検・生成・setup) | 丸ごと別の場所にコピーして、vault として使う |
-| `tests/` | `setup.py`・`wiki_lint.py`・`wiki_update.py` のテスト | このテンプレートを直すときに使う |
+| `tests/` | `setup.py`・`wiki_lint.py`・`wiki_update.py`・`wiki_search.py` のテスト | このテンプレートを直すときに使う |
 
 `vault-template/` の中身:
 
@@ -32,7 +33,8 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 | `setup.bat` / `setup.sh` | 作業ディレクトリと紐づける(下記)。`setup.bat` はダブルクリックで動く |
 | `wiki-lint.bat` | 機械の点検をダブルクリックで実行する |
 | `update.bat` | `index.md` と `log.md` をダブルクリックで作り直す |
-| `scripts/setup.py` / `scripts/wiki_lint.py` / `scripts/wiki_update.py` | 上の 3 つの本体 |
+| `wiki-search.bat` | ページをダブルクリックで探す(語を打つと、当たったページが出る) |
+| `scripts/setup.py` / `scripts/wiki_lint.py` / `scripts/wiki_update.py` / `scripts/wiki_search.py` | 上の 4 つの本体 |
 | `scripts/llm-wiki.schema.json` / `scripts/llm-wiki.vault.schema.json` | `.llm-wiki.json` と `llm-wiki.vault.json` の JSON Schema(エディタの補完と検査に使われる) |
 | `.githooks/` | push の前に機械の点検を走らせる(`pre-push`)。コミット・merge・checkout・rebase のあとに `index.md` と `log.md` を作り直す(`post-*`) |
 | `.gitlab-ci.yml` | GitLab の MR と既定ブランチへの push で機械の点検を走らせる(自動マージはこれが通ったときだけ) |
@@ -208,7 +210,7 @@ vault のルートに置き、git で管理する。雛形は public の値に�
 | 頼み方 | 動作 |
 | --- | --- |
 | `/wiki-setup`(「wiki の設定をして」) | 作業ディレクトリを public の vault に紐づけ、scope と personal の vault を決める |
-| 「wiki に聞いて: 〜」 | public と personal の wiki を、scope を優先して読み、出典つきで答える。書き込まない |
+| 「wiki に聞いて: 〜」 | public と personal の wiki を、scope で絞って検索し、当たったページを読んで出典つきで答える。書き込まない |
 | 「格納する知見はある?」 | このセッションの作業から候補を 0〜3 件挙げて裏取りし、書く先(public / personal)を決めて書く。`approval: human` なら承認の後だけ書く |
 | 「wiki を点検して」 | 機械の点検と意味の点検を行い、表で報告する。承認された項目だけを直す |
 | `/wiki-submit`(「wiki を提出して」) | 手元のコミットを `submit` の設定に従って出す(MR の作成と自動マージ、または push)。personal は出さない |
@@ -222,7 +224,7 @@ OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶ
 - 予約ファイル(`index.md`・`log.md`)以外のすべての `.md` が、`type` を持つ frontmatter を持つ。ページは `Finding`、根拠は `Evidence`、規約は `Schema`。
 - `index.md` は見出しの下の `* [題名](パス) - 説明` の一覧、`log.md` は `## YYYY-MM-DD` の見出しで新しいものが上。OKF はどちらも任意とし、`index.md` の自動生成を認めている(§8, §9)ので、git で管理しない生成物にしている。ほかのツールに渡す前に `wiki_update.py` を実行すれば、両方が揃った形で渡せる。
 - ページの `sources`(根拠)、`generated`(誰がいつ書いたか)、`verified`(誰がいつ確かめたか)、`status`、`stale_after` は OKF の項目をそのまま使う。人が根拠と突き合わせたページには `verified` に `human:<名前>` が入り、OKF の「人がレビュー済み」になる。
-- この規約が足しているのは、確度(`confidence: ◎ / ○`)、最初に書いた日(`created`)、根拠ファイルの `date`・`kind`・`watch`。OKF は知らないキーを無視してよいと決めているので、ほかのツールでも読める。
+- この規約が足しているのは、確度(`confidence: ◎ / ○`)、最初に書いた日(`created`)、検索で引くための語(`keywords`)、`verified` の各項目の根拠(`evidence`)、根拠ファイルの `date`・`kind`・`watch`。OKF は知らないキーを無視してよいと決めているので、ほかのツールでも読める。
 - ページ同士は `[[ページ名]]` でなく、Markdown のリンク(相対パス)でつなぐ。
 
 形の細部は [vault-template/AGENTS.md](vault-template/AGENTS.md) にある。
@@ -237,6 +239,32 @@ OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶ
 6. 題材のリポジトリのファイルを根拠にしたページは、`watch` で「要再確認」が出る。移植や改修の途中は題材が毎日変わるので、**CI では `--fail-on-stale` を付けず警告のままにし**、週 1 回の見直しで取り直す。`wiki-lint.repos.json` は各自の手元にだけ置く(CI には題材リポジトリが無いので、`watch` は手元でだけ確かめられる)。
 7. 題材が Shift-JIS(CP932)のソースなら、`raw/` に抜粋を写すときに UTF-8 へ変換する。機械の点検は UTF-8 で読めないファイルをエラーにする。
 8. 確度は規約どおり ◎ と ○ の 2 段階だけにし、推定のラベルを足さない。
+
+## ページの検索(wiki_search.py)
+
+エージェントは、`index.md` をまるごと読まずに、このスクリプトで探して当たったページだけを読む(規約の「検索」)。人は vault の `wiki-search.bat` をダブルクリックして使える。
+
+```bash
+python scripts/wiki_search.py --work <作業ディレクトリ> LNK2019 未解決の外部シンボル リンクエラー
+```
+
+- **語**: 言い換えを並べて 1 回で渡す。どれかが当たれば候補になり、多くの語が重い場所で当たるページほど上に来る。重さは 題名 > `keywords` とタグ > `description` > 本文。
+- **語の分け方**: 英数字は小文字にし、識別子は camelCase・snake_case でも分ける(`LoadAsset` → loadasset, load, asset)。日本語は 2 文字ずつの組にする(「描画処理」→ 描画, 画処, 処理)。質問の側では、ひらがなを含む組(助詞や語尾)を落とす。
+- **`keywords`**: Ingest でページに、次に探す人が打ちそうな語(エラーコード、英語と日本語の別名、略称)を書く。言い換えの取りこぼしは、検索のたびに考えるより、書くときに足す方が確実。
+- **範囲**: `--work` で、作業ディレクトリに紐づく public と personal の vault を、その scope で絞って探す。scope の外で当たった件数と、出さなかった `deprecated` の件数を最後に知らせる(`--all-scopes`・`--include-deprecated` で出す)。
+- **出力**: 1 件 2 行(題名・パス・`status`・確度・タグ / `description`)で上位 20 件(`--top`)。`--json` でも出せる。
+- **索引**: SQLite の全文検索(FTS5。Python の標準ライブラリ)を vault の `.cache/` に置く(git では管理しない)。検索のたびにページの更新時刻と大きさを見て、変わった分だけ入れ直すので、フックが動いていない PC でも古いまま探すことはない。FTS5 の無い Python では、索引を使わずにすべてのページを読んで探す(並びの考え方は同じ)。
+
+合成した 1 万ページの vault で測った時間(Windows、Python 3.13):
+
+| 場面 | 時間 |
+| --- | --- |
+| 初回(索引を作る) | 約 2.9 秒 |
+| 2 回目から(変わったページが無い) | 約 0.75 秒 |
+| FTS5 を使わずに全ページを読む | 約 2.3 秒 |
+| 参考: 同じ vault の `index.md` | 約 168 万文字(エージェントが一度に読める量を超える) |
+
+意味の近さで探す検索(埋め込み)は入れていない。外部のライブラリと大きなモデルが要り、「Python 3.9 以上の標準ライブラリだけ」という前提が崩れるため。言い換えへの弱さは `keywords` で補う。足りなくなったら、vault のフォルダを、埋め込みを使う別の検索の道具の索引に入れて併用できる(vault は Markdown のフォルダなので、そのまま読める)。
 
 ## index.md と log.md の生成(wiki_update.py)
 
@@ -257,7 +285,9 @@ OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶ
 作り直すタイミング:
 
 - setup が有効にするフックが、コミット・merge(pull)・checkout・rebase のあとに実行する。
-- スキルが、vault を読む前に実行する。
+- 点検のスキル(`/wiki-lint`)が、点検の前に実行する。
+
+`index.md` は人が一覧を眺めるためのもの。エージェントが探すときは、上の `wiki_search.py` を使う。
 - 手で実行するなら、vault の `update.bat` をダブルクリックするか、vault で次を実行する。
 
 ```bash
@@ -279,7 +309,7 @@ python scripts/wiki_lint.py
 | 種類 | 点検すること |
 | --- | --- |
 | エラー | OKF の適合: 予約ファイル以外の `.md` に frontmatter が無い・読めない、`type` が無い(ドットで始まるフォルダは対象外) |
-| エラー | ページの frontmatter: `title`・`description`・`created`・`generated`・`verified`・`confidence`・`sources` が揃っていない、日時が時差つきの ISO 8601 でない、書き手の形が違う、`confidence` が ◎ か ○ でない、`status` の値が違う |
+| エラー | ページの frontmatter: `title`・`description`・`created`・`generated`・`verified`・`confidence`・`sources` が揃っていない、日時が時差つきの ISO 8601 でない、書き手の形が違う、`confidence` が ◎ か ○ でない、`status` の値が違う、`tags`・`keywords` が一覧の形でない |
 | エラー | `sources` が空、`/raw/` の外を挙げている、挙げた根拠ファイルが無い、`id` が重なっている、脚注 `[^id]` に対応する `id` が無い |
 | エラー | 見出しか **要点** が無い、推定のラベル(△ ▲)がある、`[[リンク]]` の形がある、リンク先が無い・バンドルの外 |
 | エラー | 生成物の `index.md`・`log.md` が git で管理されている、ルート以外に置かれている |
@@ -292,7 +322,7 @@ python scripts/wiki_lint.py
 | エラー | 比べる相手と比べて、変わったページが `max_changed_pages` を超えている |
 | 警告 | 要再確認: `watch` に書いた題材のファイルが記録したコミット以降に変わった、`stale_after` を過ぎた(`--fail-on-stale` でエラーにできる) |
 | 警告 | `watch` を確かめられない: 題材の場所が git のリポジトリでない、コミットが無い、そのコミットにパスが無い |
-| 警告 | 見出しが `title` と違う、ファイル名が別のフォルダと重なっている、孤立ページ、どのページにも引用されていない根拠ファイル、規約が変わったのに `schema: ` のコミットになっていない |
+| 警告 | 見出しが `title` と違う、ファイル名が別のフォルダと重なっている、題名がほかのページと同じ(全角・半角と空白の違いは無視。`deprecated` は除く)、孤立ページ、どのページにも引用されていない根拠ファイル、規約が変わったのに `schema: ` のコミットになっていない |
 | 情報 | 未解決の矛盾(`> ⚠️ 矛盾:`)があるページ、廃止(`deprecated`)のページへのリンク、確かめられなかった項目 |
 
 **比べる相手**: 根拠が「足すだけ」になっているか、規約の変更が `schema: ` のコミットになっているかは、過去のコミットと比べて確かめる。
