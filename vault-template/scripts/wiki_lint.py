@@ -2,7 +2,7 @@
 """LLM Wiki の機械の点検。
 
 AGENTS.md の規約(Open Knowledge Format v0.2 に沿う)を守っているかを、LLM の判断を挟まずに検査する。
-標準ライブラリだけで動く(Python 3.9 以上)。
+標準ライブラリだけで動く(Python 3.10 以上)。
 
     python scripts/wiki_lint.py                     # 手元で点検する
     python scripts/wiki_lint.py --base origin/main  # raw/ と log.md の履歴の点検も、この ref と比べて行う

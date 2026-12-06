@@ -32,7 +32,7 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 | `.githooks/pre-push` | push の前に機械の点検を走らせる |
 | `.gitlab-ci.yml` | GitLab の MR と既定ブランチへの push で機械の点検を走らせる |
 
-必要なもの: git と Python 3.9 以上(標準ライブラリだけで動く)。
+必要なもの: git と Python 3.10 以上(標準ライブラリだけで動く)。
 
 ## 使い始める
 
