@@ -21,7 +21,7 @@ personal の vault が無ければ、この vault の規約とスクリプトか
     python scripts/setup.py --show <作業ディレクトリ>                   # スキルが読む、まとめた設定を JSON で出す
     python scripts/setup.py <作業ディレクトリ> --unlink                 # 紐づけを外す
 
-標準ライブラリだけで動く(Python 3.9 以上)。終了コード: 0 = 成功 / 1 = 失敗 / 2 = 使い方の誤り
+標準ライブラリだけで動く(Python 3.10 以上)。終了コード: 0 = 成功 / 1 = 失敗 / 2 = 使い方の誤り
 """
 from __future__ import annotations
 

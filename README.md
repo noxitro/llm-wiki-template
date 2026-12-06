@@ -39,7 +39,7 @@ LLM エージェントが維持するナレッジ wiki(vault)のテンプレー�
 | `.githooks/` | push の前に機械の点検を走らせる(`pre-push`)。コミット・merge・checkout・rebase のあとに `index.md` と `log.md` を作り直す(`post-*`) |
 | `.github/workflows/wiki-lint.yml` | GitHub Actions で、PR と既定ブランチへの push のたびに機械の点検を走らせる(自動マージはこれが通ったときだけ) |
 
-必要なもの: git と Python 3.9 以上(標準ライブラリだけで動く)。
+必要なもの: git と Python 3.10 以上(標準ライブラリだけで動く)。
 
 ## 使い始める
 
