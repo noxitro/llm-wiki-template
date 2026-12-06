@@ -4,9 +4,9 @@
 #   ./setup.sh ~/src/myapp --unlink
 dir=$(cd "$(dirname "$0")" && pwd)
 for candidate in python3 python; do
-  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >/dev/null 2>&1; then
+  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >/dev/null 2>&1; then
     exec "$candidate" "$dir/scripts/setup.py" "$@"
   fi
 done
-echo "setup: Python 3.9 以上が見つからない" >&2
+echo "setup: Python 3.10 以上が見つからない" >&2
 exit 1
