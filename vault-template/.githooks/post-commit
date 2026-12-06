@@ -1,0 +1,18 @@
+#!/bin/sh
+# コミットのあとに index.md と log.md を作り直す(どちらも git で管理しない生成物)。
+# post-merge・post-checkout・post-rewrite からも呼ばれる。
+# 有効にするには、clone した wiki で一度だけ: git config core.hooksPath .githooks
+#
+# 作り直せなくてもコミットの結果は変わらないので、Python が無いときは何もしない。
+# vault の場所はこのフックの 1 つ上(vault がリポジトリのサブフォルダでも動く)
+root=$(cd "$(dirname "$0")/.." && pwd)
+# git がフックに渡す環境変数が残っていると、スクリプトの git が別の場所を見ることがある
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+for candidate in python3 python; do
+  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >/dev/null 2>&1; then
+    "$candidate" "$root/scripts/wiki_update.py" >/dev/null
+    exit 0
+  fi
+done
+exit 0

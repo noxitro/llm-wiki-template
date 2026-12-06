@@ -1,0 +1,12 @@
+{
+  "$schema": "./scripts/llm-wiki.vault.schema.json",
+  "role": "public",
+  "approval": "auto",
+  "submit": "pull-request",
+  "promote": { "min_verifications": 2 },
+  "max_changed_pages": 20,
+  "scopes": {
+    "project": {},
+    "role": {}
+  }
+}

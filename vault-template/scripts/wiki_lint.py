@@ -5,7 +5,7 @@ AGENTS.md の規約(Open Knowledge Format v0.2 に沿う)を守っているか�
 標準ライブラリだけで動く(Python 3.10 以上)。
 
     python scripts/wiki_lint.py                     # 手元で点検する
-    python scripts/wiki_lint.py --base origin/main  # raw/ と log.md の履歴の点検も、この ref と比べて行う
+    python scripts/wiki_lint.py --base origin/main  # raw/ と規約の履歴の点検も、この ref と比べて行う
 
 終了コード: 0 = エラーなし / 1 = エラーあり / 2 = 使い方の誤り
 """
@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import difflib
 import json
 import re
 import subprocess
 import sys
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,10 +46,29 @@ WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\](?!:)")
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]\s]+)\]:")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-INDEX_ITEM_RE = re.compile(r"^[*-] \[([^\]]+)\]\(([^)]+)\) - (\S.*)$")
-LIST_ITEM_RE = re.compile(r"^[*-] ")
-LOG_DATE_RE = re.compile(r"^## (.*)$")
-LOG_ITEM_RE = re.compile(r"^[*-] \*\*(Ingest|Lint|Schema)\*\* (\d{2}:\d{2}) \S")
+
+SETTINGS_NAME = "llm-wiki.vault.json"
+ROLES = ("public", "personal")
+APPROVALS = ("auto", "human")
+SUBMITS = ("pull-request", "push", "none")
+SCOPE_KINDS = ("project", "role")
+SCOPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# 設定ファイルが無い vault(前の形)は、前と同じ動き(人の承認・push しない・昇格の条件なし)にする
+DEFAULT_SETTINGS = {
+    "role": "public",
+    "approval": "human",
+    "submit": "none",
+    "promote": {"min_verifications": 1},
+    "max_changed_pages": None,
+    "scopes": {"project": {}, "role": {}},
+}
+
+# public の vault に書かない個人の情報(ローカルのユーザーフォルダ・メールアドレス)
+PERSONAL_PATTERNS = [
+    ("ローカルのユーザーフォルダ", re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+(?!(?:public|default|all users)(?:[\\/]|$))[^\\/\s<>\"'`*%$({]+")),
+    ("ローカルのユーザーフォルダ", re.compile(r"(?<![\w.~])/(?:home|Users)/(?!(?:runner|user|username|shared)(?:/|$))[^/\s<>\"'`*%$({]+")),
+    ("メールアドレス", re.compile(r"(?<![\w.+-])(?!git@)[\w.+-]+@(?!example\.(?:com|org|net)\b)(?![\w.-]*noreply)[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b")),
+]
 
 SECRET_PATTERNS = [
     ("AWS アクセスキー", re.compile(r"AKIA[0-9A-Z]{16}")),
@@ -348,6 +367,66 @@ def parse_date(value) -> dt.date | None:
         return None
 
 
+def load_settings(root: Path) -> tuple[dict, list[str]]:
+    """vault の設定(llm-wiki.vault.json)を読み、(既定で埋めた設定, 誤りの一覧) を返す。"""
+    settings = json.loads(json.dumps(DEFAULT_SETTINGS))
+    path = root / SETTINGS_NAME
+    if not path.is_file():
+        return settings, []
+    try:
+        data = json.loads(read_text(path))
+    except json.JSONDecodeError as exc:
+        return settings, [f"JSON として読めない: {exc}"]
+    if not isinstance(data, dict):
+        return settings, ["{ ... } の形でない"]
+    errors = []
+
+    def choice(key: str, values: tuple[str, ...]) -> None:
+        if key in data:
+            if data[key] in values:
+                settings[key] = data[key]
+            else:
+                errors.append(f"{key} が {' / '.join(values)} のどれでもない: {data[key]}")
+
+    choice("role", ROLES)
+    choice("approval", APPROVALS)
+    choice("submit", SUBMITS)
+    promote = data.get("promote", {})
+    minimum = promote.get("min_verifications", 1) if isinstance(promote, dict) else None
+    if isinstance(minimum, int) and not isinstance(minimum, bool) and minimum >= 1:
+        settings["promote"] = {"min_verifications": minimum}
+    else:
+        errors.append(f"promote.min_verifications が 1 以上の整数でない: {minimum if minimum is not None else promote}")
+    limit = data.get("max_changed_pages")
+    if limit is None or (isinstance(limit, int) and not isinstance(limit, bool) and limit >= 1):
+        settings["max_changed_pages"] = limit
+    else:
+        errors.append(f"max_changed_pages が 1 以上の整数か null でない: {limit}")
+    scopes = data.get("scopes", {})
+    seen: dict[str, str] = {}
+    if not isinstance(scopes, dict):
+        errors.append("scopes が { project: {...}, role: {...} } の形でない")
+        scopes = {}
+    for kind, names in scopes.items():
+        if kind not in SCOPE_KINDS:
+            errors.append(f"scopes の種類が {' / '.join(SCOPE_KINDS)} のどれでもない: {kind}")
+            continue
+        if not isinstance(names, dict):
+            errors.append(f"scopes.{kind} が {{ 名前: 説明 }} の形でない")
+            continue
+        for name, description in names.items():
+            if not SCOPE_NAME_RE.match(name):
+                errors.append(f"scopes.{kind} の名前は英小文字・数字・- だけにする(ページのタグに使う): {name}")
+            elif name in seen:
+                errors.append(f"scope「{name}」が scopes.{seen[name]} と scopes.{kind} の両方にある")
+            elif not isinstance(description, str):
+                errors.append(f"scopes.{kind}.{name} の説明が文字列でない")
+            else:
+                seen[name] = kind
+                settings["scopes"][kind][name] = description
+    return settings, errors
+
+
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "-c", "core.quotepath=false", "-C", str(root), *args],
@@ -441,7 +520,22 @@ def check_actor_events(rel: str, key: str, value, report: Report, required: bool
     return times
 
 
-def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stale: bool, report: Report):
+def check_promotion(rel: str, fm: dict, source_ids: set[str], minimum: int, report: Report) -> None:
+    """verified の evidence が sources の id を指しているか、stable に要る確認の件数があるかを確かめる。"""
+    evidence = set()
+    for event in as_list(fm.get("verified")):
+        if not isinstance(event, dict) or "evidence" not in event:
+            continue
+        if event["evidence"] in source_ids:
+            evidence.add(event["evidence"])
+        else:
+            report.add(ERROR, rel, f"verified.evidence が sources の id を指していない: {event['evidence']}")
+    if minimum >= 2 and fm.get("status", "stable") == "stable" and len(evidence) < minimum:
+        report.add(ERROR, rel, f"stable(status の省略を含む)には、別々の根拠で確かめた記録(verified の evidence)が {minimum} 件要る"
+                               f"(今は {len(evidence)} 件)。足りないうちは status: draft にする")
+
+
+def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stale: bool, settings: dict, report: Report):
     """ページを点検し、(ページの rel → Doc, raw の rel → 引用しているページ) を返す。"""
     pages = {rel: doc for rel, doc in docs.items() if rel.startswith("wiki/") and doc.path.name not in RESERVED}
     stems: dict[str, str] = {}
@@ -454,6 +548,7 @@ def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stal
 
     cited: dict[str, list[str]] = defaultdict(list)
     inbound: dict[str, int] = {rel: 0 for rel in pages}
+    titles: dict[str, str] = {}
     for rel, doc in pages.items():
         fm = doc.fm or {}
         if doc.fm is None or doc.fm_error:
@@ -485,8 +580,16 @@ def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stal
                     report.add(ERROR, rel, f"stale_after が時差つきの ISO 8601 日時でない: {fm.get('stale_after')}")
                 elif now >= stale_after:
                     report.add(ERROR if fail_on_stale else WARN, rel, f"要再確認: stale_after({fm['stale_after']})を過ぎた。根拠を取り直す")
-            if "tags" in fm and not (isinstance(fm["tags"], list) and all(isinstance(t, str) for t in fm["tags"])):
-                report.add(ERROR, rel, "tags が [a, b] の形の一覧でない")
+            for key in ("tags", "keywords"):
+                if key in fm and not (isinstance(fm[key], list) and all(isinstance(t, str) and t.strip() for t in fm[key])):
+                    report.add(ERROR, rel, f"{key} が [a, b] の形の一覧でない")
+            title = fm.get("title")
+            if isinstance(title, str) and title.strip() and fm.get("status") != "deprecated":
+                key = re.sub(r"\s+", "", unicodedata.normalize("NFKC", title)).lower()
+                if key in titles:
+                    report.add(WARN, rel, f"題名が {titles[key]} と同じ(同じ話題なら 1 つのページにまとめる)")
+                else:
+                    titles[key] = rel
 
         source_ids = set()
         sources = fm.get("sources") if fm else None
@@ -509,6 +612,8 @@ def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stal
                 report.add(ERROR, rel, f"sources の根拠ファイルが無い: {resource}")
             else:
                 cited[resource.lstrip("/")].append(rel)
+        if fm:
+            check_promotion(rel, fm, source_ids, settings["promote"]["min_verifications"], report)
 
         lines = prose_lines(doc)
         heading = next((line[2:].strip() for _, line in lines if line.startswith("# ")), None)
@@ -558,100 +663,15 @@ def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stal
     return pages, cited
 
 
-def check_indexes(root: Path, docs: dict[str, Doc], pages: dict[str, Doc], report: Report) -> None:
-    root_index = docs.get("index.md")
-    if root_index is None:
-        report.add(ERROR, "index.md", "index.md が無い")
-    seen: dict[str, int] = defaultdict(int)
+def check_generated(root: Path, docs: dict[str, Doc], report: Report) -> None:
+    """index.md と log.md は wiki_update.py の生成物なので、ルートにだけ置き、git で管理しない。"""
     for rel, doc in docs.items():
-        if doc.path.name != "index.md":
-            continue
-        is_root = rel == "index.md"
-        if doc.fm_error:
-            report.add(ERROR, rel, f"frontmatter を読めない: {doc.fm_error}")
-        elif is_root:
-            if doc.fm is None:
-                report.add(WARN, rel, f'frontmatter に okf_version: "{OKF_VERSION}" が無い')
-            else:
-                if doc.fm.get("okf_version") != OKF_VERSION:
-                    report.add(WARN, rel, f'okf_version が "{OKF_VERSION}" でない: {doc.fm.get("okf_version")}')
-                for key in sorted(set(doc.fm) - {"okf_version"}):
-                    report.add(WARN, rel, f"index.md の frontmatter に okf_version 以外のキーがある: {key}(OKF §8)")
-        elif doc.fm is not None:
-            report.add(ERROR, rel, "ルート以外の index.md に frontmatter がある(OKF §8)")
-
-        for number, line in prose_lines(doc):
-            where = f"{rel}:{number}"
-            found = list(LINK_RE.finditer(line))
-            if not found:
-                continue
-            item = INDEX_ITEM_RE.match(line)
-            if not item:
-                report.add(WARN, where, "行の形が「* [題名](パス) - 説明」になっていない")
-            for match in found:
-                try:
-                    resolved = resolve_link(root, doc.path, match.group(2))
-                except ValueError:
-                    report.add(ERROR, where, f"リンク先がバンドルの外: {match.group(2)}")
-                    continue
-                if resolved is None:
-                    continue
-                if not (root / resolved).exists():
-                    report.add(ERROR, where, f"載っているファイルが無い: {match.group(2)}")
-                    continue
-                if resolved not in pages:
-                    continue
-                if is_root:
-                    seen[resolved] += 1
-                fm = pages[resolved].fm or {}
-                if item and fm.get("title") and item.group(1) != fm["title"]:
-                    report.add(WARN, where, f"題名がページの title「{fm['title']}」と違う")
-                if item and fm.get("description") and item.group(3).strip() != fm["description"]:
-                    report.add(WARN, where, "説明がページの description と違う")
-    if root_index is not None:
-        for rel in pages:
-            if seen[rel] == 0:
-                report.add(ERROR, rel, "index.md に載っていない")
-            elif seen[rel] > 1:
-                report.add(ERROR, "index.md", f"{rel} が {seen[rel]} 回載っている(1 回だけにする)")
-
-
-def check_logs(docs: dict[str, Doc], report: Report) -> None:
-    if "log.md" not in docs:
-        report.add(ERROR, "log.md", "log.md が無い")
-    for rel, doc in docs.items():
-        if doc.path.name != "log.md":
-            continue
-        if doc.fm_error:
-            report.add(ERROR, rel, f"frontmatter を読めない: {doc.fm_error}")
-        previous: dt.date | None = None
-        current: dt.date | None = None
-        last_time: str | None = None
-        for number, line in prose_lines(doc):
-            where = f"{rel}:{number}"
-            heading = LOG_DATE_RE.match(line)
-            if heading:
-                date = parse_date(heading.group(1).strip())
-                if date is None:
-                    report.add(ERROR, where, "日付の見出しが「## YYYY-MM-DD」の形でない(OKF §9)")
-                    current = None
-                    continue
-                if previous is not None and date >= previous:
-                    report.add(ERROR, where, f"日付の見出しが新しい順になっていない、または同じ日付が 2 回ある: {date}")
-                previous, current, last_time = date, date, None
-                continue
-            if not LIST_ITEM_RE.match(line):
-                continue
-            item = LOG_ITEM_RE.match(line)
-            if not item:
-                report.add(ERROR, where, "項目が「* **Ingest|Lint|Schema** HH:MM 要旨」の形でない")
-                continue
-            if current is None:
-                report.add(ERROR, where, "日付の見出し(## YYYY-MM-DD)の下にない項目")
-                continue
-            if last_time is not None and item.group(2) > last_time:
-                report.add(WARN, where, "その日の中で時刻が新しい順になっていない")
-            last_time = item.group(2)
+        if doc.path.name in RESERVED and rel not in RESERVED:
+            report.add(ERROR, rel, f"{doc.path.name} はルートにだけ生成される(ここには置かない)")
+    tracked = git(root, "ls-files", "--", *sorted(RESERVED))
+    if tracked.returncode == 0:
+        for rel in tracked.stdout.split():
+            report.add(ERROR, rel, f"生成物が git で管理されている(git rm --cached {rel} で外す)")
 
 
 def check_raw(docs: dict[str, Doc], cited: dict[str, list[str]], report: Report) -> list[tuple[str, str, str, str]]:
@@ -714,20 +734,21 @@ def check_watches(watches, cited, repos_path: Path, fail_on_stale: bool, report:
             report.add(WARN, where, f"差分を取れない: {diff.stderr.strip()}")
 
 
-def check_history(root: Path, base: str | None, head: str | None, require: bool, report: Report) -> None:
-    """raw/ が足すだけになっているか、log.md の既存の行が残っているかを、base と比べて確かめる。"""
+def check_history(root: Path, base: str | None, head: str | None, require: bool, max_pages: int | None, report: Report) -> None:
+    """raw/ が足すだけになっているか、変わったページが上限を超えていないか、規約の変更が schema: のコミットになっているかを、
+    base と比べて確かめる。"""
     skipped = ERROR if require else INFO
     if git(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
-        report.add(skipped, "", "git の作業ツリーとして読めないので、raw/ と log.md の履歴は確かめていない")
+        report.add(skipped, "", "git の作業ツリーとして読めないので、raw/ と規約の履歴は確かめていない")
         return
     if base is None:
         upstream = git(root, "rev-parse", "--verify", "--quiet", "@{upstream}")
         if upstream.returncode != 0:
-            report.add(skipped, "", "比べる相手(--base か upstream)が無いので、raw/ と log.md の履歴は確かめていない")
+            report.add(skipped, "", "比べる相手(--base か upstream)が無いので、raw/ と規約の履歴は確かめていない")
             return
         base = upstream.stdout.strip()
     if ZERO_SHA_RE.match(base):
-        report.add(INFO, "", "比べる相手が空のコミットなので、raw/ と log.md の履歴は確かめていない")
+        report.add(INFO, "", "比べる相手が空のコミットなので、raw/ と規約の履歴は確かめていない")
         return
     for ref, label in ((base, "--base"), (head, "--head")):
         if ref and git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
@@ -744,33 +765,20 @@ def check_history(root: Path, base: str | None, head: str | None, require: bool,
             kind = "消されている" if status.startswith("D") else "変えられている"
             report.add(ERROR, path, f"既存の根拠ファイルが{kind}(raw/ は足すだけ。取り直した根拠は新しいファイルにする)")
 
-    def log_at(ref: str | None) -> list[str] | None:
-        if ref is None:
-            path = root / "log.md"
-            text = read_text(path) if path.is_file() else None
-        else:
-            # ./ を付けると、リポジトリのルートでなく -C の場所からのパスになる(vault がサブフォルダでも読める)
-            shown = git(root, "show", f"{ref}:./log.md")
-            text = shown.stdout.lstrip("﻿").replace("\r\n", "\n") if shown.returncode == 0 else None
-        return None if text is None else [line.rstrip() for line in text.split("\n") if line.strip()]
+    if max_pages:
+        changed = git(root, "diff", "--name-only", "--no-renames", "--relative", "-z", merge_base, *target, "--", "wiki/")
+        pages = {path for path in changed.stdout.split("\0") if path.endswith(".md")}
+        if not head:  # 作業ツリーと比べるときは、まだ git に足していないページも数える
+            untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", "wiki/")
+            pages |= {path for path in untracked.stdout.split("\0") if path.endswith(".md")}
+        if len(pages) > max_pages:
+            report.add(ERROR, "", f"1 回で変わったページが {len(pages)} 件ある(上限 {max_pages} 件。{SETTINGS_NAME} の max_changed_pages)。"
+                                  "分けて出すか、人が中身を確かめてから上限を上げる")
 
-    old_log, new_log = log_at(merge_base), log_at(head)
-    added: list[str] = []
-    if old_log is not None and new_log is not None:
-        matcher = difflib.SequenceMatcher(None, old_log, new_log, autojunk=False)
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag in ("replace", "delete"):
-                report.add(ERROR, "log.md", f"既存の行が変わっているか消えている(log.md は足すだけ): {old_log[i1]}")
-                break
-            if tag == "insert":
-                added += new_log[j1:j2]
-    elif new_log is not None:
-        added = new_log
-
-    schema_changed = git(root, "diff", "--quiet", merge_base, *target, "--", "AGENTS.md").returncode == 1
-    if schema_changed and new_log is not None:
-        if not any((m := LOG_ITEM_RE.match(line)) and m.group(1) == "Schema" for line in added):
-            report.add(WARN, "AGENTS.md", "規約が変わっているが、log.md に **Schema** の項目が足されていない")
+    if git(root, "diff", "--quiet", merge_base, *target, "--", "AGENTS.md").returncode == 1:
+        subjects = git(root, "log", "--format=%s", f"{merge_base}..{head or 'HEAD'}", "--", "AGENTS.md").stdout
+        if not any(line.startswith("schema: ") for line in subjects.split("\n")):
+            report.add(WARN, "AGENTS.md", "規約が変わっているが、schema: で始まるコミットになっていない")
 
 
 def check_secrets(docs: dict[str, Doc], report: Report) -> None:
@@ -781,23 +789,37 @@ def check_secrets(docs: dict[str, Doc], report: Report) -> None:
                     report.add(ERROR, f"{rel}:{number}", f"認証情報らしき文字列({label})がある。伏せ字にする(raw/ の場合は人に相談する)")
 
 
+def check_personal_info(docs: dict[str, Doc], settings: dict, report: Report) -> None:
+    """public の vault の wiki/ と raw/ に、個人の情報(ユーザーフォルダ・メールアドレス)が無いかを確かめる。"""
+    if settings["role"] != "public":
+        return
+    for rel, doc in docs.items():
+        if not rel.startswith(("wiki/", "raw/")):
+            continue
+        for number, line in enumerate(read_text(doc.path).split("\n"), start=1):
+            for label, pattern in PERSONAL_PATTERNS:
+                match = pattern.search(line)
+                if match:
+                    report.add(ERROR, f"{rel}:{number}", f"個人の情報らしき文字列({label}: {match.group(0)})がある。public の vault には書かない"
+                                                         "(<ユーザー> などに置き換えるか、その人だけに当てはまるなら personal の vault に書く)")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="LLM Wiki の機械の点検(AGENTS.md の規約と OKF v0.2 に沿っているか)")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1], help="wiki のルート(既定: このスクリプトの 1 つ上)")
-    parser.add_argument("--base", help="raw/ と log.md の履歴を比べる ref(既定: upstream。無ければ確かめない)")
+    parser.add_argument("--base", help="raw/ と規約の履歴を比べる ref(既定: upstream。無ければ確かめない)")
     parser.add_argument("--head", help="履歴の点検で base と比べる側のコミット(既定: 作業ツリー。pre-push は push するコミットを渡す)")
     parser.add_argument("--repos", type=Path, help="watch のリポジトリ名 → 手元の場所の JSON(既定: <root>/wiki-lint.repos.json)")
     parser.add_argument("--fail-on-stale", action="store_true", help="「要再確認」をエラーにする(既定は警告)")
-    parser.add_argument("--require-history", action="store_true", help="raw/ と log.md の履歴を確かめられないときをエラーにする(CI 向け)")
+    parser.add_argument("--require-history", action="store_true", help="raw/ と規約の履歴を確かめられないときをエラーにする(CI 向け)")
     parser.add_argument("--now", help=argparse.SUPPRESS)  # テスト用: stale_after と比べる現在時刻
     args = parser.parse_args(argv)
 
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8")
     root = args.root.resolve()
-    missing = [p for p in ("AGENTS.md", "index.md", "log.md") if not (root / p).is_file()]
-    if missing:
-        print(f"wiki のルートでない({root} に {', '.join(missing)} が無い)", file=sys.stderr)
+    if not (root / "AGENTS.md").is_file():
+        print(f"wiki のルートでない({root} に AGENTS.md が無い)", file=sys.stderr)
         return 2
     now = parse_datetime(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
     if now is None:
@@ -805,19 +827,22 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     report = Report()
+    settings, errors = load_settings(root)
+    for message in errors:
+        report.add(ERROR, SETTINGS_NAME, message)
     files = bundle_files(root)
     check_encoding(root, files, report)
     docs = {doc.rel: doc for doc in (load_doc(root, path) for path in files)}
     check_conformance(docs, report)
-    pages, cited = check_pages(root, docs, now, args.fail_on_stale, report)
-    check_indexes(root, docs, pages, report)
-    check_logs(docs, report)
+    pages, cited = check_pages(root, docs, now, args.fail_on_stale, settings, report)
+    check_generated(root, docs, report)
     watches = check_raw(docs, cited, report)
     check_watches(watches, cited, args.repos or root / "wiki-lint.repos.json", args.fail_on_stale, report)
-    check_history(root, args.base or None, args.head or None, args.require_history, report)
+    check_history(root, args.base or None, args.head or None, args.require_history, settings["max_changed_pages"], report)
     check_secrets(docs, report)
+    check_personal_info(docs, settings, report)
 
-    print(f"wiki: {root}  ページ {len(pages)} 件(OKF v{OKF_VERSION})")
+    print(f"wiki: {root}  ページ {len(pages)} 件(OKF v{OKF_VERSION}、{settings['role']})")
     report.print()
     return 1 if report.count(ERROR) else 0
 

@@ -108,38 +108,21 @@ class LintTest(VaultCase):
             "- 確かめた日と環境: 2026-10-26",
             "- 関係: [リンク](sdk-link.md) と [ルートから](/wiki/build/sdk-link.md) と [空白入り](<sdk-link.md>)")
         self.write("wiki/build/sdk-install.md", other)
-        self.write("index.md", self.read("index.md") + "* [SDK の入れ方](wiki/build/sdk-install.md) - SDK 3.2 の静的リンクには foo.lib と bar.lib が要る。\n")
         result = self.lint()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertFinding(result, "WARN", "wiki/build/sdk-install.md  孤立ページ")
         self.assertNotIn("sdk-link.md  孤立ページ", result.stdout)
 
-    def test_index_must_list_every_page_once(self):
-        self.add_valid_page()
-        self.write("index.md", self.read("index.md").replace("* [SDK", "* [別名", 1))
-        self.assertFinding(self.lint(), "WARN", "題名がページの title")
-        self.write("index.md", '---\nokf_version: "0.2"\n---\n# Wiki\n')
-        self.assertFinding(self.lint(), "ERROR", "index.md に載っていない")
+    def test_generated_files_belong_at_the_root_only(self):
+        self.write("wiki/index.md", "# x\n")
+        self.assertFinding(self.lint(), "ERROR", "ルートにだけ生成される")
 
-    def test_sub_index_must_not_have_frontmatter(self):
-        self.write("wiki/index.md", "---\nokf_version: \"0.2\"\n---\n# x\n")
-        self.assertFinding(self.lint(), "ERROR", "ルート以外の index.md に frontmatter")
-
-    def test_log_format(self):
-        good = "# Log\n\n## 2026-10-28\n* **Ingest** 14:05 二つ目\n  * 作成: x\n* **Schema** 10:00 一つ目\n\n## 2026-10-27\n* **Lint** 09:00 前日\n"
-        self.write("log.md", good)
+    def test_generated_files_must_not_be_tracked(self):
+        git(self.vault, "init", "-q")
+        self.assertEqual(self.update().returncode, 0)
         self.assertClean(self.lint())
-        cases = [
-            (good.replace("## 2026-10-27", "## 2026-10-29"), "ERROR", "新しい順になっていない"),
-            (good.replace("## 2026-10-27", "## 2026-10-28"), "ERROR", "同じ日付が 2 回"),
-            (good.replace("## 2026-10-27", "## [2026-10-27 09:00] lint | 古い形"), "ERROR", "## YYYY-MM-DD"),
-            (good.replace("* **Lint** 09:00 前日", "* 前日に点検した"), "ERROR", "Ingest|Lint|Schema"),
-            (good.replace("10:00 一つ目", "15:00 一つ目"), "WARN", "時刻が新しい順"),
-        ]
-        for text, level, message in cases:
-            with self.subTest(message=message):
-                self.write("log.md", text)
-                self.assertFinding(self.lint(), level, message)
+        git(self.vault, "add", "-f", "index.md")
+        self.assertFinding(self.lint(), "ERROR", "生成物が git で管理されている")
 
     def test_raw_errors(self):
         self.add_valid_page()
@@ -170,23 +153,19 @@ class HistoryTest(VaultCase):
 
     def check_history(self, repo, vault):
         self.add_valid_page()
-        self.write("log.md", "# Log\n\n## 2026-10-27\n* **Ingest** 09:00 一つ目\n")
         self.commit_all(repo)
         self.assertClean(self.lint("--base", "HEAD", root=vault))
 
-        self.write("log.md", "# Log\n\n## 2026-10-28\n* **Lint** 10:00 二つ目\n\n## 2026-10-27\n* **Ingest** 09:00 一つ目\n")
-        self.assertClean(self.lint("--base", "HEAD", root=vault))
-
-        self.write("log.md", "# Log\n\n## 2026-10-27\n* **Ingest** 09:00 書き換えた\n")
-        self.assertFinding(self.lint("--base", "HEAD", root=vault), "ERROR", "log.md は足すだけ")
-
-        self.write("log.md", "# Log\n\n## 2026-10-27\n* **Ingest** 09:00 一つ目\n")
         self.write("raw/2026-10-26-sdk-link.md", self.read("raw/2026-10-26-sdk-link.md") + "追記\n")
         self.assertFinding(self.lint("--base", "HEAD", root=vault), "ERROR", "raw/2026-10-26-sdk-link.md  既存の根拠ファイルが変えられている")
 
         git(repo, "checkout", "-q", "--", ".")
         self.write("AGENTS.md", self.read("AGENTS.md") + "\n追記\n")
-        self.assertFinding(self.lint("--base", "HEAD", root=vault), "WARN", "**Schema** の項目が足されていない")
+        self.assertFinding(self.lint("--base", "HEAD", root=vault), "WARN", "schema: で始まるコミットになっていない")
+
+        git(repo, "add", "-A")
+        self.assertEqual(git(repo, "commit", "-qm", "schema: 規約を変えた").returncode, 0)
+        self.assertClean(self.lint("--base", "HEAD~1", root=vault))
 
     def test_vault_at_repository_root(self):
         git(self.vault, "init", "-q")

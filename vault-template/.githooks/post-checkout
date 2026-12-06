@@ -1,0 +1,3 @@
+#!/bin/sh
+# ブランチの切り替えのあとに index.md と log.md を作り直す。中身は post-commit と同じ。
+exec "$(dirname "$0")/post-commit"

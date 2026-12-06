@@ -1,0 +1,28 @@
+# LLM Wiki の機械の点検(scripts/wiki_lint.py)。PR と既定ブランチへの push で走る。
+# 既定ブランチの保護で、このジョブ(wiki-lint)を必須のチェックにすると、通った PR だけが自動でマージされる。
+name: wiki-lint
+on:
+  pull_request:
+  push:
+permissions:
+  contents: read
+jobs:
+  wiki-lint:
+    # push は既定ブランチのときだけ(ほかのブランチは PR で点検する)
+    if: github.event_name == 'pull_request' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # raw/ と規約を比べる相手のコミットまで取る。PR は GitHub が作る仮の merge コミットでなく、PR の先端を点検する
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: wiki_lint
+        env:
+          # PR は向かう先のブランチの先端、push は push 前の先端と比べる(最初の push は比べる相手が無いので確かめない)
+          WIKI_LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python scripts/wiki_lint.py --base "$WIKI_LINT_BASE" --require-history

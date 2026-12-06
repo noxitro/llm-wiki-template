@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LLM Wiki の vault の設定(llm-wiki.vault.json)",
+  "description": "vault ごとの運用の設定。vault のルートに置き、git で管理する。書き方の説明は vault の AGENTS.md の「vault の設定」。",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" },
+    "role": {
+      "description": "public: みんなで育てる vault。personal: その人だけに当てはまる事実を置く、手元の vault。",
+      "enum": ["public", "personal"],
+      "default": "public"
+    },
+    "approval": {
+      "description": "auto: Ingest と Verify を、人の承認を待たずに手元のコミットまで行う。human: 表を見せて承認を待つ。",
+      "enum": ["auto", "human"],
+      "default": "human"
+    },
+    "submit": {
+      "description": "/wiki-submit で手元のコミットを出す方法。pull-request: ブランチを push して GitHub の PR を作り、点検が通れば自動でマージする。push: 今のブランチに push する。none: 出さない(手元だけ)。",
+      "enum": ["pull-request", "push", "none"],
+      "default": "none"
+    },
+    "promote": {
+      "type": "object",
+      "properties": {
+        "min_verifications": {
+          "description": "stable にするのに要る、別々の根拠で確かめた記録(verified の evidence)の件数。1 なら条件なし。",
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      }
+    },
+    "max_changed_pages": {
+      "description": "1 回の提出(点検で比べる相手との差分)で変えてよいページの件数。null なら上限なし。",
+      "type": ["integer", "null"],
+      "minimum": 1
+    },
+    "scopes": {
+      "description": "ページのタグに使う scope の一覧。project はプロジェクトで決める(使うエンジンなど)、role は人ごとに決める(担当など)。",
+      "type": "object",
+      "properties": {
+        "project": { "$ref": "#/$defs/names" },
+        "role": { "$ref": "#/$defs/names" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "names": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]*$" },
+      "additionalProperties": { "type": "string", "description": "scope の説明(/wiki-setup の選択肢に出る)" }
+    }
+  }
+}

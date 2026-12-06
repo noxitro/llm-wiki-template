@@ -92,6 +92,11 @@ class SetupTest(VaultCase):
         self.setup_script(str(self.work))
         self.assertEqual(git(self.vault, "config", "--get", "core.hooksPath").stdout.strip(), ".githooks")
 
+    def test_generates_index_and_log(self):
+        self.assertEqual(self.setup_script(str(self.work)).returncode, 0)
+        self.assertIn('okf_version: "0.2"', self.read("index.md"))
+        self.assertTrue((self.vault / "log.md").is_file())
+
     def test_prompts_for_path_when_missing(self):
         result = self.setup_script(stdin="")
         self.assertEqual(result.returncode, 2, "標準入力が端末でないときは使い方を出して止まる")

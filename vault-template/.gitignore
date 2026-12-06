@@ -3,5 +3,10 @@
 Thumbs.db
 Desktop.ini
 __pycache__/
+# scripts/wiki_update.py の生成物
+/index.md
+/log.md
+# scripts/wiki_search.py の索引
+/.cache/
 # 題材リポジトリの手元の場所は人ごとに違うので管理しない
 wiki-lint.repos.json

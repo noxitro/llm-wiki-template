@@ -1,6 +1,7 @@
 """テストの共通部品: vault-template を一時フォルダに写して、スクリプトを実行する。"""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -51,11 +52,9 @@ RAW = textwrap.dedent("""\
     ```
     """)
 
-INDEX_LINE = "* [SDK のリンクに要るライブラリ](wiki/build/sdk-link.md) - SDK 3.2 の静的リンクには foo.lib と bar.lib が要る。\n"
 
-
-def run(*args: str, cwd: Path | None = None, stdin: str | None = None) -> subprocess.CompletedProcess:
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "GIT_CONFIG_NOSYSTEM": "1"}
+def run(*args: str, cwd: Path | None = None, stdin: str | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "GIT_CONFIG_NOSYSTEM": "1", **(env or {})}
     return subprocess.run(list(args), cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", input=stdin, env=env)
 
@@ -73,6 +72,17 @@ class VaultCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.vault = self.tmp / "my-wiki"
         shutil.copytree(TEMPLATE, self.vault)
+        # 昇格の条件は専用のテストで確かめる。ほかのテストは 1 件の確認で stable にできる形で書いている
+        self.settings(promote={"min_verifications": 1})
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+
+    def settings(self, root: Path | None = None, **changes) -> None:
+        """vault の llm-wiki.vault.json の一部を書き換える。"""
+        path = (root or self.vault) / "llm-wiki.vault.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.update(changes)
+        self.write("llm-wiki.vault.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n", root)
 
     def write(self, rel: str, text: str, root: Path | None = None) -> Path:
         path = (root or self.vault) / rel
@@ -87,14 +97,20 @@ class VaultCase(unittest.TestCase):
     def add_valid_page(self) -> None:
         self.write("wiki/build/sdk-link.md", PAGE)
         self.write("raw/2026-10-26-sdk-link.md", RAW)
-        self.write("index.md", self.read("index.md") + "\n" + INDEX_LINE)
 
     def lint(self, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
         vault = root or self.vault
         return run(sys.executable, str(vault / "scripts" / "wiki_lint.py"), "--root", str(vault), "--now", NOW, *args)
 
-    def setup_script(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
-        return run(sys.executable, str(self.vault / "scripts" / "setup.py"), *args, stdin=stdin)
+    def update(self, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
+        vault = root or self.vault
+        return run(sys.executable, str(vault / "scripts" / "wiki_update.py"), "--root", str(vault), "--now", NOW, *args)
+
+    def setup_script(self, *args: str, stdin: str | None = None, root: Path | None = None) -> subprocess.CompletedProcess:
+        # ~/.llm-wiki.json はテストの一時フォルダに置く。コミットの書き手も一時的に決める
+        env = {"LLM_WIKI_HOME": str(self.home), "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com",
+               "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com"}
+        return run(sys.executable, str((root or self.vault) / "scripts" / "setup.py"), *args, stdin=stdin, env=env)
 
     def assertFinding(self, result: subprocess.CompletedProcess, level: str, fragment: str) -> None:
         lines = [line for line in result.stdout.splitlines() if line.startswith(level) and fragment in line]
