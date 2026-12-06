@@ -10,7 +10,7 @@
 
     python scripts/wiki_update.py
 
-標準ライブラリだけで動く(Python 3.9 以上)。終了コード: 0 = 成功 / 2 = 使い方の誤り
+標準ライブラリだけで動く(Python 3.10 以上)。終了コード: 0 = 成功 / 2 = 使い方の誤り
 """
 from __future__ import annotations
 
