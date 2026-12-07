@@ -738,7 +738,8 @@ def check_watches(watches, cited, repos_path: Path, fail_on_stale: bool, report:
 CONTENT_DIRS = ("wiki/", "raw/")
 
 
-def check_history(root: Path, base: str | None, head: str | None, require: bool, max_pages: int | None, report: Report) -> None:
+def check_history(root: Path, base: str | None, head: str | None, require: bool, max_pages: int | None, report: Report,
+                  content_only: bool = False) -> None:
     """raw/ が足すだけになっているか、変わったページが上限を超えていないか、規約の変更が schema: のコミットになっているかを、
     base と比べて確かめる。"""
     skipped = ERROR if require else INFO
@@ -779,17 +780,15 @@ def check_history(root: Path, base: str | None, head: str | None, require: bool,
             report.add(ERROR, "", f"1 回で変わったページが {len(pages)} 件ある(上限 {max_pages} 件。{SETTINGS_NAME} の max_changed_pages)。"
                                   "分けて出すか、人が中身を確かめてから上限を上げる")
 
-    if head or require:
-        # 提出(pre-push・CI)では、ページと根拠の変更と、それ以外(規約・スクリプト・スキル・設定)の変更を混ぜない。
-        # ページは自動でマージされうるが、それ以外は人が確かめる PR で出す
+    if content_only:
+        # 自動で出す提出(/wiki-submit・wiki/ で始まるブランチ)は、ページと根拠(wiki/・raw/)の変更だけにする。
+        # 規約・スクリプト・スキル・設定の変更は、人が確かめる PR で出す
         changed = git(root, "diff", "--name-only", "--no-renames", "--relative", "-z", merge_base, *target)
-        paths = [path for path in changed.stdout.split("\0") if path]
-        content = [path for path in paths if path.startswith(CONTENT_DIRS)]
-        others = [path for path in paths if not path.startswith(CONTENT_DIRS)]
-        if content and others:
+        others = [path for path in changed.stdout.split("\0") if path and not path.startswith(CONTENT_DIRS)]
+        if others:
             shown = ", ".join(others[:5]) + (f" ほか {len(others) - 5} 件" if len(others) > 5 else "")
-            report.add(ERROR, "", f"ページと根拠(wiki/・raw/)の変更と、それ以外の変更({shown})が 1 回の提出に混ざっている。"
-                                  "分けて出す(ページは /wiki-submit、規約・スクリプト・スキルは人が確かめる PR)")
+            report.add(ERROR, "", f"自動で出す提出に、ページと根拠(wiki/・raw/)以外の変更がある({shown})。"
+                                  "規約・スクリプト・スキル・設定は、人が確かめる PR で別に出す")
 
     if git(root, "diff", "--quiet", merge_base, *target, "--", "AGENTS.md").returncode == 1:
         subjects = git(root, "log", "--format=%s", f"{merge_base}..{head or 'HEAD'}", "--", "AGENTS.md").stdout
@@ -828,6 +827,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repos", type=Path, help="watch のリポジトリ名 → 手元の場所の JSON(既定: <root>/wiki-lint.repos.json)")
     parser.add_argument("--fail-on-stale", action="store_true", help="「要再確認」をエラーにする(既定は警告)")
     parser.add_argument("--require-history", action="store_true", help="raw/ と規約の履歴を確かめられないときをエラーにする(CI 向け)")
+    parser.add_argument("--content-only", action="store_true", help="base と比べて wiki/ と raw/ 以外が変わっていればエラーにする(自動で出す提出向け)")
     parser.add_argument("--now", help=argparse.SUPPRESS)  # テスト用: stale_after と比べる現在時刻
     args = parser.parse_args(argv)
 
@@ -854,7 +854,8 @@ def main(argv: list[str] | None = None) -> int:
     check_generated(root, docs, report)
     watches = check_raw(docs, cited, report)
     check_watches(watches, cited, args.repos or root / "wiki-lint.repos.json", args.fail_on_stale, report)
-    check_history(root, args.base or None, args.head or None, args.require_history, settings["max_changed_pages"], report)
+    check_history(root, args.base or None, args.head or None, args.require_history, settings["max_changed_pages"], report,
+                  args.content_only)
     check_secrets(docs, report)
     check_personal_info(docs, settings, report)
 

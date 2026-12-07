@@ -12,11 +12,12 @@ LLM Wiki を点検する。対象は `default` の vault(`--vault` の指定が�
 1. 作業フォルダから親のフォルダへ順に `.llm-wiki.json` を探し、無ければ `~/.llm-wiki.json` を見る。どちらにも無ければ止まり、人に `/wiki-setup` を勧める。
 2. そこに書かれたどれかの vault の `path` で `python <path>/scripts/setup.py --show <作業フォルダ>` を実行し、出力の JSON を読む。以降はこの JSON に従う。
    - `default`: 作業フォルダの既定の vault(public)/ `personal`: personal の vault の名前の一覧 / `scope.effective`: 使う scope
-   - `vaults.<名前>`: `path`(場所)・`found`(vault が見つかったか)・`role`・`approval`・`submit`・`outdated`(personal だけ)
+   - `vaults.<名前>`: `path`(場所)・`found`(vault が見つかったか)・`role`・`approval`・`submit`・`outdated`(personal だけ)・`skills_missing`(public だけ)
 3. 頼まれた文(スキルに渡された引数を含む)の先頭が `--vault <名前>` なら、その vault だけを対象にする。残りが本来の依頼になる。
 4. `found` が false の vault は使わず、人に伝える(vault のフォルダを動かしたなら `/wiki-setup` をやり直す)。
 5. vault が作業フォルダの外にあって読めない(許可されない)ときは、vault を追加のディレクトリとして許可するよう人に伝えて止まる(Claude Code と Copilot CLI は `--add-dir <vault>`)。シェルで無理に読み書きしにいかない。
 6. personal の vault の `outdated` が true なら、その vault の規約とスクリプトが public より古い。作業は続けてよいが、人に `python <public の vault の path>/scripts/setup.py --personal <personal の vault の path>` で揃えるよう伝える。
+7. public の vault の `skills_missing` に名前があれば、vault を pull して増えたスキルのリンクがまだ無い。人に `python <その vault の path>/scripts/setup.py --skills` を勧める。
 
 ## 手順
 

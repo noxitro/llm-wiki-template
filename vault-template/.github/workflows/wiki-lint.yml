@@ -25,4 +25,10 @@ jobs:
         env:
           # PR は向かう先のブランチの先端、push は push 前の先端と比べる(最初の push は比べる相手が無いので確かめない)
           WIKI_LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python scripts/wiki_lint.py --base "$WIKI_LINT_BASE" --require-history
+          # /wiki-submit が作る wiki/ で始まるブランチの PR は自動でマージされうるので、ページと根拠の変更だけを認める
+          WIKI_LINT_HEAD_REF: ${{ github.head_ref }}
+        run: |
+          case "$WIKI_LINT_HEAD_REF" in
+            wiki/*) python scripts/wiki_lint.py --base "$WIKI_LINT_BASE" --require-history --content-only ;;
+            *) python scripts/wiki_lint.py --base "$WIKI_LINT_BASE" --require-history ;;
+          esac

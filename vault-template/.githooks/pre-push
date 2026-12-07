@@ -26,11 +26,14 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     *[!0]*) base="$remote_sha" ;;
     *) base=$(git rev-parse --verify --quiet "refs/remotes/$remote/HEAD") || base="" ;;
   esac
+  # /wiki-submit が作る wiki/ で始まるブランチは、ページと根拠の変更だけを認める
+  only=""
+  case "$remote_ref" in refs/heads/wiki/*) only="--content-only" ;; esac
   # stdin は git が渡す ref の一覧なので、点検には渡さない
   if [ -n "$base" ]; then
-    "$py" "$root/scripts/wiki_lint.py" --base "$base" --head "$local_sha" </dev/null || status=1
+    "$py" "$root/scripts/wiki_lint.py" --base "$base" --head "$local_sha" $only </dev/null || status=1
   else
-    "$py" "$root/scripts/wiki_lint.py" --head "$local_sha" </dev/null || status=1
+    "$py" "$root/scripts/wiki_lint.py" --head "$local_sha" $only </dev/null || status=1
   fi
 done
 exit $status

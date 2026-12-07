@@ -16,7 +16,7 @@ description: 「wiki の設定をして」「wiki-setup」と頼まれたとき�
    1. プロジェクトの scope(`scopes.project` から複数選んでよい)。プロジェクトの全員で共有される(`.llm-wiki.project.json` にコミットする)ことを添える。
    2. 自分の担当の scope(`scopes.role` から複数選んでよい)。自分の PC の `~/.llm-wiki.json` にだけ書かれる。
    3. personal の vault: 使わない / すでにあるフォルダを使う / 新しく作る(場所を聞く。候補は public の vault の隣の `personal` フォルダ)。登録済みなら、規約とスクリプトを public に揃えるかだけを聞く。
-   - 選択肢に無い scope が要るときは、public の vault の `llm-wiki.vault.json` の `scopes` に足す変更になる(public の vault を変えて `/wiki-submit` で出す)ことを伝え、ここでは足さない。
+   - 選択肢に無い scope が要るときは、public の vault の `llm-wiki.vault.json` の `scopes` に足す変更になる(public の vault を変えて、人が確かめる PR で出す。`/wiki-submit` では出せない)ことを伝え、ここでは足さない。
 5. **何を書くかを見せる**: 決めた値で、まず `--dry-run` を付けて実行し、出力を人に見せて確認を取る。
    ```
    python <public の vault>/scripts/setup.py <作業フォルダ> --scope <a,b> --my-scope <c> --personal <personal の vault の場所> --dry-run

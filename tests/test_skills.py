@@ -147,7 +147,7 @@ class PersonalOutdatedTest(VaultCase):
         self.assertFalse(outdated())
 
 
-class MixedChangeTest(VaultCase):
+class ContentOnlyTest(VaultCase):
     def setUp(self) -> None:
         super().setUp()
         git(self.vault, "init", "-q")
@@ -159,35 +159,82 @@ class MixedChangeTest(VaultCase):
         git(self.vault, "add", "-A")
         self.assertEqual(git(self.vault, "commit", "-q", "-m", message).returncode, 0)
 
-    def test_pages_and_code_in_one_submission_is_an_error(self):
+    def add_page(self) -> None:
         self.write("wiki/build/sdk-link.md", PAGE)
         self.write("raw/2026-10-26-sdk-link.md", RAW)
         self.commit("ingest: SDK のリンク")
+
+    def test_content_only_rejects_other_changes(self):
+        self.add_page()
         skill = ".claude/skills/wiki-query/SKILL.md"
         self.write(skill, self.read(skill) + "\n追記\n")
         self.commit("chore: スキルを直す")
-        result = self.lint("--base", self.base, "--head", "HEAD")
-        self.assertFinding(result, "ERROR", "1 回の提出に混ざっている")
+        result = self.lint("--base", self.base, "--head", "HEAD", "--content-only")
+        self.assertFinding(result, "ERROR", "ページと根拠(wiki/・raw/)以外の変更がある")
         self.assertIn(skill, result.stdout)
 
-    def test_pages_only_and_code_only_pass(self):
-        self.write("wiki/build/sdk-link.md", PAGE)
-        self.write("raw/2026-10-26-sdk-link.md", RAW)
-        self.commit("ingest: SDK のリンク")
-        self.assertNotIn("混ざっている", self.lint("--base", self.base, "--head", "HEAD").stdout)
-        pages = git(self.vault, "rev-parse", "HEAD").stdout.strip()
-        self.write("scripts/README.txt", "メモ\n")
-        self.commit("chore: スクリプトのメモ")
-        self.assertNotIn("混ざっている", self.lint("--base", pages, "--head", "HEAD").stdout)
+    def test_content_only_accepts_pages(self):
+        self.add_page()
+        self.assertNotIn("以外の変更がある", self.lint("--base", self.base, "--head", "HEAD", "--content-only").stdout)
 
-    def test_working_tree_check_ignores_mixing(self):
-        """作業中の点検(Ingest の途中など)は止めない。提出(--head か --require-history)のときだけ見る。"""
-        self.write("wiki/build/sdk-link.md", PAGE)
-        self.write("raw/2026-10-26-sdk-link.md", RAW)
+    def test_without_the_flag_mixing_is_allowed(self):
+        """人が出す PR(規約の変更とページの直しを一緒に出すなど)と personal の vault は止めない。"""
+        self.add_page()
         self.write("scripts/README.txt", "メモ\n")
-        self.commit("snapshot")
-        self.assertNotIn("混ざっている", self.lint("--base", self.base).stdout)
-        self.assertIn("混ざっている", self.lint("--base", self.base, "--require-history").stdout)
+        self.commit("schema: 規約とページ")
+        result = self.lint("--base", self.base, "--head", "HEAD", "--require-history")
+        self.assertNotIn("以外の変更がある", result.stdout)
+
+
+class WorktreeAndOptionsTest(VaultCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.work = self.tmp / "app"
+        self.work.mkdir()
+
+    def test_linked_worktree_does_not_take_over_skills(self):
+        git(self.vault, "init", "-q")
+        git(self.vault, "add", "-A")
+        git(self.vault, "commit", "-q", "-m", "schema: 雛形")
+        self.assertEqual(self.setup_script("--skills").returncode, 0)
+        dev = self.tmp / "my-wiki-dev"
+        self.assertEqual(git(self.vault, "worktree", "add", "-q", str(dev), "-b", "dev").returncode, 0)
+        result = self.setup_script(str(self.work), root=dev)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("worktree の作業フォルダなので", result.stdout)
+        link = self.home / ".claude" / "skills" / "wiki-query"
+        self.assertEqual(link.resolve(), (self.vault / ".claude" / "skills" / "wiki-query").resolve())
+
+    def test_alias_to_an_existing_skill_is_kept(self):
+        self.setup_script("--skills")
+        alias = self.home / ".claude" / "skills" / "wq"
+        make_link(alias, self.vault / ".claude" / "skills" / "wiki-query")
+        result = self.setup_script("--skills")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(is_link(alias), "残っているスキルを別の名前で指すリンクは外さない")
+
+    def test_skill_options_are_exclusive(self):
+        self.assertEqual(self.setup_script("--skills", "--remove-skills").returncode, 2)
+        self.assertEqual(self.setup_script(str(self.work), "--skills", "--no-skills").returncode, 2)
+
+    def test_show_reports_skills_missing_after_pull(self):
+        self.setup_script(str(self.work))
+
+        def missing():
+            result = self.setup_script("--show", str(self.work))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)["vaults"]["my-wiki"].get("skills_missing")
+
+        self.assertEqual(missing(), [])
+        self.write(".claude/skills/wiki-new/SKILL.md", "---\nname: wiki-new\ndescription: 試し\n---\n")
+        self.assertEqual(missing(), ["wiki-new"])
+        self.setup_script("--skills")
+        self.assertEqual(missing(), [])
+
+    def test_no_skills_vault_reports_nothing(self):
+        self.setup_script(str(self.work), "--no-skills")
+        shown = json.loads(self.setup_script("--show", str(self.work)).stdout)
+        self.assertNotIn("skills_missing", shown["vaults"]["my-wiki"], "リンクを張っていない vault では知らせない")
 
 
 if __name__ == "__main__":

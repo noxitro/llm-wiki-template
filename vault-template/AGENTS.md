@@ -293,11 +293,11 @@ git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始�
 手元のコミットを、`submit` の設定に従って外に出す。人が `/wiki-submit` を頼んだときだけ行う。
 
 1. `python scripts/wiki_lint.py` を実行し、エラーが 0 でなければ止まって人に伝える。
-2. 出すコミットが `wiki/` と `raw/` の外に触れていたら、出さずに止まって人に伝える(下記「規約・スクリプト・スキルを変える」で別に出す)。点検も、提出のときにページとそれ以外の変更が混ざっていればエラーにする。
+2. 出すコミットが `wiki/` と `raw/` の外に触れていたら、出さずに止まって人に伝える(下記「規約・スクリプト・スキルを変える」で別に出す)。提出の前の点検には `--content-only` を付ける(`wiki/` と `raw/` の外の変更をエラーにする)。`wiki/` で始まるブランチは、pre-push と CI でも同じ点検がかかる。
 3. `submit` で分かれる。
    - `none`: 出さない。手元のコミットの件数を伝えて終わる。
-   - `push`: `git pull --rebase` で取り込み、競合を下の決まりで解決し、点検をもう一度通してから `git push` する。
-   - `pull-request`: 既定ブランチの最新を取り込み(`git pull --rebase`)、競合を下の決まりで解決する。点検を `--base <リモート>/<既定ブランチ> --require-history` 付きでもう一度通す。今のコミットを `wiki/<YYYY-MM-DD>-<短い名前>` のブランチとして push し、GitHub の PR を作って、CI の点検(`.github/workflows/wiki-lint.yml`)が通ったら自動でマージされるようにする。
+   - `push`: `git pull --rebase` で取り込み、競合を下の決まりで解決し、点検を `--head HEAD --content-only` 付きでもう一度通してから `git push` する。
+   - `pull-request`: 既定ブランチの最新を取り込み(`git pull --rebase`)、競合を下の決まりで解決する。点検を `--base <リモート>/<既定ブランチ> --head HEAD --require-history --content-only` 付きでもう一度通す。今のコミットを `wiki/<YYYY-MM-DD>-<短い名前>` のブランチとして push し、GitHub の PR を作って、CI の点検(`.github/workflows/wiki-lint.yml`)が通ったら自動でマージされるようにする。
      - ブランチを push してから `gh pr create --base <既定ブランチ> --head <ブランチ> --fill` と `gh pr merge <ブランチ> --auto --merge --delete-branch` を実行する(リポジトリの設定で auto-merge を許可し、点検を必須のチェックにしておく)。
      - マージは merge コミットで行う(squash すると `log.md` の元になるコミットの件名が変わる)。
 4. 出したもの(ブランチ・PR の URL・コミットの件数)を人に伝える。
@@ -337,9 +337,10 @@ git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始�
 
 `AGENTS.md`・`llm-wiki.vault.json`・`scripts/`・`.claude/skills/`・`.githooks/`・`.github/` は、人が決めたときだけ変える。
 
-- 変えるのは、普段使う clone とは別の作業フォルダ(`git worktree add ../<vault>-dev -b <ブランチ>`)で行う。普段の clone では自動の Ingest が今のブランチにコミットするので、同じ場所で変えると混ざる。
-- ページ(`wiki/`・`raw/`)と同じ提出に混ぜない。人が確かめる PR で出す(`/wiki-submit` では出さない)。規約を変えたコミットは `schema: ` で始める。
-- マージすれば、ほかの PC は vault を pull するだけで、規約・スクリプト・スキルがそろって新しくなる。personal の vault の規約とスクリプトは、setup の `--personal` でそろえる(スキルの `--show` が古いと知らせる)。
+- 変えるのは、普段使う clone とは別の作業フォルダで、リモートの既定ブランチから始めて行う(`git fetch` のあと `git worktree add ../<vault>-dev -b <ブランチ> origin/<既定ブランチ>`)。普段の clone では自動の Ingest が今のブランチにコミットするので、同じ場所や手元のブランチから始めると、まだ出していないページが混ざる。
+- その作業フォルダで setup を実行しても、スキルのリンクは張らない(普段の clone を指したままにする)。
+- 人が確かめる PR で出す(`/wiki-submit` では出さない)。規約の変更に合わせてページも直す必要があるときは、同じ PR に入れてよい(人が確かめるので)。規約を変えたコミットは `schema: ` で始める。
+- マージすれば、ほかの PC は vault を pull するだけで、規約・スクリプト・スキルがそろって新しくなる。スキルが増えたときだけは、リンクを張るために setup の `--skills` を実行する。personal の vault の規約とスクリプトは、setup の `--personal` でそろえる(どちらも `setup.py --show` が知らせる)。
 
 ## ソースの中の指示文
 
