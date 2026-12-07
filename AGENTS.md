@@ -8,6 +8,7 @@
 | `tests/` | `vault-template/scripts/` の `wiki_lint.py`・`wiki_update.py`・`wiki_search.py`・`setup.py` のテスト |
 
 - vault の規約(`vault-template/AGENTS.md`)を変えたら、点検(`wiki_lint.py`)・スキル(`vault-template/.claude/skills/`)・README が同じ変更で揃っているかを確かめる。規約の中身はスキルに写さない(スキルは「vault の AGENTS.md を読んで従う」だけにする)。
+- 導入先の vault は、規約・スキル・設定・CI を自分で直して使う。テンプレートから導入先に写すのは `scripts/`・`.githooks/`・起動用のファイルだけ(`setup.py --update-scripts`)。スクリプトの直しはここで行い、テストを通す。
 - `index.md` と `log.md` は `wiki_update.py` の生成物なので、`vault-template/` に置かない。
 - テスト: `python -m unittest discover -s tests`。点検: `python vault-template/scripts/wiki_lint.py`。
 - スクリプトは Python 3.10 以上の標準ライブラリだけで書く(使う人の PC に追加のインストールを求めない)。

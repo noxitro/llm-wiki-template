@@ -143,6 +143,32 @@ personal の vault の規約とスクリプトは自動ではそろわない。�
 - `--personal` に、まだ無いフォルダか空のフォルダを指定すると、public の vault の規約とスクリプトから personal の vault を作り(スキルは写さない。public の vault のスキルが personal も扱う)、`git init` してコミットする(リモートは付けない)。すでにある personal の vault を指定すると、規約とスクリプトを public に揃え、`schema: ` のコミットにする。personal の `llm-wiki.vault.json` は上書きしない。
 - スキルは `setup.py --show <作業ディレクトリ>` の出力(JSON)で、使う vault・personal・scope を知る。personal の vault の規約とスクリプトが public より古いと、その vault に `"outdated": true` が付く。
 
+### 5. 導入先で調整する・テンプレートの直しを取り込む
+
+作った vault(導入先)が本体になる。テンプレートは、最初の雛形と、スクリプトを直す場所として使う。
+
+| 変えたいもの | 直す場所 |
+| --- | --- |
+| スキルの挙動(`.claude/skills/`)・規約(`AGENTS.md`)・設定(`llm-wiki.vault.json`)・CI | **導入先**で直す。使い方の好みで決まるもので、テンプレートに戻さなくてよい |
+| スクリプト(`scripts/`)・フック(`.githooks/`)の不具合の修正や機能の追加 | **テンプレート**で直してテストを通し、導入先に写す(テストはテンプレートにだけある) |
+
+導入先での直し方は、規約の「規約・スクリプト・スキルを変える」のとおり(別の作業フォルダで直し、人が確かめる PR で出す)。
+
+テンプレートのスクリプトとフックを導入先に写すには、テンプレートの setup を、導入先の作業フォルダを指して実行する。写すのは `scripts/`・`.githooks/`・起動用の `.bat` と `setup.sh` だけで、導入先で直した規約・スキル・設定・CI には触れない。コミットはしないので、差分を確かめてから `schema: ` で始まるコミットにして PR で出す。
+
+```powershell
+cd D:\wiki\my-wiki; git fetch; git worktree add ..\my-wiki-dev -b schema/update-scripts origin/main
+```
+
+```powershell
+python llm-wiki-template\vault-template\scripts\setup.py --update-scripts D:\wiki\my-wiki-dev
+```
+
+- 先に `--dry-run` を付けると、何が変わるかだけを見られる。
+- 導入先にしか無いスクリプトは消さずに残し、そう知らせる。CI(`.github/workflows/wiki-lint.yml`)がテンプレートと違うときも知らせる(点検の呼び方が変わっていれば手で直す)。
+- 導入先のスクリプトにコミットしていない変更があると、上書きせずに止まる。
+- 導入先で、点検(`wiki_lint.py`)が確かめている決まり(frontmatter のキー、`status` の値、昇格の条件など)を変えると、点検とずれる。その場合は、点検もテンプレートで直してから写す。書き方の指示やスキルの手順だけの変更なら、この心配はない。
+
 ## vault の設定(llm-wiki.vault.json)
 
 vault のルートに置き、git で管理する。雛形は public の値になっている。personal の vault は setup が personal の値で作る。
