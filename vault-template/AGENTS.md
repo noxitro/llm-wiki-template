@@ -22,6 +22,7 @@ wiki を読み書きする前に、必ずこのファイルを読む。
 | 検索の索引 | `.cache/` | (`.md` でない) | `scripts/wiki_search.py` が作る。git で管理しない。消しても次の検索で作り直される |
 | 規約 | `AGENTS.md`・`CLAUDE.md` | `Schema` | エージェントは変えない |
 | 設定 | `llm-wiki.vault.json` | (`.md` でない) | vault の役割と運用の設定(下記)。エージェントは変えない |
+| スキル | `.claude/skills/` | (バンドルの外) | この vault を読み書きするスキル。setup がホームフォルダのスキルの場所にリンクする。エージェントは運用の途中で変えない(下記「規約・スクリプト・スキルを変える」) |
 
 - `wiki/` と `raw/` の下は、必要ならサブフォルダで分けてよい(例: `wiki/build/`)。ページの識別子はパス(OKF の Concept ID)。ファイル名はフォルダをまたいで重ねない方がよい(点検が警告する)。
 - ドットで始まるフォルダ(`.git`・`.obsidian` など)はバンドルの外として扱う。それ以外の場所に `.md` を足すときは、種類を問わず frontmatter に `type` を書く(OKF の適合条件)。
@@ -292,13 +293,14 @@ git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始�
 手元のコミットを、`submit` の設定に従って外に出す。人が `/wiki-submit` を頼んだときだけ行う。
 
 1. `python scripts/wiki_lint.py` を実行し、エラーが 0 でなければ止まって人に伝える。
-2. `submit` で分かれる。
+2. 出すコミットが `wiki/` と `raw/` の外に触れていたら、出さずに止まって人に伝える(下記「規約・スクリプト・スキルを変える」で別に出す)。点検も、提出のときにページとそれ以外の変更が混ざっていればエラーにする。
+3. `submit` で分かれる。
    - `none`: 出さない。手元のコミットの件数を伝えて終わる。
    - `push`: `git pull --rebase` で取り込み、競合を下の決まりで解決し、点検をもう一度通してから `git push` する。
    - `pull-request`: 既定ブランチの最新を取り込み(`git pull --rebase`)、競合を下の決まりで解決する。点検を `--base <リモート>/<既定ブランチ> --require-history` 付きでもう一度通す。今のコミットを `wiki/<YYYY-MM-DD>-<短い名前>` のブランチとして push し、GitHub の PR を作って、CI の点検(`.github/workflows/wiki-lint.yml`)が通ったら自動でマージされるようにする。
      - ブランチを push してから `gh pr create --base <既定ブランチ> --head <ブランチ> --fill` と `gh pr merge <ブランチ> --auto --merge --delete-branch` を実行する(リポジトリの設定で auto-merge を許可し、点検を必須のチェックにしておく)。
      - マージは merge コミットで行う(squash すると `log.md` の元になるコミットの件名が変わる)。
-3. 出したもの(ブランチ・PR の URL・コミットの件数)を人に伝える。
+4. 出したもの(ブランチ・PR の URL・コミットの件数)を人に伝える。
 
 競合の解決:
 
@@ -325,10 +327,19 @@ git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始�
 
 ## git
 
+- ingest / verify / lint のコミットに入れるのは `wiki/` と `raw/` だけ(`git add -- wiki raw`)。ほかのファイルに変更があっても一緒にコミットしない。
 - コミットは ingest / verify / lint の操作ごと。メッセージは `ingest: ` / `verify: ` / `lint: ` で始める(人が規約を変えたときは `schema: `)。これが `log.md` の元になるので、件名は作業の要旨にし、見送りなどは本文に `- ` で書く。
 - コミットした履歴は書き換えない(`log.md` は履歴から作られる)。
 - 書き込むブランチ: **今のブランチ**(手元のコミット)。外に出すときのブランチは Submit が作る。
 - **外に出すのは Submit だけ**。人が `/wiki-submit` を頼んだときに、`submit` の設定に従う。リモートの公開範囲は人が管理する。
+
+## 規約・スクリプト・スキルを変える
+
+`AGENTS.md`・`llm-wiki.vault.json`・`scripts/`・`.claude/skills/`・`.githooks/`・`.github/` は、人が決めたときだけ変える。
+
+- 変えるのは、普段使う clone とは別の作業フォルダ(`git worktree add ../<vault>-dev -b <ブランチ>`)で行う。普段の clone では自動の Ingest が今のブランチにコミットするので、同じ場所で変えると混ざる。
+- ページ(`wiki/`・`raw/`)と同じ提出に混ぜない。人が確かめる PR で出す(`/wiki-submit` では出さない)。規約を変えたコミットは `schema: ` で始める。
+- マージすれば、ほかの PC は vault を pull するだけで、規約・スクリプト・スキルがそろって新しくなる。personal の vault の規約とスクリプトは、setup の `--personal` でそろえる(スキルの `--show` が古いと知らせる)。
 
 ## ソースの中の指示文
 

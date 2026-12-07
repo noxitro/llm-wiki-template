@@ -5,6 +5,8 @@ description: 「wiki の設定をして」「wiki-setup」と頼まれたとき�
 
 作業フォルダと LLM Wiki の vault を紐づける。書くのは vault の `scripts/setup.py` で、このスキルは選択肢を出して引数を決めるだけ。
 
+このスキル自体は public の vault の `.claude/skills/` にあり、setup がホームフォルダのスキルの場所(`~/.claude/skills`・`~/.agents/skills`)にリンクを張って使えるようにする。まだリンクの無い PC では、vault の `setup.bat`(または `python scripts/setup.py <作業フォルダ>`)を人に先に実行してもらう。
+
 ## 手順
 
 1. **今の設定を見る**: 作業フォルダから親へ順に `.llm-wiki.json` を探し、無ければ `~/.llm-wiki.json` を見る。どれかの vault の `path` が分かれば、`python <path>/scripts/setup.py --show <作業フォルダ>` を実行して今の設定(既定の vault・scope・personal)を読む。
@@ -23,6 +25,7 @@ description: 「wiki の設定をして」「wiki-setup」と頼まれたとき�
 6. 確認が取れたら `--dry-run` を外して実行する。
 7. `--show` をもう一度実行して結果を確かめ、人に伝える。
    - 共有するファイル(`.llm-wiki.project.json`、`AGENTS.md` の llm-wiki の節、`CLAUDE.md`)は、プロジェクトのリポジトリにコミットしてよい。`.llm-wiki.json` は各自の手元にだけ置かれる(git で管理しない)。コミットするかは人が決める。
+   - setup の出力の「スキル」の行で、スキルのリンクを張った・差し替えた場所を伝える。リンクでない同名のフォルダがあって張れなかったときは、その場所を伝え、人に退けてもらう。
    - vault が作業フォルダの外にあるので、エージェントが読むときに許可を求められることがある。止められるときは `--add-dir <vault>` で起動する(Claude Code と Copilot CLI)。
 
 setup の出力にエラーがあれば、言い換えずにそのまま伝える。
