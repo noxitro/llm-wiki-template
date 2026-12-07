@@ -26,6 +26,7 @@ personal の vault が無ければ、この vault の規約とスクリプトか
     python scripts/setup.py <作業ディレクトリ> --unlink                 # 紐づけを外す
     python scripts/setup.py --skills                                    # スキルのリンクだけを張る
     python scripts/setup.py --remove-skills                             # この vault を指すスキルのリンクを外す
+    python scripts/setup.py --update-scripts D:/wiki/my-wiki-dev        # テンプレートのスクリプトとフックを導入先に写す
 
 標準ライブラリだけで動く(Python 3.10 以上)。終了コード: 0 = 成功 / 1 = 失敗 / 2 = 使い方の誤り
 """
@@ -54,6 +55,11 @@ PERSONAL_ID = "personal"
 # personal の vault を作る・揃えるときに写すもの(ページ・根拠・vault の設定・CI は写さない)
 SHARED_FILES = ("AGENTS.md", "CLAUDE.md", ".gitignore", ".gitattributes", "setup.bat", "setup.sh", "update.bat", "wiki-lint.bat", "wiki-search.bat")
 SHARED_DIRS = ("scripts", ".githooks")
+# --update-scripts で、テンプレートから導入先の vault に写すもの(規約・スキル・設定・CI は写さない。導入先で直すもの)
+SCRIPT_FILES = ("setup.bat", "setup.sh", "update.bat", "wiki-lint.bat", "wiki-search.bat")
+SCRIPT_DIRS = ("scripts", ".githooks")
+# 写さないが、テンプレートと違っていたら知らせるもの(点検の呼び方が変わったときに直す必要がある)
+SCRIPT_RELATED = (".github/workflows/wiki-lint.yml",)
 # スキルの置き場所(vault の中)と、リンクを張るホームフォルダの中の場所
 SKILLS_DIR = Path(".claude") / "skills"
 SKILL_HOMES = (Path(".claude") / "skills", Path(".agents") / "skills")
@@ -417,6 +423,46 @@ def make_personal(target: Path, plan: Plan) -> None:
     plan.write(path, dump_config(config), "personal の vault の場所(人ごと)")
 
 
+def script_files(root: Path) -> list[str]:
+    """--update-scripts で写すファイルの、vault のルートからのパス。"""
+    files = [name for name in SCRIPT_FILES if (root / name).is_file()]
+    for folder in SCRIPT_DIRS:
+        if (root / folder).is_dir():
+            files += sorted(p.relative_to(root).as_posix() for p in (root / folder).rglob("*")
+                            if p.is_file() and "__pycache__" not in p.parts)
+    return files
+
+
+def update_scripts(target: Path, plan: Plan) -> None:
+    """この vault(テンプレート)のスクリプトとフックを、導入先の vault に写す。規約・スキル・設定は写さない。コミットはしない。"""
+    target = target.expanduser().resolve()
+    if target == VAULT_ROOT:
+        raise SetupError("写す先がこの vault 自身になっている(導入先の vault を指定する)")
+    if not is_vault(target):
+        raise SetupError(f"{target} は vault でない(AGENTS.md と scripts/wiki_update.py が無い)")
+    if vault_settings(target)["role"] == "personal":
+        raise SetupError("personal の vault は、public の vault の setup の --personal で揃える")
+    files = script_files(VAULT_ROOT)
+    if git(target, "rev-parse", "--is-inside-work-tree").returncode == 0:
+        dirty = git(target, "status", "--porcelain", "--", *SCRIPT_FILES, *SCRIPT_DIRS).stdout.strip()
+        if dirty:
+            raise SetupError(f"{target} のスクリプトに、コミットしていない変更がある(先にコミットするか戻す):\n{dirty}")
+    for rel in files:
+        plan.copy(VAULT_ROOT / rel, target / rel, f"{VAULT_ROOT.name} から写す")
+    ours = set(files)
+    extra = sorted(rel for rel in script_files(target) if rel not in ours and rel not in SCRIPT_FILES)
+    for rel in extra:
+        plan.note(f"残した    {target / rel}(写す元に無い。導入先で足したものなら問題ない。要らなければ手で消す)")
+    for rel in SCRIPT_RELATED:
+        source, dest = VAULT_ROOT / rel, target / rel
+        if source.is_file() and (not dest.is_file() or dest.read_bytes() != source.read_bytes()):
+            plan.note(f"確かめる  {dest}(写す元と違う。点検の呼び方が変わっていれば手で直す)")
+    if not plan.lines or all(not line.startswith(("作成", "更新")) for line in plan.lines):
+        plan.note("変更なし  スクリプトとフックは写す元と同じ")
+    else:
+        plan.note(f"次に      {target} で点検(scripts/wiki_lint.py)を通し、差分を確かめてから「schema: 」で始まるコミットにして PR で出す")
+
+
 def commit_personal(target: Path, creating: bool, plan: Plan) -> None:
     git(target, "add", "-A", "--", ".")
     if git(target, "diff", "--cached", "--quiet").returncode == 0:
@@ -637,6 +683,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scope", help="プロジェクトの scope(カンマ区切り。vault の scopes.project の名前)。.llm-wiki.project.json に書く")
     parser.add_argument("--my-scope", help="自分の担当の scope(カンマ区切り。vault の scopes.role の名前)。~/.llm-wiki.json に書く")
     parser.add_argument("--personal", type=Path, help="personal の vault の場所。無ければこの vault の規約とスクリプトから作り、あれば揃える")
+    parser.add_argument("--update-scripts", type=Path, metavar="VAULT", help="この vault(テンプレート)のスクリプトとフックを、導入先の vault に写す。規約・スキル・設定は写さない")
     parser.add_argument("--copilot-instructions", action="store_true", help=".github/copilot-instructions.md が無くても作って節を書く")
     parser.add_argument("--unlink", action="store_true", help="紐づけを外す")
     skills = parser.add_mutually_exclusive_group()
@@ -660,7 +707,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
-    personal_only = args.work is None and (args.personal or args.my_scope is not None or args.skills or args.remove_skills)
+    personal_only = args.work is None and (args.personal or args.my_scope is not None or args.skills or args.remove_skills
+                                           or args.update_scripts)
     work = args.work
     if work is None and not personal_only:
         if not sys.stdin.isatty():
@@ -686,6 +734,8 @@ def main(argv: list[str] | None = None) -> int:
 
     plan = Plan(args.dry_run)
     try:
+        if args.update_scripts:
+            update_scripts(args.update_scripts, plan)
         if args.personal:
             make_personal(args.personal, plan)
         if args.my_scope is not None:
@@ -705,7 +755,9 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 1
     title = "(--dry-run: 書き込んでいない)" if args.dry_run else ""
-    if work is None:
+    if work is None and args.update_scripts and not (args.personal or args.my_scope is not None or args.skills or args.remove_skills):
+        print(f"スクリプトとフックを {args.update_scripts} に写した{title}")
+    elif work is None:
         print(f"人ごとの設定を書いた{title}")
     else:
         action = "外した" if args.unlink else "紐づけた"
