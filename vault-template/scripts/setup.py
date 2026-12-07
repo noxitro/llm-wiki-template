@@ -12,6 +12,10 @@
 あわせて、vault が git のリポジトリなら .githooks(push 前の点検、index.md と log.md の生成)を有効にし、
 index.md と log.md を作る。
 
+public の vault なら、vault の `.claude/skills/` にあるスキルを、ホームフォルダのスキルの場所
+(`~/.claude/skills` は Claude Code、`~/.agents/skills` は GitHub Copilot CLI など)にリンクする
+(Windows はジャンクション、ほかはシンボリックリンク)。vault を pull すればスキルも新しくなる。
+
 ほかに、人ごとの設定(`~/.llm-wiki.json`)として、担当の scope と personal の vault を登録する。
 personal の vault が無ければ、この vault の規約とスクリプトから作る。
 
@@ -20,6 +24,8 @@ personal の vault が無ければ、この vault の規約とスクリプトか
     python scripts/setup.py --my-scope ta --personal D:/wiki/personal  # 担当の scope と personal の vault
     python scripts/setup.py --show <作業ディレクトリ>                   # スキルが読む、まとめた設定を JSON で出す
     python scripts/setup.py <作業ディレクトリ> --unlink                 # 紐づけを外す
+    python scripts/setup.py --skills                                    # スキルのリンクだけを張る
+    python scripts/setup.py --remove-skills                             # この vault を指すスキルのリンクを外す
 
 標準ライブラリだけで動く(Python 3.10 以上)。終了コード: 0 = 成功 / 1 = 失敗 / 2 = 使い方の誤り
 """
@@ -48,6 +54,9 @@ PERSONAL_ID = "personal"
 # personal の vault を作る・揃えるときに写すもの(ページ・根拠・vault の設定・CI は写さない)
 SHARED_FILES = ("AGENTS.md", "CLAUDE.md", ".gitignore", ".gitattributes", "setup.bat", "setup.sh", "update.bat", "wiki-lint.bat", "wiki-search.bat")
 SHARED_DIRS = ("scripts", ".githooks")
+# スキルの置き場所(vault の中)と、リンクを張るホームフォルダの中の場所
+SKILLS_DIR = Path(".claude") / "skills"
+SKILL_HOMES = (Path(".claude") / "skills", Path(".agents") / "skills")
 PERSONAL_SETTINGS = {
     "$schema": "./scripts/llm-wiki.vault.schema.json",
     "role": "personal",
@@ -420,6 +429,141 @@ def commit_personal(target: Path, creating: bool, plan: Plan) -> None:
         plan.note(f"警告      {target} でコミットできなかった(git の user.name と user.email を設定してから、手でコミットする): {done.stderr.strip()}")
 
 
+def is_link(path: Path) -> bool:
+    """シンボリックリンクか、Windows のジャンクション(os.readlink は 3.8 からジャンクションも読む)。"""
+    try:
+        os.readlink(path)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def make_link(link_path: Path, target: Path) -> None:
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.symlink(target, link_path, target_is_directory=True)
+        return
+    # Windows のシンボリックリンクは開発者モードか管理者の権限が要るので、権限の要らないジャンクションにする
+    try:
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link_path))
+        return
+    except (ImportError, AttributeError, OSError):
+        pass
+    done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link_path), str(target)], capture_output=True, text=True, errors="replace")
+    if done.returncode != 0:
+        raise SetupError(f"スキルのリンクを作れない: {link_path} → {target}: {(done.stdout + done.stderr).strip()}")
+
+
+def remove_link(link_path: Path) -> None:
+    # ジャンクションと Windows のディレクトリのリンクは rmdir で外す(リンク先の中身は消えない)
+    if os.name == "nt":
+        os.rmdir(link_path)
+    else:
+        os.unlink(link_path)
+
+
+def skill_names(root: Path = VAULT_ROOT) -> list[str]:
+    folder = root / SKILLS_DIR
+    return sorted(p.name for p in folder.iterdir() if (p / "SKILL.md").is_file()) if folder.is_dir() else []
+
+
+def is_linked_worktree(root: Path = VAULT_ROOT) -> bool:
+    """git worktree add で作った作業フォルダか(普段使う clone でない)。"""
+    paths = git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    lines = paths.stdout.split()
+    return paths.returncode == 0 and len(lines) == 2 and Path(lines[0]).resolve() != Path(lines[1]).resolve()
+
+
+def linked_skills(root: Path = VAULT_ROOT) -> dict[str, list[str]]:
+    """ホームフォルダのスキルの場所ごとに、この vault のスキルを指しているリンクの名前。"""
+    skills_root = (root / SKILLS_DIR).resolve()
+    found: dict[str, list[str]] = {}
+    for home in SKILL_HOMES:
+        folder = home_dir() / home
+        found[home.as_posix()] = sorted(p.name for p in (folder.iterdir() if folder.is_dir() else [])
+                                        if is_link(p) and p.resolve().parent == skills_root)
+    return found
+
+
+def link_skills(plan: Plan, explicit: bool = False) -> None:
+    """vault の .claude/skills/<名前> を、ホームフォルダのスキルの場所にリンクする。"""
+    if not explicit and is_linked_worktree():
+        plan.note("警告      この vault は git worktree の作業フォルダなので、スキルのリンクは張っていない"
+                  "(普段使う clone で setup を実行する。ここに張るなら --skills)")
+        return
+    if vault_settings(VAULT_ROOT)["role"] != "public":
+        plan.note("情報      personal の vault なので、スキルのリンクは張っていない(スキルは public の vault から張る)")
+        return
+    names = skill_names()
+    if not names:
+        plan.note(f"情報      {VAULT_ROOT / SKILLS_DIR} にスキルが無いので、リンクは張っていない")
+        return
+    for home in SKILL_HOMES:
+        for name in names:
+            target = VAULT_ROOT / SKILLS_DIR / name
+            link_path = home_dir() / home / name
+            if is_link(link_path):
+                if link_path.resolve() == target.resolve():
+                    plan.note(f"変更なし  スキル {link_path}")
+                    continue
+                previous = Path(os.readlink(link_path))
+                plan.note(f"スキル    {link_path} を差し替える(前: {previous} → {target})")
+                if not plan.dry_run:
+                    remove_link(link_path)
+            elif link_path.exists():
+                plan.note(f"警告      スキル {link_path} はリンクでないフォルダなので触っていない(退けてから setup をもう一度実行する)")
+                continue
+            else:
+                previous = None
+                plan.note(f"スキル    {link_path} → {target}")
+            if plan.dry_run:
+                continue
+            try:
+                make_link(link_path, target)
+            except (SetupError, OSError) as exc:
+                # 張れなければ、差し替える前のリンクを戻して次へ進む
+                if previous is not None:
+                    try:
+                        make_link(link_path, previous)
+                    except (SetupError, OSError):
+                        pass
+                plan.note(f"警告      スキル {link_path} のリンクを張れなかった: {exc}")
+    # vault から消えたスキルを指したまま残ったリンクを外す
+    skills_root = (VAULT_ROOT / SKILLS_DIR).resolve()
+    for home in SKILL_HOMES:
+        folder = home_dir() / home
+        for link_path in sorted(folder.iterdir()) if folder.is_dir() else []:
+            # リンク先が無くなったものだけを外す(残っているスキルを別の名前で指すリンクは触らない)
+            if (link_path.name not in names and is_link(link_path) and not link_path.exists()
+                    and link_path.resolve().parent == skills_root):
+                plan.note(f"スキル    {link_path} のリンクを外す(vault にもう無い)")
+                if not plan.dry_run:
+                    remove_link(link_path)
+
+
+def unlink_skills(plan: Plan) -> None:
+    """この vault を指すスキルのリンクだけを外す(ほかを指すリンクと、リンクでないフォルダは触らない)。"""
+    for home in SKILL_HOMES:
+        folder = home_dir() / home
+        if not folder.is_dir():
+            continue
+        for link_path in sorted(folder.iterdir()):
+            if is_link(link_path) and link_path.resolve().parent == (VAULT_ROOT / SKILLS_DIR).resolve():
+                plan.note(f"スキル    {link_path} のリンクを外す")
+                if not plan.dry_run:
+                    remove_link(link_path)
+
+
+def outdated_personal(personal: Path, public: Path) -> bool:
+    """personal の vault の規約とスクリプトが、public の vault のものと違うか。"""
+    for rel in shared_files(public):
+        mine = personal / rel
+        if not mine.is_file() or mine.read_bytes() != (public / rel).read_bytes():
+            return True
+    return False
+
+
 def find_upward(start: Path, name: str, stop: Path | None = None) -> Path | None:
     for folder in (start, *start.parents):
         if stop is not None and folder == stop:
@@ -438,7 +582,8 @@ def show(work: Path) -> dict:
     project_path = find_upward(work, PROJECT_NAME)
     project = load_json(project_path) if project_path else {}
 
-    vaults = {}
+    vaults: dict[str, dict] = {}
+    roots: dict[str, Path] = {}
     for name, entry in {**home_config.get("vaults", {}), **local.get("vaults", {})}.items():
         root = Path(entry.get("path", "")) if isinstance(entry, dict) else None
         info: dict = {"path": entry.get("path") if isinstance(entry, dict) else None, "found": bool(root and is_vault(root))}
@@ -447,10 +592,23 @@ def show(work: Path) -> dict:
             info.update({key: settings[key] for key in ("role", "approval", "submit")})
             if errors:
                 info["errors"] = errors
+            roots[name] = root
         vaults[name] = info
     user_scope = local["scope"] if "scope" in local else home_config.get("scope", [])
     scope = list(dict.fromkeys([*project.get("scope", []), *user_scope]))
     default = project.get("vault") or local.get("default") or home_config.get("default")
+    # personal の規約とスクリプトが public(既定の vault。public でなければ最初の public)より古いか
+    publics = [name for name, info in vaults.items() if info.get("role") == "public"]
+    public = default if default in publics else (publics[0] if publics else None)
+    for name, info in vaults.items():
+        if info.get("role") == "personal" and public:
+            info["outdated"] = outdated_personal(roots[name], roots[public])
+        # スキルのリンクをこの vault に張っている PC で、まだリンクの無いスキル(pull で増えたものなど)
+        if info.get("role") == "public" and name in roots:
+            names = skill_names(roots[name])
+            linked = linked_skills(roots[name])
+            if any(linked.values()):
+                info["skills_missing"] = sorted({n for n in names for got in linked.values() if n not in got})
     return {
         "work": posix(work),
         "files": {
@@ -481,6 +639,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--personal", type=Path, help="personal の vault の場所。無ければこの vault の規約とスクリプトから作り、あれば揃える")
     parser.add_argument("--copilot-instructions", action="store_true", help=".github/copilot-instructions.md が無くても作って節を書く")
     parser.add_argument("--unlink", action="store_true", help="紐づけを外す")
+    skills = parser.add_mutually_exclusive_group()
+    skills.add_argument("--skills", action="store_true", help="スキルのリンクを張る(作業ディレクトリを指定しなくてよい。worktree でも張る)")
+    skills.add_argument("--no-skills", action="store_true", help="紐づけのときに、スキルのリンクを張らない")
+    skills.add_argument("--remove-skills", action="store_true", help="この vault を指すスキルのリンクを外す")
     parser.add_argument("--show", action="store_true", help="作業ディレクトリから見た設定(vault・scope・personal)を JSON で出す。何も書かない")
     parser.add_argument("--dry-run", action="store_true", help="書き込まずに、何をするかだけを見せる")
     args = parser.parse_args(argv)
@@ -498,7 +660,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
-    personal_only = args.work is None and (args.personal or args.my_scope is not None)
+    personal_only = args.work is None and (args.personal or args.my_scope is not None or args.skills or args.remove_skills)
     work = args.work
     if work is None and not personal_only:
         if not sys.stdin.isatty():
@@ -533,7 +695,13 @@ def main(argv: list[str] | None = None) -> int:
                 unlink(work, vault_id, plan)
             else:
                 link(work, vault_id, args.default, args.copilot_instructions, split_names(args.scope), plan)
+        if args.remove_skills:
+            unlink_skills(plan)
+        elif args.skills or (work is not None and not args.unlink and not args.no_skills):
+            link_skills(plan, explicit=args.skills)
     except SetupError as exc:
+        for line in plan.lines:  # 途中まで行ったことも見せる
+            print("  " + line)
         print(exc, file=sys.stderr)
         return 1
     title = "(--dry-run: 書き込んでいない)" if args.dry_run else ""
