@@ -48,14 +48,14 @@ FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]\s]+)\]:")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 SETTINGS_NAME = "llm-wiki.vault.json"
-ROLES = ("public", "personal")
+ROLES = ("global", "personal")
 APPROVALS = ("auto", "human")
 SUBMITS = ("pull-request", "push", "none")
 SCOPE_KINDS = ("project", "role")
 SCOPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # 設定ファイルが無い vault(前の形)は、前と同じ動き(人の承認・push しない・昇格の条件なし)にする
 DEFAULT_SETTINGS = {
-    "role": "public",
+    "role": "global",
     "approval": "human",
     "submit": "none",
     "promote": {"min_verifications": 1},
@@ -63,7 +63,7 @@ DEFAULT_SETTINGS = {
     "scopes": {"project": {}, "role": {}},
 }
 
-# public の vault に書かない個人の情報(ローカルのユーザーフォルダ・メールアドレス)
+# global の vault に書かない個人の情報(ローカルのユーザーフォルダ・メールアドレス)
 PERSONAL_PATTERNS = [
     ("ローカルのユーザーフォルダ", re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+(?!(?:public|default|all users)(?:[\\/]|$))[^\\/\s<>\"'`*%$({]+")),
     ("ローカルのユーザーフォルダ", re.compile(r"(?<![\w.~])/(?:home|Users)/(?!(?:runner|user|username|shared)(?:/|$))[^/\s<>\"'`*%$({]+")),
@@ -388,6 +388,8 @@ def load_settings(root: Path) -> tuple[dict, list[str]]:
             else:
                 errors.append(f"{key} が {' / '.join(values)} のどれでもない: {data[key]}")
 
+    if data.get("role") == "public":  # global の前の名前。書き直していない vault もそのまま読む
+        data["role"] = "global"
     choice("role", ROLES)
     choice("approval", APPROVALS)
     choice("submit", SUBMITS)
@@ -807,8 +809,8 @@ def check_secrets(docs: dict[str, Doc], report: Report) -> None:
 
 
 def check_personal_info(docs: dict[str, Doc], settings: dict, report: Report) -> None:
-    """public の vault の wiki/ と raw/ に、個人の情報(ユーザーフォルダ・メールアドレス)が無いかを確かめる。"""
-    if settings["role"] != "public":
+    """global の vault の wiki/ と raw/ に、個人の情報(ユーザーフォルダ・メールアドレス)が無いかを確かめる。"""
+    if settings["role"] != "global":
         return
     for rel, doc in docs.items():
         if not rel.startswith(("wiki/", "raw/")):
@@ -817,7 +819,7 @@ def check_personal_info(docs: dict[str, Doc], settings: dict, report: Report) ->
             for label, pattern in PERSONAL_PATTERNS:
                 match = pattern.search(line)
                 if match:
-                    report.add(ERROR, f"{rel}:{number}", f"個人の情報らしき文字列({label}: {match.group(0)})がある。public の vault には書かない"
+                    report.add(ERROR, f"{rel}:{number}", f"個人の情報らしき文字列({label}: {match.group(0)})がある。global の vault には書かない"
                                                          "(<ユーザー> などに置き換えるか、その人だけに当てはまるなら personal の vault に書く)")
 
 

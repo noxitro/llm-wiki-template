@@ -1,6 +1,6 @@
 {
   "$schema": "./scripts/llm-wiki.vault.schema.json",
-  "role": "public",
+  "role": "global",
   "approval": "auto",
   "submit": "pull-request",
   "promote": { "min_verifications": 2 },

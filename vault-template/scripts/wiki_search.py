@@ -7,7 +7,7 @@
 - 語はいくつでも渡せる。言い換え(英語と日本語、エラーコード、略称)を並べるほど取りこぼしが減る。
   どれかの語が当たればよく(OR)、多くの語が、重い場所で当たるページほど上に来る。
 - 重さ: 題名 > keywords とタグ > description > 本文。deprecated のページは既定では出さない(--include-deprecated)。
-- --work を渡すと、`setup.py --show` と同じ設定から、vault(public と personal)と scope を決める。
+- --work を渡すと、`setup.py --show` と同じ設定から、vault(global と personal)と scope を決める。
   scope のタグが付いたページは、その scope に入るときだけ出す(scope のタグが無いページは共通として出す)。
   scope の外で当たった件数は、最後に知らせる(--all-scopes で、scope の外も含めて出す)。
 

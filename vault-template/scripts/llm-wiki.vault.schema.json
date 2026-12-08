@@ -6,9 +6,9 @@
   "properties": {
     "$schema": { "type": "string" },
     "role": {
-      "description": "public: みんなで育てる vault。personal: その人だけに当てはまる事実を置く、手元の vault。",
-      "enum": ["public", "personal"],
-      "default": "public"
+      "description": "global: みんなで育てる vault。personal: その人だけに当てはまる事実を置く、手元の vault。",
+      "enum": ["global", "personal"],
+      "default": "global"
     },
     "approval": {
       "description": "auto: Ingest と Verify を、人の承認を待たずに手元のコミットまで行う。human: 表を見せて承認を待つ。",

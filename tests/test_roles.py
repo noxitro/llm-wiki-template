@@ -1,4 +1,4 @@
-"""public / personal の vault、scope、昇格の条件のテスト。"""
+"""global / personal の vault、scope、昇格の条件のテスト。"""
 from __future__ import annotations
 
 import json
@@ -58,11 +58,17 @@ class SettingsTest(VaultCase):
     def test_template_settings_are_valid(self):
         self.assertClean(self.lint())
 
+    def test_old_role_name_is_read_as_global(self):
+        self.settings(role="public")
+        result = self.lint()
+        self.assertClean(result)
+        self.assertIn("、global)", result.stdout)
+
     def test_bad_settings_are_errors(self):
         self.settings(role="team", promote={"min_verifications": 0}, scopes={"project": {"Bad Name": "x"}})
         result = self.lint()
         self.assertEqual(result.returncode, 1)
-        self.assertFinding(result, "ERROR", "role が public / personal のどれでもない")
+        self.assertFinding(result, "ERROR", "role が global / personal のどれでもない")
         self.assertFinding(result, "ERROR", "min_verifications が 1 以上の整数でない")
         self.assertFinding(result, "ERROR", "英小文字・数字・- だけ")
 
@@ -80,7 +86,7 @@ class PersonalInfoTest(VaultCase):
     def add_raw_line(self, line: str) -> None:
         self.write("raw/2026-10-26-sdk-link.md", RAW.replace("error LNK2019", line))
 
-    def test_public_rejects_user_folders_and_mail(self):
+    def test_global_rejects_user_folders_and_mail(self):
         for line in ("C:\\Users\\taro\\src\\app.sln", "/home/taro/src/app", "/Users/taro/src", "連絡先 taro@corp.example.jp"):
             with self.subTest(line=line):
                 self.add_raw_line(line)
@@ -88,7 +94,7 @@ class PersonalInfoTest(VaultCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertFinding(result, "ERROR", "個人の情報らしき文字列")
 
-    def test_public_allows_placeholders(self):
+    def test_global_allows_placeholders(self):
         for line in ("C:\\Users\\<ユーザー>\\src", "C:\\Users\\Public\\x", "%USERPROFILE%\\x", "~/src/app",
                      "git@github.com:owner/repo.git", "test@example.com", "myapp@1a2b3c4:src/a.cpp"):
             with self.subTest(line=line):
@@ -147,7 +153,7 @@ class SetupRolesTest(VaultCase):
         shown = self.show()
         self.assertEqual(shown["scope"], {"project": ["unity"], "role": ["ta"], "effective": ["unity", "ta"]})
         self.assertEqual(shown["default"], "my-wiki")
-        self.assertEqual(shown["vaults"]["my-wiki"]["role"], "public")
+        self.assertEqual(shown["vaults"]["my-wiki"]["role"], "global")
         self.assertEqual(self.setup_script("--my-scope", "unity").returncode, 1, "プロジェクトの scope は担当にできない")
 
     def test_personal_vault_is_created_registered_and_shown(self):
@@ -166,11 +172,11 @@ class SetupRolesTest(VaultCase):
 
         shown = self.show()
         self.assertEqual(shown["personal"], ["personal"])
-        self.assertEqual(shown["default"], "my-wiki", "プロジェクトでは public が既定のまま")
+        self.assertEqual(shown["default"], "my-wiki", "プロジェクトでは global が既定のまま")
         self.assertTrue(shown["vaults"]["personal"]["found"])
         self.assertEqual(shown["vaults"]["personal"]["submit"], "none")
 
-    def test_personal_vault_follows_public_rules(self):
+    def test_personal_vault_follows_global_rules(self):
         personal = self.tmp / "personal"
         self.setup_script("--personal", str(personal))
         self.write("AGENTS.md", self.read("AGENTS.md") + "\n- 足した決まり\n")
@@ -178,7 +184,7 @@ class SetupRolesTest(VaultCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("足した決まり", self.read("AGENTS.md", personal))
         self.assertEqual(json.loads(self.read("llm-wiki.vault.json", personal))["role"], "personal", "personal の設定は上書きしない")
-        self.assertIn("schema: 規約とスクリプトを public の vault", git(personal, "log", "-1", "--format=%s").stdout)
+        self.assertIn("schema: 規約とスクリプトを global の vault", git(personal, "log", "-1", "--format=%s").stdout)
 
     def test_personal_refuses_non_empty_folder(self):
         other = self.tmp / "other"

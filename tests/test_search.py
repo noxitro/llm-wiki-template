@@ -121,7 +121,7 @@ class SearchTest(VaultCase):
         self.assertIn("   静的リンクには foo.lib と bar.lib が要る。", out)
         self.assertIn("当たりなし", self.search("存在しない語ですよ"))
 
-    def test_work_searches_public_and_personal_with_scope(self):
+    def test_work_searches_global_and_personal_with_scope(self):
         work = self.tmp / "app"
         work.mkdir()
         git(work, "init", "-q")

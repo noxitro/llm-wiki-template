@@ -11,7 +11,7 @@ LLM エージェントが維持するナレッジ wiki(vault)の雛形。vault �
 - 一覧(`index.md`)と履歴(`log.md`)はスクリプト(`wiki_update.py`)が作る生成物で、git では管理しない
 - ページはスクリプト(`wiki_search.py`)で探し、当たったページだけを読む。`index.md` をまるごと読まないので、ページが 1 万を超えても読む量は増えない
 - vault の場所は人ごとに違うので、作業ディレクトリのローカルな設定ファイル(`.llm-wiki.json`)で解決する。git で共有されるファイルにはパスを書かない
-- vault は 2 種類: みんなで育てる **public** と、その人の環境だけに当てはまる事実を置く手元の **personal**。スキルは public の vault にあり、personal も扱う
+- vault は 2 種類: みんなで育てる **global** と、その人の環境だけに当てはまる事実を置く手元の **personal**。スキルは global の vault にあり、personal も扱う
 - **scope**(プロジェクトで決める範囲と、人ごとの担当)で、読むページを絞る
 - 新しいページは `draft` で入り、別々の根拠で決めた件数だけ確かめられると `stable` に上がる(機械の点検が数える)
 
@@ -26,7 +26,7 @@ LLM エージェントが維持するナレッジ wiki(vault)の雛形。vault �
 
 | 場所 | 中身 |
 | --- | --- |
-| `AGENTS.md` | 規約(vault の設定、public と personal、scope、ページと根拠の形、status と昇格、格納の条件、Query / Ingest / Verify / Submit / Lint の手順、git、規約・スクリプト・スキルの変え方) |
+| `AGENTS.md` | 規約(vault の設定、global と personal、scope、ページと根拠の形、status と昇格、格納の条件、Query / Ingest / Verify / Submit / Lint の手順、git、規約・スクリプト・スキルの変え方) |
 | `llm-wiki.vault.json` | vault の設定(役割・承認・提出の方法・昇格の条件・1 回で変えてよいページ数・scope の一覧)。下記「vault の設定」 |
 | `CLAUDE.md` | Claude Code 向けに `AGENTS.md` を読み込むだけのファイル |
 | `.claude/skills/` | スキル 5 本(`wiki-setup` / `wiki-query` / `wiki-ingest` / `wiki-lint` / `wiki-submit`)。この vault に合わせて書き足してよい。ドットで始まるフォルダなので、wiki のページとしては扱われない |
@@ -84,7 +84,7 @@ setup がすること:
 | --- | --- | --- |
 | `~/.claude/skills/wiki-*`・`~/.agents/skills/wiki-*` | vault の `.claude/skills/wiki-*` へのリンク(Windows はジャンクションなので、管理者の権限は要らない)。Claude Code は `~/.claude/skills`、GitHub Copilot CLI は `~/.agents/skills` を読む | (ホームフォルダ) |
 | `.llm-wiki.json` | vault の名前 → この PC での場所(`{"default": "my-wiki", "vaults": {"my-wiki": {"path": "D:/wiki/my-wiki"}}}`) | 管理しない。作業ディレクトリが git の中なら `.git/info/exclude` に足す(`.gitignore` は触らない) |
-| `.llm-wiki.project.json` | このプロジェクトが使う public の vault の名前と scope(`--scope` で決める)。public の vault の setup のときだけ | 管理する(共有する) |
+| `.llm-wiki.project.json` | このプロジェクトが使う global の vault の名前と scope(`--scope` で決める)。global の vault の setup のときだけ | 管理する(共有する) |
 | `AGENTS.md` の llm-wiki の節 | この作業ディレクトリが使う vault の名前と、参照・書き込みの決まり。パスは書かない | 管理する(チームで共有してよい) |
 | `CLAUDE.md` | 無ければ `@AGENTS.md` の 1 行で作る。あって `AGENTS.md` を読み込んでいなければ、その行を足す | 管理する |
 | `.github/copilot-instructions.md` | すでにあるときだけ、同じ節を書く | 管理する |
@@ -93,7 +93,7 @@ setup がすること:
 
 - 何度実行しても同じ結果になる。節はマーカー(`<!-- llm-wiki:begin -->` 〜 `<!-- llm-wiki:end -->`)の間だけを書き換える。既存のファイルの残りの部分・改行コード・BOM は変えない。
 - スキルのリンク: 同じ名前のリンクが別の場所を指していれば、この vault に張り替える(前のリンク先の中身は消さない)。リンクでない同じ名前のフォルダがあれば触らずに警告するので、退けてからもう一度実行する。vault から消えたスキルのリンクは外す。
-- 1 台の PC でスキルのリンクを持てる public の vault は 1 つ(スキルの名前が同じなので)。2 つ目の vault を紐づけるときは `--no-skills` を付ける。
+- 1 台の PC でスキルのリンクを持てる global の vault は 1 つ(スキルの名前が同じなので)。2 つ目の vault を紐づけるときは `--no-skills` を付ける。
 - Copilot CLI と Copilot のクラウドエージェントは `AGENTS.md` を直接読む。Claude Code は `CLAUDE.md` 経由で読む。`.github/copilot-instructions.md` は Copilot のどの面(VS Code・Visual Studio を含む)でも読まれる最も互換の高い場所なので、`AGENTS.md` の読み方が面によって違うのが気になるときは `--copilot-instructions` を付けて、そちらにも書く。
 - vault が作業ディレクトリの外にあるので、エージェントが vault を読むときに許可を求められることがある。止められるときは、vault を追加のディレクトリとして許可して起動する(Claude Code と Copilot CLI は `--add-dir <vault>`)。
 
@@ -124,11 +124,11 @@ personal の vault の規約とスクリプトは自動ではそろわない。�
 
 ### 4. scope と personal の vault を決める(/wiki-setup)
 
-プロジェクトのフォルダでエージェントを起動し、`/wiki-setup` を頼む。public の vault の `llm-wiki.vault.json` にある scope の一覧から選択肢を出し、次を決めて setup を実行する(先に `--dry-run` で何を書くかを見せる)。
+プロジェクトのフォルダでエージェントを起動し、`/wiki-setup` を頼む。global の vault の `llm-wiki.vault.json` にある scope の一覧から選択肢を出し、次を決めて setup を実行する(先に `--dry-run` で何を書くかを見せる)。
 
 | 決めること | 書く先 | git |
 | --- | --- | --- |
-| プロジェクトの scope(使うエンジンなど) | 作業ディレクトリの `.llm-wiki.project.json`(`{"vault": "<public の名前>", "scope": ["unity"]}`) | 管理する(プロジェクトの全員で共有する) |
+| プロジェクトの scope(使うエンジンなど) | 作業ディレクトリの `.llm-wiki.project.json`(`{"vault": "<global の名前>", "scope": ["unity"]}`) | 管理する(プロジェクトの全員で共有する) |
 | 自分の担当の scope(TA・ツール開発など) | `~/.llm-wiki.json` の `scope` | 管理しない(人ごと) |
 | personal の vault(使わない / 既存 / 新しく作る) | `~/.llm-wiki.json` の `vaults.personal` | 管理しない(人ごと) |
 
@@ -139,9 +139,9 @@ personal の vault の規約とスクリプトは自動ではそろわない。�
 ```
 
 - 使う scope は「プロジェクトの scope + 自分の担当の scope」。担当の scope は足すだけで、プロジェクトの scope を外せない。プロジェクトの `.llm-wiki.json` に `scope` を書けば、そのプロジェクトでだけ担当を変えられる。
-- scope の名前は、public の vault の `llm-wiki.vault.json` の `scopes` に挙げたものだけを使える。増やすときは、そこに足して public の vault に出す。
-- `--personal` に、まだ無いフォルダか空のフォルダを指定すると、public の vault の規約とスクリプトから personal の vault を作り(スキルは写さない。public の vault のスキルが personal も扱う)、`git init` してコミットする(リモートは付けない)。すでにある personal の vault を指定すると、規約とスクリプトを public に揃え、`schema: ` のコミットにする。personal の `llm-wiki.vault.json` は上書きしない。
-- スキルは `setup.py --show <作業ディレクトリ>` の出力(JSON)で、使う vault・personal・scope を知る。personal の vault の規約とスクリプトが public より古いと、その vault に `"outdated": true` が付く。
+- scope の名前は、global の vault の `llm-wiki.vault.json` の `scopes` に挙げたものだけを使える。増やすときは、そこに足して global の vault に出す。
+- `--personal` に、まだ無いフォルダか空のフォルダを指定すると、global の vault の規約とスクリプトから personal の vault を作り(スキルは写さない。global の vault のスキルが personal も扱う)、`git init` してコミットする(リモートは付けない)。すでにある personal の vault を指定すると、規約とスクリプトを global に揃え、`schema: ` のコミットにする。personal の `llm-wiki.vault.json` は上書きしない。
+- スキルは `setup.py --show <作業ディレクトリ>` の出力(JSON)で、使う vault・personal・scope を知る。personal の vault の規約とスクリプトが global より古いと、その vault に `"outdated": true` が付く。
 
 ### 5. 導入先で調整する・テンプレートの直しを取り込む
 
@@ -171,11 +171,11 @@ python llm-wiki-template\vault-template\scripts\setup.py --update-scripts D:\wik
 
 ## vault の設定(llm-wiki.vault.json)
 
-vault のルートに置き、git で管理する。雛形は public の値になっている。personal の vault は setup が personal の値で作る。
+vault のルートに置き、git で管理する。雛形は global の値になっている。personal の vault は setup が personal の値で作る。
 
 ```json
 {
-  "role": "public",
+  "role": "global",
   "approval": "auto",
   "submit": "pull-request",
   "promote": { "min_verifications": 2 },
@@ -187,9 +187,9 @@ vault のルートに置き、git で管理する。雛形は public の値に�
 }
 ```
 
-| キー | public(雛形) | personal(setup が作る) | 意味 |
+| キー | global(雛形) | personal(setup が作る) | 意味 |
 | --- | --- | --- | --- |
-| `role` | `public` | `personal` | public はみんなで育てる知見、personal はその人の環境だけに当てはまる事実 |
+| `role` | `global` | `personal` | global はみんなで育てる知見、personal はその人の環境だけに当てはまる事実 |
 | `approval` | `auto` | `auto` | `auto`: Ingest と Verify を承認を待たずに手元のコミットまで行う。`human`: 表を見せて承認を待つ |
 | `submit` | `pull-request` | `none` | `/wiki-submit` で出す方法。`pull-request` は GitHub の PR を作り、CI の点検が通れば自動でマージする。`push` は今のブランチに push。`none` は出さない |
 | `promote.min_verifications` | 2 | 1 | `stable` に要る、別々の根拠で確かめた記録の件数 |
@@ -198,15 +198,15 @@ vault のルートに置き、git で管理する。雛形は public の値に�
 
 ファイルが無い vault(前の形)は、`approval: human`・`submit: none`・昇格の条件なしで、前と同じに動く。
 
-### public と personal の分け方
+### global と personal の分け方
 
 | 書く先 | 中身 |
 | --- | --- |
-| public | ほかの人が同じ状況になったときにも役立つ知見(SDK の罠、ビルドの手順、元のコードの振る舞い) |
+| global | ほかの人が同じ状況になったときにも役立つ知見(SDK の罠、ビルドの手順、元のコードの振る舞い) |
 | personal | その人の PC・環境だけに当てはまる事実(入れているツールの版、手元の設定) |
 
-- 迷うものは public に書く。Ingest は候補ごとに書く先を提案し、表に出す。
-- public の点検は、ローカルのユーザーフォルダのパス(`C:\Users\<名前>`・`/home/<名前>`・`/Users/<名前>`)とメールアドレスをエラーにする。ユーザー名やホスト名そのものは機械では見分けられないので、規約で書かないよう決めている。
+- 迷うものは global に書く。Ingest は候補ごとに書く先を提案し、表に出す。
+- global の点検は、ローカルのユーザーフォルダのパス(`C:\Users\<名前>`・`/home/<名前>`・`/Users/<名前>`)とメールアドレスをエラーにする。ユーザー名やホスト名そのものは機械では見分けられないので、規約で書かないよう決めている。
 - 振る舞いの好みや指摘(「返答は日本語で」など)は wiki に書かず、ユーザー単位の指示ファイル(各ハーネスのメモリなど)に置く。話題で引けず、裏取りもできないため。
 
 ### 自動の更新と、その歯止め
@@ -227,9 +227,9 @@ vault のルートに置き、git で管理する。雛形は public の値に�
 
 | 頼み方 | 動作 |
 | --- | --- |
-| `/wiki-setup`(「wiki の設定をして」) | 作業ディレクトリを public の vault に紐づけ、scope と personal の vault を決める |
-| 「wiki に聞いて: 〜」 | public と personal の wiki を、scope で絞って検索し、当たったページを読んで出典つきで答える。書き込まない |
-| 「格納する知見はある?」 | このセッションの作業から候補を 0〜3 件挙げて裏取りし、書く先(public / personal)を決めて書く。`approval: human` なら承認の後だけ書く |
+| `/wiki-setup`(「wiki の設定をして」) | 作業ディレクトリを global の vault に紐づけ、scope と personal の vault を決める |
+| 「wiki に聞いて: 〜」 | global と personal の wiki を、scope で絞って検索し、当たったページを読んで出典つきで答える。書き込まない |
+| 「格納する知見はある?」 | このセッションの作業から候補を 0〜3 件挙げて裏取りし、書く先(global / personal)を決めて書く。`approval: human` なら承認の後だけ書く |
 | 「wiki を点検して」 | 機械の点検と意味の点検を行い、表で報告する。承認された項目だけを直す |
 | `/wiki-submit`(「wiki を提出して」) | 手元のコミットを `submit` の設定に従って出す(PR の作成と自動マージ、または push)。personal は出さない |
 
@@ -265,11 +265,11 @@ OKF はどれも任意としているので、使わなくても適合は崩れ�
 
 形の細部は [vault-template/AGENTS.md](vault-template/AGENTS.md) にある。
 
-## 大勢で public の vault を使う
+## 大勢で global の vault を使う
 
-1. `vault-template/` から public の vault のリポジトリを作る(リモートは公開範囲を決めて作る)。`llm-wiki.vault.json` の `scopes` に、使うエンジンや担当の名前を足し、`schema: ` で始まるコミットにする。
+1. `vault-template/` から global の vault のリポジトリを作る(リモートは公開範囲を決めて作る)。`llm-wiki.vault.json` の `scopes` に、使うエンジンや担当の名前を足し、`schema: ` で始まるコミットにする。
 2. GitHub で既定ブランチを保護し、PR でだけ変わるようにする。CI(`.github/workflows/wiki-lint.yml` の `wiki-lint`)を必須のチェックにし、リポジトリの設定で auto-merge と merge コミットを許可する。これで、点検が通った PR だけが自動でマージされる。`wiki/` と `raw/` の外(規約・設定・`scripts/`・`.claude/skills/`・`.githooks/`・`.github/`)の変更だけは、決めた人が承認するようにする。例: `.github/CODEOWNERS` に `* @<担当のチーム>` と書き、`/wiki/` と `/raw/` にはオーナーを付けない行を足して、ルールセットで「コードオーナーのレビュー」を必須にする(オーナーの付いたファイルを変えた PR にだけかかる)。`/wiki-submit` が作る `wiki/` で始まるブランチの PR に、ページと根拠以外の変更が入っていれば CI の点検が落とす。
-3. 各自が public の vault を clone し、vault の `setup.bat` でスキルのリンクを張ってから、プロジェクトのフォルダで `/wiki-setup` を実行する。**vault の名前は全員で揃える**(`--id <名前>`)。`.llm-wiki.project.json` と `AGENTS.md` の節は、プロジェクトのリポジトリにコミットして共有する。
+3. 各自が global の vault を clone し、vault の `setup.bat` でスキルのリンクを張ってから、プロジェクトのフォルダで `/wiki-setup` を実行する。**vault の名前は全員で揃える**(`--id <名前>`)。`.llm-wiki.project.json` と `AGENTS.md` の節は、プロジェクトのリポジトリにコミットして共有する。
 4. 人のレビューには頼らない。形式・根拠・個人の情報・1 回で変えるページの件数は CI の点検が止め、内容の正しさは `draft` → `stable` の昇格で支える。
 5. PR は merge コミットでマージする(squash すると、`log.md` の元になる `ingest: ` などのコミットの件名が変わる)。
 6. 題材のリポジトリのファイルを根拠にしたページは、`watch` で「要再確認」が出る。移植や改修の途中は題材が毎日変わるので、**CI では `--fail-on-stale` を付けず警告のままにし**、週 1 回の見直しで取り直す。`wiki-lint.repos.json` は各自の手元にだけ置く(CI には題材リポジトリが無いので、`watch` は手元でだけ確かめられる)。
@@ -288,7 +288,7 @@ OKF はどれも任意としているので、使わなくても適合は崩れ�
 | 新しい PC | vault を clone して setup | vault と marketplace の両方を入れる |
 | 2 つ目の vault・別のチーム | スキルの名前がぶつかる(`--no-skills` で片方だけにする) | 1 組のスキルを使い回せる |
 
-決め方: **1 台の PC で使う public の vault が 1 つで、スキルを使う人がみなその vault を読めるなら、この形**。どちらかが崩れたら、vault の `.claude/skills/` をプラグインとして別に配る形を考える。
+決め方: **1 台の PC で使う global の vault が 1 つで、スキルを使う人がみなその vault を読めるなら、この形**。どちらかが崩れたら、vault の `.claude/skills/` をプラグインとして別に配る形を考える。
 
 ## ページの検索(wiki_search.py)
 
@@ -301,7 +301,7 @@ python scripts/wiki_search.py --work <作業ディレクトリ> LNK2019 未解�
 - **語**: 言い換えを並べて 1 回で渡す。どれかが当たれば候補になり、多くの語が重い場所で当たるページほど上に来る。重さは 題名 > `keywords` とタグ > `description` > 本文。
 - **語の分け方**: 英数字は小文字にし、識別子は camelCase・snake_case でも分ける(`LoadAsset` → loadasset, load, asset)。日本語は 2 文字ずつの組にする(「描画処理」→ 描画, 画処, 処理)。質問の側では、ひらがなを含む組(助詞や語尾)を落とす。
 - **`keywords`**: Ingest でページに、次に探す人が打ちそうな語(エラーコード、英語と日本語の別名、略称)を書く。言い換えの取りこぼしは、検索のたびに考えるより、書くときに足す方が確実。
-- **範囲**: `--work` で、作業ディレクトリに紐づく public と personal の vault を、その scope で絞って探す。scope の外で当たった件数と、出さなかった `deprecated` の件数を最後に知らせる(`--all-scopes`・`--include-deprecated` で出す)。
+- **範囲**: `--work` で、作業ディレクトリに紐づく global と personal の vault を、その scope で絞って探す。scope の外で当たった件数と、出さなかった `deprecated` の件数を最後に知らせる(`--all-scopes`・`--include-deprecated` で出す)。
 - **出力**: 1 件 2 行(題名・パス・`status`・確度・タグ / `description`)で上位 20 件(`--top`)。`--json` でも出せる。
 - **索引**: SQLite の全文検索(FTS5。Python の標準ライブラリ)を vault の `.cache/` に置く(git では管理しない)。検索のたびにページの更新時刻と大きさを見て、変わった分だけ入れ直すので、フックが動いていない PC でも古いまま探すことはない。FTS5 の無い Python では、索引を使わずにすべてのページを読んで探す(並びの考え方は同じ)。
 
@@ -367,7 +367,7 @@ python scripts/wiki_lint.py
 | エラー | 既存の根拠ファイルが変わった・消えた(比べる相手があるときだけ。下記) |
 | エラー | 認証情報らしき文字列(API キー・トークン・秘密鍵)がある、UTF-8 で読めないファイルがある |
 | エラー | `llm-wiki.vault.json` の値が違う |
-| エラー | public の vault の `wiki/`・`raw/` に、ローカルのユーザーフォルダのパスかメールアドレスがある |
+| エラー | global の vault の `wiki/`・`raw/` に、ローカルのユーザーフォルダのパスかメールアドレスがある |
 | エラー | `stable` なのに、別々の根拠を指す `verified` の `evidence` が `promote.min_verifications` 件に足りない。`evidence` が `sources` の id を指していない |
 | エラー | 比べる相手と比べて、変わったページが `max_changed_pages` を超えている |
 | 警告 | 要再確認: `watch` に書いた題材のファイルが記録したコミット以降に変わった、`stale_after` を過ぎた(`--fail-on-stale` でエラーにできる) |
@@ -400,6 +400,8 @@ python scripts/wiki_lint.py
 ## 前の形の vault から移る
 
 `[[ページ名]]` のリンクや `created` / `updated` だけの frontmatter を使っていた前の形の vault は、この点検でエラーになる。移るときは、新しい `AGENTS.md` と `scripts/` を vault に写し、点検のエラーを 1 つずつ直す(ページに `type`・`title`・`description`・`generated`・`verified`・`confidence` を足す、`sources` を `{ id, resource: /raw/... }` の形にする、リンクを Markdown のリンクにする)。
+
+みんなで育てる vault の `role` は、前は `public` という名前だった(公開のリポジトリと紛らわしいので `global` に変えた)。`llm-wiki.vault.json` に `"role": "public"` と書いてある vault はそのまま `global` として読まれるが、エディタの検査には出るので `"role": "global"` に書き直す。導入先の規約とスキルの「public」も、合わせて「global」に直す。
 
 `status` を省略していたページも、この点検でエラーになる(以前は省略を `stable` と読んでいた)。`--update-scripts` でスクリプトを写したら、導入先の規約の `status` を必須に直し、省略していたページに `status: stable` を足す(`promote.min_verifications` が 2 以上で、確かめた記録が足りないページは `status: draft`)。
 

@@ -4,7 +4,7 @@
 作業ディレクトリに次を書く。
 
 - `.llm-wiki.json`: vault の名前 → この PC での場所。人ごとに違うので git では管理しない(.git/info/exclude に足す)
-- `.llm-wiki.project.json`: このプロジェクトが使う public の vault の名前と scope。git で共有する(public の vault のときだけ)
+- `.llm-wiki.project.json`: このプロジェクトが使う global の vault の名前と scope。git で共有する(global の vault のときだけ)
 - `AGENTS.md` の llm-wiki の節: この作業ディレクトリが使う vault の名前と、参照・書き込みの決まり(パスは含まない)
 - `CLAUDE.md`: 無ければ `@AGENTS.md` の 1 行で作る。あって AGENTS.md を読み込んでいなければ、その行を足す
 - `.github/copilot-instructions.md`: すでにあるときだけ、同じ節を書く(`--copilot-instructions` で新しく作る)
@@ -12,7 +12,7 @@
 あわせて、vault が git のリポジトリなら .githooks(push 前の点検、index.md と log.md の生成)を有効にし、
 index.md と log.md を作る。
 
-public の vault なら、vault の `.claude/skills/` にあるスキルを、ホームフォルダのスキルの場所
+global の vault なら、vault の `.claude/skills/` にあるスキルを、ホームフォルダのスキルの場所
 (`~/.claude/skills` は Claude Code、`~/.agents/skills` は GitHub Copilot CLI など)にリンクする
 (Windows はジャンクション、ほかはシンボリックリンク)。vault を pull すればスキルも新しくなる。
 
@@ -111,7 +111,7 @@ def render_block(config: dict) -> str:
 この作業ディレクトリは LLM Wiki の vault {names} を使う。プロジェクトの scope は `{PROJECT_NAME}`(共有)に、vault の手元の場所は `{CONFIG_NAME}` と `~/{CONFIG_NAME}`(各自。git で管理しない)にある。
 
 - 使う vault・場所・scope は推測せず、どれかの vault で `python <vault>/scripts/setup.py --show <この作業ディレクトリ>` を実行して確かめる。紐づいていなければ、人に `/wiki-setup` を勧める。
-- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、`python <vault>/scripts/wiki_search.py --work <この作業ディレクトリ> <語...>` で探す(語は言い換えを並べる。`index.md` はまるごと読まない)。public と personal の vault を、この作業の scope で絞って探す。当たったページを精読して前提にし、vault の名前とページの題名を出典として挙げる。無ければ何も言わずに続ける。
+- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、`python <vault>/scripts/wiki_search.py --work <この作業ディレクトリ> <語...>` で探す(語は言い換えを並べる。`index.md` はまるごと読まない)。global と personal の vault を、この作業の scope で絞って探す。当たったページを精読して前提にし、vault の名前とページの題名を出典として挙げる。無ければ何も言わずに続ける。
 - 書き込みの規約は vault の `AGENTS.md` にある。vault の設定 `approval` が `auto` なら、作業の区切りで Ingest と Verify を承認を待たずに行い、手元にコミットする。`human` なら人に頼まれたときだけ行う。
 - 外へ出す(push・PR)のは、人が `/wiki-submit` を頼んだときだけ。
 {END}
@@ -282,11 +282,11 @@ def check_scopes(names: list[str], kind: str, settings: dict) -> None:
 
 
 def write_project(work: Path, vault_id: str, scope: list[str] | None, make_default: bool, plan: Plan) -> None:
-    """プロジェクトで共有する .llm-wiki.project.json に、public の vault の名前と scope を書く。"""
+    """プロジェクトで共有する .llm-wiki.project.json に、global の vault の名前と scope を書く。"""
     settings = vault_settings(VAULT_ROOT)
-    if settings["role"] != "public":
+    if settings["role"] != "global":
         if scope is not None:
-            raise SetupError("personal の vault にはプロジェクトの scope を付けない(--scope は public の vault の setup で指定する)")
+            raise SetupError("personal の vault にはプロジェクトの scope を付けない(--scope は global の vault の setup で指定する)")
         return
     path = work / PROJECT_NAME
     data = load_json(path)
@@ -398,11 +398,11 @@ def make_personal(target: Path, plan: Plan) -> None:
         raise SetupError(f"{target} は空でなく、vault でもない(空のフォルダか、まだ無いパスを指定する)")
     if not creating and vault_settings(target)["role"] != "personal":
         raise SetupError(f"{target} は personal の vault でない({SETTINGS_NAME} の role)")
-    if vault_settings(VAULT_ROOT)["role"] != "public":
-        raise SetupError("personal の vault は public の vault の setup から作る(規約とスクリプトをそこから写す)")
+    if vault_settings(VAULT_ROOT)["role"] != "global":
+        raise SetupError("personal の vault は global の vault の setup から作る(規約とスクリプトをそこから写す)")
 
     for rel in shared_files(VAULT_ROOT):
-        plan.copy(VAULT_ROOT / rel, target / rel, "public の vault から写す")
+        plan.copy(VAULT_ROOT / rel, target / rel, "global の vault から写す")
     if creating:
         for rel in ("wiki/.gitkeep", "raw/.gitkeep"):
             plan.write(target / rel, "", "空のフォルダ")
@@ -441,7 +441,7 @@ def update_scripts(target: Path, plan: Plan) -> None:
     if not is_vault(target):
         raise SetupError(f"{target} は vault でない(AGENTS.md と scripts/wiki_update.py が無い)")
     if vault_settings(target)["role"] == "personal":
-        raise SetupError("personal の vault は、public の vault の setup の --personal で揃える")
+        raise SetupError("personal の vault は、global の vault の setup の --personal で揃える")
     files = script_files(VAULT_ROOT)
     if git(target, "rev-parse", "--is-inside-work-tree").returncode == 0:
         dirty = git(target, "status", "--porcelain", "--", *SCRIPT_FILES, *SCRIPT_DIRS).stdout.strip()
@@ -467,7 +467,7 @@ def commit_personal(target: Path, creating: bool, plan: Plan) -> None:
     git(target, "add", "-A", "--", ".")
     if git(target, "diff", "--cached", "--quiet").returncode == 0:
         return
-    message = "schema: personal の vault を作った" if creating else f"schema: 規約とスクリプトを public の vault({VAULT_ROOT.name})に揃えた"
+    message = "schema: personal の vault を作った" if creating else f"schema: 規約とスクリプトを global の vault({VAULT_ROOT.name})に揃えた"
     done = git(target, "commit", "-q", "-m", message)
     if done.returncode == 0:
         plan.note(f"コミット  {target}: {message}")
@@ -538,8 +538,8 @@ def link_skills(plan: Plan, explicit: bool = False) -> None:
         plan.note("警告      この vault は git worktree の作業フォルダなので、スキルのリンクは張っていない"
                   "(普段使う clone で setup を実行する。ここに張るなら --skills)")
         return
-    if vault_settings(VAULT_ROOT)["role"] != "public":
-        plan.note("情報      personal の vault なので、スキルのリンクは張っていない(スキルは public の vault から張る)")
+    if vault_settings(VAULT_ROOT)["role"] != "global":
+        plan.note("情報      personal の vault なので、スキルのリンクは張っていない(スキルは global の vault から張る)")
         return
     names = skill_names()
     if not names:
@@ -601,11 +601,11 @@ def unlink_skills(plan: Plan) -> None:
                     remove_link(link_path)
 
 
-def outdated_personal(personal: Path, public: Path) -> bool:
-    """personal の vault の規約とスクリプトが、public の vault のものと違うか。"""
-    for rel in shared_files(public):
+def outdated_personal(personal: Path, global_root: Path) -> bool:
+    """personal の vault の規約とスクリプトが、global の vault のものと違うか。"""
+    for rel in shared_files(global_root):
         mine = personal / rel
-        if not mine.is_file() or mine.read_bytes() != (public / rel).read_bytes():
+        if not mine.is_file() or mine.read_bytes() != (global_root / rel).read_bytes():
             return True
     return False
 
@@ -643,14 +643,14 @@ def show(work: Path) -> dict:
     user_scope = local["scope"] if "scope" in local else home_config.get("scope", [])
     scope = list(dict.fromkeys([*project.get("scope", []), *user_scope]))
     default = project.get("vault") or local.get("default") or home_config.get("default")
-    # personal の規約とスクリプトが public(既定の vault。public でなければ最初の public)より古いか
-    publics = [name for name, info in vaults.items() if info.get("role") == "public"]
-    public = default if default in publics else (publics[0] if publics else None)
+    # personal の規約とスクリプトが global(既定の vault。global でなければ最初の global)より古いか
+    global_names = [name for name, info in vaults.items() if info.get("role") == "global"]
+    global_name = default if default in global_names else (global_names[0] if global_names else None)
     for name, info in vaults.items():
-        if info.get("role") == "personal" and public:
-            info["outdated"] = outdated_personal(roots[name], roots[public])
+        if info.get("role") == "personal" and global_name:
+            info["outdated"] = outdated_personal(roots[name], roots[global_name])
         # スキルのリンクをこの vault に張っている PC で、まだリンクの無いスキル(pull で増えたものなど)
-        if info.get("role") == "public" and name in roots:
+        if info.get("role") == "global" and name in roots:
             names = skill_names(roots[name])
             linked = linked_skills(roots[name])
             if any(linked.values()):
