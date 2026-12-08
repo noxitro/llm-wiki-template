@@ -246,6 +246,23 @@ OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶ
 - OKF は `status` を任意とし、省略を `stable` と読む(§5.4)。この規約は `status` を必須にして、書き忘れが `stable` として通らないようにしている。必ず書いてあるページは OKF としてもそのまま読める。
 - ページ同士は `[[ページ名]]` でなく、Markdown のリンク(相対パス)でつなぐ。
 
+### 使っていない OKF の項目
+
+OKF はどれも任意としているので、使わなくても適合は崩れない。項目を足すか迷ったら、この表の理由がまだ成り立つかを先に確かめる。
+
+| OKF の項目 | 節 | 使わない理由 |
+| --- | --- | --- |
+| `sources` の `usage_count`・`usage_window`(根拠が使われた回数と期間) | §5.1 | 参照のたびに書き込みが要り、競合し続ける(上の「自動の更新と、その歯止め」)。書くのは新しい根拠が取れたときだけにしている |
+| `sources` の `last_modified`(根拠が最後に変わった日時) | §5.1 | 根拠ファイルは足すだけで変えないので、値が変わらない |
+| `sources` の `title`・`author` | §5.1 | 根拠は `raw/` のファイルで、表示名はそのファイルの `title` に、確かめた者と日時はページの `verified` にある。同じことを 2 か所に書くことになる |
+| ページ直下の `resource`(ページが説明する実体の URI) | §4.1 | ページは 1 つの話題の知見で、1 つの実体に結び付くとは限らない。題材のファイルが変わったら確かめ直す役は、根拠ファイルの `watch` が担っている |
+| Attested Computation(`runtime`・`parameters`・`computation`・`executor`・`attester`) | §10 | 指標の決まった計算方法と、その実行の証明のための仕組み。この vault が置くのは開発の知見で、対象が違う。`type` も `Finding`・`Evidence`・`Schema` の 3 つに絞っている |
+| `references/` フォルダ | §6.3 | 根拠の置き場所は `raw/` にしている。OKF でも慣習で、適合条件ではない |
+| 本文の見出し `# Schema`・`# Examples`・`# Computation` | §4.2 | データ資産の説明のための慣習。ページは `# <title>` と `**要点**` で始める形にしている |
+| サブフォルダごとの `index.md` | §3 | 一覧はルートの 1 つを生成している。ページが増えて 1 つでは読めなくなったら見直す |
+
+逆に、OKF より狭くしているところもある。`title`・`description`・`generated`・`verified`・`sources`・`status` と `sources` の `id` は必須(OKF は任意か推奨)、`sources` の `resource` は `/raw/` のファイルだけ(OKF は URL も認める)、リンク切れは点検のエラー(OKF は読む側が拒否しないよう求めている)。裏取りのある知見だけを置くための決まりで、理由は [vault-template/AGENTS.md](vault-template/AGENTS.md) の各節にある。
+
 形の細部は [vault-template/AGENTS.md](vault-template/AGENTS.md) にある。
 
 ## 大勢で public の vault を使う
