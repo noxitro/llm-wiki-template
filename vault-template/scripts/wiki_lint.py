@@ -530,8 +530,8 @@ def check_promotion(rel: str, fm: dict, source_ids: set[str], minimum: int, repo
             evidence.add(event["evidence"])
         else:
             report.add(ERROR, rel, f"verified.evidence が sources の id を指していない: {event['evidence']}")
-    if minimum >= 2 and fm.get("status", "stable") == "stable" and len(evidence) < minimum:
-        report.add(ERROR, rel, f"stable(status の省略を含む)には、別々の根拠で確かめた記録(verified の evidence)が {minimum} 件要る"
+    if minimum >= 2 and fm.get("status") == "stable" and len(evidence) < minimum:
+        report.add(ERROR, rel, f"stable には、別々の根拠で確かめた記録(verified の evidence)が {minimum} 件要る"
                                f"(今は {len(evidence)} 件)。足りないうちは status: draft にする")
 
 
@@ -572,7 +572,9 @@ def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stal
                 hint = "(推定のラベルは使わない。裏取りの無い推定は書かない)" if confidence in FORBIDDEN_LABELS else ""
                 report.add(ERROR, rel, f"confidence が ◎ か ○ でない: {confidence}{hint}")
             status = fm.get("status")
-            if status is not None and status not in STATUS_VALUES:
+            if status is None:
+                report.add(ERROR, rel, "status が無い(draft / stable / deprecated のどれかを書く。新しいページは draft)")
+            elif status not in STATUS_VALUES:
                 report.add(ERROR, rel, f"status が draft / stable / deprecated のどれでもない: {status}")
             if "stale_after" in fm:
                 stale_after = parse_datetime(fm.get("stale_after"))

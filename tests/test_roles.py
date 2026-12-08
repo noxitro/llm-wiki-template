@@ -35,7 +35,7 @@ class PromotionTest(VaultCase):
         self.assertFinding(result, "ERROR", "2 件要る(今は 0 件)")
 
     def test_draft_is_allowed_with_one_verification(self):
-        self.write("wiki/build/sdk-link.md", PAGE.replace("confidence: ◎", "confidence: ◎\nstatus: draft"))
+        self.write("wiki/build/sdk-link.md", PAGE.replace("status: stable", "status: draft"))
         result = self.lint()
         self.assertNotIn("件要る", result.stdout)
 

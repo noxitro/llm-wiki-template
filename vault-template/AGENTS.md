@@ -80,6 +80,7 @@ verified:
 confidence: ◎
 sources:
   - { id: sdk-link, resource: /raw/2026-10-26-sdk-link.md }
+status: draft
 ---
 # 〇〇 SDK のリンクに要るライブラリ
 
@@ -105,7 +106,7 @@ frontmatter:
 | `verified` | 必須 | 根拠と突き合わせて確かめた記録の一覧。1 件ごとに `{ by: <確かめた者>, at: <日時>, evidence: <sources の id> }`。`evidence` は、そのとき確かめた根拠(下記「status と昇格」) |
 | `confidence` | 必須 | 確度。`◎` か `○` |
 | `sources` | 必須 | 根拠の一覧。1 件ごとに `{ id: <短い名前>, resource: /raw/<ファイル名>.md }` |
-| `status` | 任意 | `draft` / `stable`(省略時)/ `deprecated`(下記「status と昇格」) |
+| `status` | 必須 | `draft` / `stable` / `deprecated`(下記「status と昇格」)。OKF は省略を `stable` と読むが、この規約では省略しない |
 | `stale_after` | 任意 | この日時を過ぎたら根拠を取り直す(点検が「要再確認」にする) |
 
 - **確度**は 2 段階だけ。**◎** 実測・一次資料で確かめた / **○** 間接的な裏付けがある。**裏取りの無い推定は書かない**(△・▲ のような推定のラベルも使わない)。
@@ -141,7 +142,7 @@ frontmatter:
 | `stable` | 別々の根拠で、決めた件数だけ確かめた | 前提にしてよい |
 | `deprecated` | 古くなった。代わりのページがある | 前提にしない。代わりのページを読む |
 
-- 新しいページは `status: draft` で書く(`promote.min_verifications` が 1 の vault では省略してよい)。
+- `status` は必ず書く(省略すると点検がエラーにする)。新しいページは `status: draft` で書く(`promote.min_verifications` が 1 の vault では、最初から `status: stable` と書いてよい)。
 - `stable` に上げる条件は、`verified` のうち `evidence` が別々の根拠(`sources` の id)を指すものが `promote.min_verifications` 件以上あること。機械の点検が数える。
 - 根拠は、確かめたそのセッションで新しく取って `raw/` に足したものだけを数える。「ページを前提に作業したら、うまくいった」は確かめたことにならない(ページの主張そのものを、コマンド・ファイル・文書で確かめる)。
 - 条件を満たしたら、Verify の手順で `stable` に上げる。人の承認は要らない(`approval: auto` のとき)。

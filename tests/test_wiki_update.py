@@ -35,8 +35,8 @@ class IndexTest(VaultCase):
 
     def test_status_and_stale_are_shown_and_counted(self):
         self.add_valid_page()
-        self.write("wiki/build/a-old.md", page("A 古い", ("tags: [build]", "tags: [build]\nstatus: deprecated")))
-        self.write("wiki/build/b-draft.md", page("B 下書き", ("tags: [build]", "tags: [build]\nstatus: draft"), ("confidence: ◎", "confidence: ○")))
+        self.write("wiki/build/a-old.md", page("A 古い", ("status: stable", "status: deprecated")))
+        self.write("wiki/build/b-draft.md", page("B 下書き", ("status: stable", "status: draft"), ("confidence: ◎", "confidence: ○")))
         self.write("wiki/build/c-stale.md", page("C 期限切れ", ("confidence: ◎", "confidence: ◎\nstale_after: 2026-10-01T00:00:00Z")))
         text = self.generate()
         self.assertIn("ページ 4 件(◎ 3 / ○ 1) ・ draft 1 ・ deprecated 1 ・ **要再確認 1**", text)

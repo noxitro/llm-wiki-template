@@ -28,6 +28,7 @@ PAGE = textwrap.dedent("""\
     confidence: ◎
     sources:
       - { id: sdk-link, resource: /raw/2026-10-26-sdk-link.md }
+    status: stable
     ---
     # SDK のリンクに要るライブラリ
 

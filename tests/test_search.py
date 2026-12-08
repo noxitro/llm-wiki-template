@@ -19,8 +19,9 @@ spec.loader.exec_module(wiki_search)
 SCOPES = {"project": {"unity": "Unity", "ue5": "UE5"}, "role": {"ta": "TA"}}
 
 
-def page(title: str, description: str, tags: str = "[build]", extra: str = "", body: str = "本文。") -> str:
+def page(title: str, description: str, tags: str = "[build]", extra: str = "", body: str = "本文。", status: str = "stable") -> str:
     return (PAGE
+            .replace("status: stable", f"status: {status}")
             .replace("title: SDK のリンクに要るライブラリ", f"title: {title}")
             .replace("description: SDK 3.2 の静的リンクには foo.lib と bar.lib が要る。", f"description: {description}")
             .replace("tags: [build]", f"tags: {tags}" + (f"\n{extra}" if extra else ""))
@@ -50,7 +51,7 @@ class SearchTest(VaultCase):
                                               extra="keywords: [LNK2019, 未解決の外部シンボル]"))
         self.write("wiki/build/unity.md", page("Unity のビルドが遅い", "Unity のビルドはキャッシュで速くなる。", "[build, unity]"))
         self.write("wiki/build/ue5.md", page("UE5 のビルドが遅い", "UE5 のビルドは共有キャッシュで速くなる。", "[build, ue5]"))
-        self.write("wiki/build/old.md", page("古いビルドの手順", "前の版のビルドの手順。", extra="status: deprecated"))
+        self.write("wiki/build/old.md", page("古いビルドの手順", "前の版のビルドの手順。", status="deprecated"))
         self.write("wiki/build/body.md", page("本文にだけ語がある", "説明。", body="ここに FooBarBaz と書く。"))
 
     def search(self, *args: str, root=None, env=None) -> str:

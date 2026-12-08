@@ -243,6 +243,7 @@ OKF は、Markdown と YAML の frontmatter だけでナレッジを持ち運ぶ
 - `index.md` は見出しの下の `* [題名](パス) - 説明` の一覧、`log.md` は `## YYYY-MM-DD` の見出しで新しいものが上。OKF はどちらも任意とし、`index.md` の自動生成を認めている(§8, §9)ので、git で管理しない生成物にしている。ほかのツールに渡す前に `wiki_update.py` を実行すれば、両方が揃った形で渡せる。
 - ページの `sources`(根拠)、`generated`(誰がいつ書いたか)、`verified`(誰がいつ確かめたか)、`status`、`stale_after` は OKF の項目をそのまま使う。人が根拠と突き合わせたページには `verified` に `human:<名前>` が入り、OKF の「人がレビュー済み」になる。
 - この規約が足しているのは、確度(`confidence: ◎ / ○`)、最初に書いた日(`created`)、検索で引くための語(`keywords`)、`verified` の各項目の根拠(`evidence`)、根拠ファイルの `date`・`kind`・`watch`。OKF は知らないキーを無視してよいと決めているので、ほかのツールでも読める。
+- OKF は `status` を任意とし、省略を `stable` と読む(§5.4)。この規約は `status` を必須にして、書き忘れが `stable` として通らないようにしている。必ず書いてあるページは OKF としてもそのまま読める。
 - ページ同士は `[[ページ名]]` でなく、Markdown のリンク(相対パス)でつなぐ。
 
 形の細部は [vault-template/AGENTS.md](vault-template/AGENTS.md) にある。
@@ -341,7 +342,7 @@ python scripts/wiki_lint.py
 | 種類 | 点検すること |
 | --- | --- |
 | エラー | OKF の適合: 予約ファイル以外の `.md` に frontmatter が無い・読めない、`type` が無い(ドットで始まるフォルダは対象外) |
-| エラー | ページの frontmatter: `title`・`description`・`created`・`generated`・`verified`・`confidence`・`sources` が揃っていない、日時が時差つきの ISO 8601 でない、書き手の形が違う、`confidence` が ◎ か ○ でない、`status` の値が違う、`tags`・`keywords` が一覧の形でない |
+| エラー | ページの frontmatter: `title`・`description`・`created`・`generated`・`verified`・`confidence`・`sources`・`status` が揃っていない、日時が時差つきの ISO 8601 でない、書き手の形が違う、`confidence` が ◎ か ○ でない、`status` の値が違う、`tags`・`keywords` が一覧の形でない |
 | エラー | `sources` が空、`/raw/` の外を挙げている、挙げた根拠ファイルが無い、`id` が重なっている、脚注 `[^id]` に対応する `id` が無い |
 | エラー | 見出しか **要点** が無い、推定のラベル(△ ▲)がある、`[[リンク]]` の形がある、リンク先が無い・バンドルの外 |
 | エラー | 生成物の `index.md`・`log.md` が git で管理されている、ルート以外に置かれている |
@@ -350,7 +351,7 @@ python scripts/wiki_lint.py
 | エラー | 認証情報らしき文字列(API キー・トークン・秘密鍵)がある、UTF-8 で読めないファイルがある |
 | エラー | `llm-wiki.vault.json` の値が違う |
 | エラー | public の vault の `wiki/`・`raw/` に、ローカルのユーザーフォルダのパスかメールアドレスがある |
-| エラー | `stable`(`status` の省略を含む)なのに、別々の根拠を指す `verified` の `evidence` が `promote.min_verifications` 件に足りない。`evidence` が `sources` の id を指していない |
+| エラー | `stable` なのに、別々の根拠を指す `verified` の `evidence` が `promote.min_verifications` 件に足りない。`evidence` が `sources` の id を指していない |
 | エラー | 比べる相手と比べて、変わったページが `max_changed_pages` を超えている |
 | 警告 | 要再確認: `watch` に書いた題材のファイルが記録したコミット以降に変わった、`stale_after` を過ぎた(`--fail-on-stale` でエラーにできる) |
 | 警告 | `watch` を確かめられない: 題材の場所が git のリポジトリでない、コミットが無い、そのコミットにパスが無い |
@@ -382,6 +383,8 @@ python scripts/wiki_lint.py
 ## 前の形の vault から移る
 
 `[[ページ名]]` のリンクや `created` / `updated` だけの frontmatter を使っていた前の形の vault は、この点検でエラーになる。移るときは、新しい `AGENTS.md` と `scripts/` を vault に写し、点検のエラーを 1 つずつ直す(ページに `type`・`title`・`description`・`generated`・`verified`・`confidence` を足す、`sources` を `{ id, resource: /raw/... }` の形にする、リンクを Markdown のリンクにする)。
+
+`status` を省略していたページも、この点検でエラーになる(以前は省略を `stable` と読んでいた)。`--update-scripts` でスクリプトを写したら、導入先の規約の `status` を必須に直し、省略していたページに `status: stable` を足す(`promote.min_verifications` が 2 以上で、確かめた記録が足りないページは `status: draft`)。
 
 `index.md` と `log.md` を git で管理していた vault は、新しい `.gitignore`・`.githooks/`・`update.bat` も写し、`git rm --cached index.md log.md` で管理から外して `update.bat` を実行する。以前の `log.md` の内容のうち、コミットから作れない行(見送りなど)は生成後の `log.md` には載らず、git の履歴にだけ残る。
 

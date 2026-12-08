@@ -77,7 +77,8 @@ class LintTest(VaultCase):
             ("by: claude-code/claude-opus-5-5, at: 2026-10-26T14:30:00+09:00 }\nconfidence", "by: alice, at: 2026-10-26T14:30:00+09:00 }\nconfidence", "verified.by が"),
             ("created: 2026-10-26", "created: 2026-10-27", "generated.at が created より前"),
             ("type: Finding", "type: Evidence", "type: Evidence は使わない"),
-            ("tags: [build]\n", "tags: [build]\nstatus: old\n", "status が draft"),
+            ("status: stable", "status: old", "status が draft"),
+            ("status: stable\n", "", "status が無い"),
         ]
         for old, new, message in cases:
             with self.subTest(message=message):
