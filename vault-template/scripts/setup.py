@@ -12,9 +12,9 @@
 あわせて、vault が git のリポジトリなら .githooks(push 前の点検、index.md と log.md の生成)を有効にし、
 index.md と log.md を作る。
 
-global の vault なら、vault の `.claude/skills/` にあるスキルを、ホームフォルダのスキルの場所
-(`~/.claude/skills` は Claude Code、`~/.agents/skills` は GitHub Copilot CLI など)にリンクする
-(Windows はジャンクション、ほかはシンボリックリンク)。vault を pull すればスキルも新しくなる。
+スキルは vault の `.plugin/` にあり、vault を marketplace として登録して入れる(プラグイン)。
+プラグインを使えないハーネスのために、`--skills` でホームフォルダのスキルの場所
+(`~/.claude/skills`・`~/.agents/skills`)にリンクを張ることもできる(プラグインと一緒に使うと二重になる)。
 
 ほかに、人ごとの設定(`~/.llm-wiki.json`)として、担当の scope と personal の vault を登録する。
 personal の vault が無ければ、この vault の規約とスクリプトから作る。
@@ -24,7 +24,7 @@ personal の vault が無ければ、この vault の規約とスクリプトか
     python scripts/setup.py --my-scope ta --personal D:/wiki/personal  # 担当の scope と personal の vault
     python scripts/setup.py --show <作業ディレクトリ>                   # スキルが読む、まとめた設定を JSON で出す
     python scripts/setup.py <作業ディレクトリ> --unlink                 # 紐づけを外す
-    python scripts/setup.py --skills                                    # スキルのリンクだけを張る
+    python scripts/setup.py --skills                                    # プラグインを使えないハーネスのために、スキルのリンクを張る
     python scripts/setup.py --remove-skills                             # この vault を指すスキルのリンクを外す
     python scripts/setup.py --update-scripts D:/wiki/my-wiki-dev        # テンプレートのスクリプトとフックを導入先に写す
 
@@ -57,11 +57,15 @@ SHARED_FILES = ("AGENTS.md", "CLAUDE.md", ".gitignore", ".gitattributes", "setup
 SHARED_DIRS = ("scripts", ".githooks")
 # --update-scripts で、テンプレートから導入先の vault に写すもの(規約・スキル・設定・CI は写さない。導入先で直すもの)
 SCRIPT_FILES = ("setup.bat", "setup.sh", "update.bat", "wiki-lint.bat", "wiki-search.bat")
-SCRIPT_DIRS = ("scripts", ".githooks")
+SCRIPT_DIRS = ("scripts", ".githooks", ".plugin/scripts")
 # 写さないが、テンプレートと違っていたら知らせるもの(点検の呼び方が変わったときに直す必要がある)
 SCRIPT_RELATED = (".github/workflows/wiki-lint.yml",)
-# スキルの置き場所(vault の中)と、リンクを張るホームフォルダの中の場所
-SKILLS_DIR = Path(".claude") / "skills"
+# スキルの置き場所(vault の中のプラグイン)と、--skills でリンクを張るホームフォルダの中の場所
+SKILLS_DIR = Path(".plugin") / "skills"
+PLUGIN_MANIFEST = Path(".plugin") / ".claude-plugin" / "plugin.json"
+LEGACY_SKILLS_DIR = Path(".claude") / "skills"  # 前の版の置き場所(--remove-skills で、ここを指すリンクも外す)
+# スキルが作業用 clone を置く場所(ホームフォルダの下。.plugin/scripts/wiki_vault.py と同じ)
+MANAGED_DIR = Path(".llm-wiki") / "vaults"
 SKILL_HOMES = (Path(".claude") / "skills", Path(".agents") / "skills")
 PERSONAL_SETTINGS = {
     "$schema": "./scripts/llm-wiki.vault.schema.json",
@@ -108,12 +112,13 @@ def render_block(config: dict) -> str:
 
 <!-- この節は LLM Wiki の setup が書く。手で直さない(外すときは vault で setup --unlink)。 -->
 
-この作業ディレクトリは LLM Wiki の vault {names} を使う。プロジェクトの scope は `{PROJECT_NAME}`(共有)に、vault の手元の場所は `{CONFIG_NAME}` と `~/{CONFIG_NAME}`(各自。git で管理しない)にある。
+この作業ディレクトリは LLM Wiki の vault {names} を使う。スキルは vault のプラグイン(`/<vault の名前>:wiki-query` など)。プロジェクトの scope は `{PROJECT_NAME}`(共有)に、vault の手元の場所は `{CONFIG_NAME}` と `~/{CONFIG_NAME}`(各自。git で管理しない)にある。
 
-- 使う vault・場所・scope は推測せず、どれかの vault で `python <vault>/scripts/setup.py --show <この作業ディレクトリ>` を実行して確かめる。紐づいていなければ、人に `/wiki-setup` を勧める。
+- 使う vault・場所・scope は推測せず、どれかの vault で `python <vault>/scripts/setup.py --show <この作業ディレクトリ>` を実行して確かめる。紐づいていなければ、人に `/<vault の名前>:wiki-setup` を勧める。
 - 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、`python <vault>/scripts/wiki_search.py --work <この作業ディレクトリ> <語...>` で探す(語は言い換えを並べる。`index.md` はまるごと読まない)。global と personal の vault を、この作業の scope で絞って探す。当たったページを精読して前提にし、vault の名前とページの題名を出典として挙げる。無ければ何も言わずに続ける。
 - 書き込みの規約は vault の `AGENTS.md` にある。vault の設定 `approval` が `auto` なら、作業の区切りで Ingest と Verify を承認を待たずに行い、手元にコミットする。`human` なら人に頼まれたときだけ行う。
-- 外へ出す(push・PR)のは、人が `/wiki-submit` を頼んだときだけ。
+- global の vault の場所は**読むためだけ**の作業用 clone。そこで書かない・コミットしない。書く前に `python <vault>/.plugin/scripts/wiki_vault.py sync` で最新にし、`python <vault>/.plugin/scripts/wiki_vault.py begin` が返す一時 worktree で書いてコミットし、`python <vault>/.plugin/scripts/wiki_vault.py end <worktree>` で戻す(規約の「手元の形」と「git」)。
+- 外へ出す(push・PR)のは、人が `/<vault の名前>:wiki-submit` を頼んだときだけ。
 {END}
 """
 
@@ -514,30 +519,8 @@ def skill_names(root: Path = VAULT_ROOT) -> list[str]:
     return sorted(p.name for p in folder.iterdir() if (p / "SKILL.md").is_file()) if folder.is_dir() else []
 
 
-def is_linked_worktree(root: Path = VAULT_ROOT) -> bool:
-    """git worktree add で作った作業フォルダか(普段使う clone でない)。"""
-    paths = git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-    lines = paths.stdout.split()
-    return paths.returncode == 0 and len(lines) == 2 and Path(lines[0]).resolve() != Path(lines[1]).resolve()
-
-
-def linked_skills(root: Path = VAULT_ROOT) -> dict[str, list[str]]:
-    """ホームフォルダのスキルの場所ごとに、この vault のスキルを指しているリンクの名前。"""
-    skills_root = (root / SKILLS_DIR).resolve()
-    found: dict[str, list[str]] = {}
-    for home in SKILL_HOMES:
-        folder = home_dir() / home
-        found[home.as_posix()] = sorted(p.name for p in (folder.iterdir() if folder.is_dir() else [])
-                                        if is_link(p) and p.resolve().parent == skills_root)
-    return found
-
-
-def link_skills(plan: Plan, explicit: bool = False) -> None:
-    """vault の .claude/skills/<名前> を、ホームフォルダのスキルの場所にリンクする。"""
-    if not explicit and is_linked_worktree():
-        plan.note("警告      この vault は git worktree の作業フォルダなので、スキルのリンクは張っていない"
-                  "(普段使う clone で setup を実行する。ここに張るなら --skills)")
-        return
+def link_skills(plan: Plan) -> None:
+    """vault の .plugin/skills/<名前> を、ホームフォルダのスキルの場所にリンクする(プラグインを使えないハーネス向け)。"""
     if vault_settings(VAULT_ROOT)["role"] != "global":
         plan.note("情報      personal の vault なので、スキルのリンクは張っていない(スキルは global の vault から張る)")
         return
@@ -589,13 +572,17 @@ def link_skills(plan: Plan, explicit: bool = False) -> None:
 
 
 def unlink_skills(plan: Plan) -> None:
-    """この vault を指すスキルのリンクだけを外す(ほかを指すリンクと、リンクでないフォルダは触らない)。"""
+    """この vault を指すスキルのリンクだけを外す(ほかを指すリンクと、リンクでないフォルダは触らない)。
+
+    前の版の置き場所(.claude/skills/)を指すリンクも外す(プラグインに移るとき、スキルが二重にならないように)。
+    """
+    roots = {(VAULT_ROOT / SKILLS_DIR).resolve(), (VAULT_ROOT / LEGACY_SKILLS_DIR).resolve()}
     for home in SKILL_HOMES:
         folder = home_dir() / home
         if not folder.is_dir():
             continue
         for link_path in sorted(folder.iterdir()):
-            if is_link(link_path) and link_path.resolve().parent == (VAULT_ROOT / SKILLS_DIR).resolve():
+            if is_link(link_path) and link_path.resolve().parent in roots:
                 plan.note(f"スキル    {link_path} のリンクを外す")
                 if not plan.dry_run:
                     remove_link(link_path)
@@ -649,12 +636,9 @@ def show(work: Path) -> dict:
     for name, info in vaults.items():
         if info.get("role") == "personal" and global_name:
             info["outdated"] = outdated_personal(roots[name], roots[global_name])
-        # スキルのリンクをこの vault に張っている PC で、まだリンクの無いスキル(pull で増えたものなど)
+        # global の vault が、プラグインの作業用 clone(~/.llm-wiki/vaults/)でなく、手で clone した場所を指している
         if info.get("role") == "global" and name in roots:
-            names = skill_names(roots[name])
-            linked = linked_skills(roots[name])
-            if any(linked.values()):
-                info["skills_missing"] = sorted({n for n in names for got in linked.values() if n not in got})
+            info["managed"] = (home / MANAGED_DIR).resolve() in roots[name].resolve().parents
     return {
         "work": posix(work),
         "files": {
@@ -669,6 +653,16 @@ def show(work: Path) -> dict:
     }
 
 
+def default_id() -> str:
+    """vault の名前の既定: プラグインの名前(marketplace で入れたときのスキルの名前空間と揃う)。無ければフォルダ名。"""
+    path = VAULT_ROOT / PLUGIN_MANIFEST
+    try:
+        name = json.loads(read(path)).get("name") if path.is_file() else None
+    except (json.JSONDecodeError, AttributeError):
+        name = None
+    return name if isinstance(name, str) and ID_RE.match(name) else slug(VAULT_ROOT.name)
+
+
 def split_names(text: str | None) -> list[str] | None:
     if text is None:
         return None
@@ -678,7 +672,7 @@ def split_names(text: str | None) -> list[str] | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="この LLM Wiki の vault を作業ディレクトリに紐づける")
     parser.add_argument("work", nargs="?", type=Path, help="紐づける作業ディレクトリ(省略すると聞く)")
-    parser.add_argument("--id", help=f"vault の名前(既定: vault のフォルダ名「{slug(VAULT_ROOT.name)}」)")
+    parser.add_argument("--id", help=f"vault の名前(既定: プラグインの名前か、vault のフォルダ名「{default_id()}」)")
     parser.add_argument("--default", action="store_true", help="この vault を作業ディレクトリの既定にする(最初に紐づけた vault は自動で既定になる)")
     parser.add_argument("--scope", help="プロジェクトの scope(カンマ区切り。vault の scopes.project の名前)。.llm-wiki.project.json に書く")
     parser.add_argument("--my-scope", help="自分の担当の scope(カンマ区切り。vault の scopes.role の名前)。~/.llm-wiki.json に書く")
@@ -687,9 +681,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--copilot-instructions", action="store_true", help=".github/copilot-instructions.md が無くても作って節を書く")
     parser.add_argument("--unlink", action="store_true", help="紐づけを外す")
     skills = parser.add_mutually_exclusive_group()
-    skills.add_argument("--skills", action="store_true", help="スキルのリンクを張る(作業ディレクトリを指定しなくてよい。worktree でも張る)")
-    skills.add_argument("--no-skills", action="store_true", help="紐づけのときに、スキルのリンクを張らない")
-    skills.add_argument("--remove-skills", action="store_true", help="この vault を指すスキルのリンクを外す")
+    skills.add_argument("--skills", action="store_true", help="スキルのリンクを張る(プラグインを使えないハーネス向け。プラグインと一緒に使うと二重になる)")
+    skills.add_argument("--remove-skills", action="store_true", help="この vault を指すスキルのリンクを外す(前の版の .claude/skills を指すものも)")
     parser.add_argument("--show", action="store_true", help="作業ディレクトリから見た設定(vault・scope・personal)を JSON で出す。何も書かない")
     parser.add_argument("--dry-run", action="store_true", help="書き込まずに、何をするかだけを見せる")
     args = parser.parse_args(argv)
@@ -719,7 +712,7 @@ def main(argv: list[str] | None = None) -> int:
             print("パスが空なので何もしない", file=sys.stderr)
             return 2
         work = Path(answer)
-    vault_id = args.id or slug(VAULT_ROOT.name)
+    vault_id = args.id or default_id()
     if work is not None:
         work = work.expanduser().resolve()
         if not work.is_dir():
@@ -730,6 +723,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if not ID_RE.match(vault_id or ""):
             print(f"vault の名前は英小文字・数字・- だけにする: {vault_id or '(空)'}(--id で指定する)", file=sys.stderr)
+            return 2
+        if vault_id == PERSONAL_ID and load_settings(VAULT_ROOT)[0]["role"] == "global":
+            print(f"global の vault に「{PERSONAL_ID}」という名前は使えない(personal の vault の名前と重なる。--id で指定する)", file=sys.stderr)
             return 2
 
     plan = Plan(args.dry_run)
@@ -747,8 +743,8 @@ def main(argv: list[str] | None = None) -> int:
                 link(work, vault_id, args.default, args.copilot_instructions, split_names(args.scope), plan)
         if args.remove_skills:
             unlink_skills(plan)
-        elif args.skills or (work is not None and not args.unlink and not args.no_skills):
-            link_skills(plan, explicit=args.skills)
+        elif args.skills:
+            link_skills(plan)
     except SetupError as exc:
         for line in plan.lines:  # 途中まで行ったことも見せる
             print("  " + line)

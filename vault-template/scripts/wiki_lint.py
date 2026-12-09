@@ -800,6 +800,56 @@ def check_history(root: Path, base: str | None, head: str | None, require: bool,
             report.add(WARN, "AGENTS.md", "規約が変わっているが、schema: で始まるコミットになっていない")
 
 
+MARKETPLACE = ".claude-plugin/marketplace.json"
+PLUGIN_DIR = ".plugin"
+PLUGIN_MANIFEST = ".plugin/.claude-plugin/plugin.json"
+
+
+def check_plugin(root: Path, settings: dict, report: Report) -> None:
+    """vault を marketplace として配るためのマニフェスト。壊れると、全員の導入と更新が止まる。"""
+    if settings["role"] != "global" or not ((root / MARKETPLACE).exists() or (root / PLUGIN_DIR).exists()):
+        return
+
+    def load(rel: str) -> dict | None:
+        path = root / rel
+        if not path.is_file():
+            report.add(ERROR, rel, "無い(vault を marketplace として配るのに要る)")
+            return None
+        try:
+            data = json.loads(read_text(path))
+        except json.JSONDecodeError as exc:
+            report.add(ERROR, rel, f"JSON として読めない: {exc}")
+            return None
+        if not isinstance(data, dict):
+            report.add(ERROR, rel, "{ ... } の形でない")
+            return None
+        return data
+
+    market, plugin = load(MARKETPLACE), load(PLUGIN_MANIFEST)
+    if market is None or plugin is None:
+        return
+    name = plugin.get("name")
+    if not isinstance(name, str) or not SCOPE_NAME_RE.match(name) or name == "personal":
+        report.add(ERROR, PLUGIN_MANIFEST, f"name は vault の名前(英小文字・数字・-。personal 以外)にする: {name!r}")
+    entries = [p for p in market.get("plugins", []) if isinstance(p, dict) and p.get("source") in ("./.plugin", "./.plugin/")] \
+        if isinstance(market.get("plugins"), list) else []
+    if not isinstance(market.get("owner"), dict) or not market["owner"].get("name"):
+        report.add(ERROR, MARKETPLACE, "owner.name が無い")
+    if not entries:
+        report.add(ERROR, MARKETPLACE, 'plugins に source が "./.plugin" の項目が無い')
+    elif entries[0].get("name") != name:
+        report.add(ERROR, MARKETPLACE, f"plugins の name「{entries[0].get('name')}」が {PLUGIN_MANIFEST} の name「{name}」と違う(install できなくなる)")
+    if market.get("name") != name:
+        report.add(WARN, MARKETPLACE, f"name「{market.get('name')}」が vault の名前「{name}」と違う(install のときの <プラグイン>@<marketplace> が分かりにくい)")
+    repo = plugin.get("repository")
+    if isinstance(repo, dict):
+        repo = repo.get("url")
+    if not isinstance(repo, str) or not repo.strip():
+        report.add(WARN, PLUGIN_MANIFEST, "repository が空(スキルが vault を clone する URL。vault を作ったら書く)")
+    if not (root / PLUGIN_DIR / "scripts" / "wiki_vault.py").is_file():
+        report.add(ERROR, PLUGIN_DIR, "scripts/wiki_vault.py が無い(スキルが vault を clone して書き込むのに要る)")
+
+
 def check_secrets(docs: dict[str, Doc], report: Report) -> None:
     for rel, doc in docs.items():
         for number, line in enumerate(read_text(doc.path).split("\n"), start=1):
@@ -862,6 +912,7 @@ def main(argv: list[str] | None = None) -> int:
                   args.content_only)
     check_secrets(docs, report)
     check_personal_info(docs, settings, report)
+    check_plugin(root, settings, report)
 
     print(f"wiki: {root}  ページ {len(pages)} 件(OKF v{OKF_VERSION}、{settings['role']})")
     report.print()

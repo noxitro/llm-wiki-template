@@ -22,10 +22,27 @@ wiki を読み書きする前に、必ずこのファイルを読む。
 | 検索の索引 | `.cache/` | (`.md` でない) | `scripts/wiki_search.py` が作る。git で管理しない。消しても次の検索で作り直される |
 | 規約 | `AGENTS.md`・`CLAUDE.md` | `Schema` | エージェントは変えない |
 | 設定 | `llm-wiki.vault.json` | (`.md` でない) | vault の役割と運用の設定(下記)。エージェントは変えない |
-| スキル | `.claude/skills/` | (バンドルの外) | この vault を読み書きするスキル。setup がホームフォルダのスキルの場所にリンクする。エージェントは運用の途中で変えない(下記「規約・スクリプト・スキルを変える」) |
+| プラグイン | `.plugin/`・`.claude-plugin/` | (バンドルの外) | この vault を読み書きするスキル(`.plugin/skills/`)と、作業用 clone を管理するスクリプト(`.plugin/scripts/wiki_vault.py`)。使う人は vault を marketplace として登録して入れる(`.claude-plugin/marketplace.json`)。エージェントは運用の途中で変えない(下記「規約・スクリプト・スキルを変える」) |
 
 - `wiki/` と `raw/` の下は、必要ならサブフォルダで分けてよい(例: `wiki/build/`)。ページの識別子はパス(OKF の Concept ID)。ファイル名はフォルダをまたいで重ねない方がよい(点検が警告する)。
 - ドットで始まるフォルダ(`.git`・`.obsidian` など)はバンドルの外として扱う。それ以外の場所に `.md` を足すときは、種類を問わず frontmatter に `type` を書く(OKF の適合条件)。
+
+## 手元の形(作業用 clone と一時 worktree)
+
+使う人は、global の vault を手で clone しない。プラグインのスクリプト `.plugin/scripts/wiki_vault.py` が、ホームフォルダに作業用の clone を持つ。
+
+| 場所 | 中身 |
+| --- | --- |
+| `~/.llm-wiki/vaults/<vault の名前>/` | 作業用 clone。作業ツリーは**読むためだけ**(detached)。ここで書かない・コミットしない |
+| `~/.llm-wiki/worktrees/<vault の名前>/<名前>/` | 書き込み用の一時 worktree(detached)。書いてコミットしたら外す |
+| ブランチ `wiki/pending`(作業用 clone の中) | まだ出していないコミット(ingest / verify / lint)。どの worktree にも取り出さない |
+
+- **読む位置**: `wiki/pending` があればその先端(まだ出していないページも見える)、無ければリモートの既定ブランチ。`wiki_vault.py sync` が、fetch して読む位置を合わせる。
+- **書く**: `wiki_vault.py begin` が一時 worktree を作り、その場所を返す。そこで書いて点検してコミットし、`wiki_vault.py end <worktree>` で `wiki/pending` に入れる。ほかのセッションが先に書いていたら、その上に載せ直す。競合したら worktree を rebase の途中のまま残して止まる(`state: conflict`)。下の「競合の解決」で直し、`git -C <worktree> -c core.editor=true rebase --continue` のあと、もう一度 `end` する(直せないときは `git -C <worktree> rebase --abort` で戻してから `end` すると、もう一度載せ直す)。
+- **未提出のコミットの手入れ**: `sync` は、リモートの既定ブランチが進んでいれば `wiki/pending` をその上に載せ直し(競合したらやめて知らせる)、提出したコミットがマージされていれば `wiki/pending` を消す。
+- **残骸**: 1 日より古い worktree のうち、きれいで中身が入っているものは `sync` が外す。書きかけ(コミットしていない変更・`wiki/pending` に入っていないコミット・rebase の途中)は消さずに知らせる。消すのは人が承認したときだけ(`wiki_vault.py discard <worktree>`)。
+- worktree の中へ `cd` しない(Windows では、シェルが掴んでいると worktree を外せない)。`git -C <worktree>` と、絶対パスで読み書きする。
+- personal の vault は手元のフォルダで、リモートが無い。`begin --vault personal` はその場所を返し(`mode: direct`)、今のブランチに直接コミットする。
 
 ## vault の設定(llm-wiki.vault.json)
 
@@ -274,9 +291,9 @@ git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始�
 5. 候補を人に表で見せる: 候補 / 書く先の vault / 根拠(実行したコマンドと出力の抜粋、ファイルと行、URL)/ 無いと次に何を間違えるか(1 文)/ 確度 / 書く先のページ(新規か、更新するページ)。見送るものはその理由。
    - `approval: human`: **ここで止まり、人の承認を待つ。承認の前に書かない**。
    - `approval: auto`: 待たずに 6 へ進み、書いたあとで同じ表を見せる。人が書く先の入れ替えや取り消しを頼んだら、提出(Submit)の前に直す。
-6. 書く: 根拠を `raw/` に保存 → ページを作るか更新する。新しいページを作る前に、上の「検索」で同じ話題のページが無いかを確かめ(`--all-scopes` と `--include-deprecated` も付ける)、あれば新しいページにせず、そのページを更新する。新しいページは `status: draft`(上の「status と昇格」)。scope をタグに付け、`keywords` に次に探す人が打ちそうな語を挙げる。
-7. 機械の点検(`python scripts/wiki_lint.py`)を実行し、エラーが 0 になるまで直す。
-8. 下の「git」に従ってコミットする(`ingest: <要旨>`)。書かなかったものは本文に `- 見送り: ...` と残す。すべて見送りなら `git commit --allow-empty` で記録だけ残す。push はしない。
+6. 書く: 書く先の vault ごとに `python <vault>/.plugin/scripts/wiki_vault.py begin --vault <名前>` で書く場所を得る(上の「手元の形」)。そこに根拠を `raw/` に保存 → ページを作るか更新する。新しいページを作る前に、上の「検索」で同じ話題のページが無いかを確かめ(`--all-scopes` と `--include-deprecated` も付ける)、あれば新しいページにせず、そのページを更新する。新しいページは `status: draft`(上の「status と昇格」)。scope をタグに付け、`keywords` に次に探す人が打ちそうな語を挙げる。
+7. 機械の点検(書いた場所の `scripts/wiki_lint.py` に、`begin` が返した `lint` の引数を付ける)を実行し、エラーが 0 になるまで直す。
+8. 下の「git」に従ってコミットする(`ingest: <要旨>`)。書かなかったものは本文に `- 見送り: ...` と残す。すべて見送りなら `git commit --allow-empty` で記録だけ残す。`wiki_vault.py end <worktree>` で戻す。push はしない。
 
 ### Verify(作業の中でページを使ったとき。`approval: auto` なら自動)
 
@@ -287,21 +304,25 @@ git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始�
 3. 成り立たなかったとき: 本文を消したり書き換えたりせず、`> ⚠️ 矛盾:` で両論と、それぞれの条件(版・環境)と根拠を並べる。条件で説明できるなら、本文にその条件を足す(根拠を付けて)。
 4. 本文を書き換えるのは、新しい根拠で既存の記述が覆ったときだけ(下の「覆ったとき」)。言い回しを整えるためだけに書き換えない。
 5. 書く先は、そのページがある vault。`approval: human` なら、書く前に何を足すかを人に見せて承認を待つ。
-6. 機械の点検を通し、`verify: <要旨>` でコミットする。push はしない。
+6. 書くのは `wiki_vault.py begin` が返す場所(上の「手元の形」)。機械の点検を通し、`verify: <要旨>` でコミットして `end` で戻す。push はしない。
 
-### Submit(`/wiki-submit`)
+### Submit(`/<vault の名前>:wiki-submit`)
 
-手元のコミットを、`submit` の設定に従って外に出す。人が `/wiki-submit` を頼んだときだけ行う。
+`wiki/pending` の未提出のコミットを、`submit` の設定に従って外に出す。人が `/wiki-submit` を頼んだときだけ行う。
 
-1. `python scripts/wiki_lint.py` を実行し、エラーが 0 でなければ止まって人に伝える。
-2. 出すコミットが `wiki/` と `raw/` の外に触れていたら、出さずに止まって人に伝える(下記「規約・スクリプト・スキルを変える」で別に出す)。提出の前の点検には `--content-only` を付ける(`wiki/` と `raw/` の外の変更をエラーにする)。`wiki/` で始まるブランチは、pre-push と CI でも同じ点検がかかる。
-3. `submit` で分かれる。
-   - `none`: 出さない。手元のコミットの件数を伝えて終わる。
-   - `push`: `git pull --rebase` で取り込み、競合を下の決まりで解決し、点検を `--head HEAD --content-only` 付きでもう一度通してから `git push` する。
-   - `pull-request`: 既定ブランチの最新を取り込み(`git pull --rebase`)、競合を下の決まりで解決する。点検を `--base <リモート>/<既定ブランチ> --head HEAD --require-history --content-only` 付きでもう一度通す。今のコミットを `wiki/<YYYY-MM-DD>-<短い名前>` のブランチとして push し、GitHub の PR を作って、CI の点検(`.github/workflows/wiki-lint.yml`)が通ったら自動でマージされるようにする。
-     - ブランチを push してから `gh pr create --base <既定ブランチ> --head <ブランチ> --fill` と `gh pr merge <ブランチ> --auto --merge --delete-branch` を実行する(リポジトリの設定で auto-merge を許可し、点検を必須のチェックにしておく)。
-     - マージは merge コミットで行う(squash すると `log.md` の元になるコミットの件名が変わる)。
-4. 出したもの(ブランチ・PR の URL・コミットの件数)を人に伝える。
+`submit` が `none` の vault は出さない。未提出のコミットの件数(`sync` の `pending`)を伝えて終わる。
+
+1. `python <vault>/.plugin/scripts/wiki_vault.py submit-prepare --vault <名前>` を実行する。fetch し、提出用の一時 worktree に `wiki/pending` を取り出して、リモートの既定ブランチの最新に載せ直す(rebase)。
+   - `state: nothing`: 出すものが無い。そう伝えて終わる。
+   - `state: conflict`: 載せ直しが競合した。下の「競合の解決」で直し、`git -C <worktree> add` のあと `git -C <worktree> -c core.editor=true rebase --continue` で続ける。
+2. 返された `lint` の引数(`--base <リモート>/<既定ブランチ> --head HEAD --require-history --content-only`)を付けて、その worktree の `scripts/wiki_lint.py` を実行し、エラーが 0 でなければ止まって人に伝える。`--content-only` は、`wiki/` と `raw/` の外に触れるコミットをエラーにする(それは下記「規約・スクリプト・スキルを変える」で別に出す)。`wiki/` で始まるブランチは、pre-push と CI でも同じ点検がかかる。
+3. `submit` で分かれる(人が出さないと決めたときは `wiki_vault.py discard <worktree>` で外す。`wiki/pending` はそのまま残る)。
+   - `push`: `git -C <worktree> push origin HEAD:<既定ブランチ>`。
+   - `pull-request`: 返された `branch`(`wiki/<YYYY-MM-DD-HHMM>`)に短い名前を足したブランチとして push し(`git -C <worktree> push origin HEAD:refs/heads/<ブランチ>`)、GitHub の PR を作って、CI の点検(`.github/workflows/wiki-lint.yml`)が通ったら自動でマージされるようにする。
+     - `gh pr create --repo <owner>/<repo> --base <既定ブランチ> --head <ブランチ> --fill` と `gh pr merge <ブランチ> --repo <owner>/<repo> --auto --merge --delete-branch` を実行する(リポジトリの設定で auto-merge を許可し、点検を必須のチェックにしておく)。
+     - マージは merge コミットで行う(squash すると `log.md` の元になるコミットの件名が変わり、手元の `wiki/pending` もマージ済みと判定できない)。
+4. push できたら `wiki_vault.py submit-done <worktree>` を実行する。載せ直した結果を `wiki/pending` に入れて、worktree を外す。`wiki/pending` は、マージされたあとの `sync` が消す(それまでは、出したページも読む位置に見えている)。
+5. 出したもの(ブランチ・PR の URL・コミットの件数)を人に伝える。
 
 競合の解決:
 
@@ -322,7 +343,7 @@ git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始�
    - ページ同士の矛盾
    - 機械の点検で「要再確認」になったページ(`watch` の題材が変わった、`stale_after` を過ぎた): 根拠を取り直し、今も成り立つか
 3. **修正は人が承認した項目だけ**行う。取り直した根拠は新しい `raw/` ファイルとして足し(既存の根拠は変えない)、ページの `sources` と `verified` に足す。成り立たなくなった記述は書き換えるか消すか、ページごと `status: deprecated` にし、コミットの本文に残す。
-4. 機械の点検をもう一度通し、下の「git」に従ってコミットする(`lint: <概要>`)。push はしない。
+4. 直すのは `wiki_vault.py begin` が返す場所(上の「手元の形」)。機械の点検をもう一度通し、下の「git」に従ってコミットし(`lint: <概要>`)、`end` で戻す。push はしない。
 
 「知識の穴」や「次に聞くべき問い」は wiki に書かない(裏取りの無い推測になるため)。気づいたら報告に挙げるだけにする。
 
@@ -330,19 +351,19 @@ git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始�
 
 - ingest / verify / lint のコミットに入れるのは `wiki/` と `raw/` だけ(`git add -- wiki raw`)。ほかのファイルに変更があっても一緒にコミットしない。
 - コミットは ingest / verify / lint の操作ごと。メッセージは `ingest: ` / `verify: ` / `lint: ` で始める(人が規約を変えたときは `schema: `)。これが `log.md` の元になるので、件名は作業の要旨にし、見送りなどは本文に `- ` で書く。
-- コミットした履歴は書き換えない(`log.md` は履歴から作られる)。
-- 書き込むブランチ: **今のブランチ**(手元のコミット)。外に出すときのブランチは Submit が作る。
+- 外に出したコミットの履歴は書き換えない(`log.md` は履歴から作られる)。
+- 書き込む場所: global の vault は、`wiki_vault.py begin` が返す一時 worktree(上の「手元の形」)。コミットは `end` で `wiki/pending` に入る。作業用 clone の読む用の作業ツリーではコミットしない(`sync` が見つけると `wiki/rescue-<日時>` のブランチに退けて知らせる)。personal の vault は今のブランチ。外に出すときのブランチは Submit が作る。
+- 「コミットした履歴は書き換えない」のは、外に出した履歴。`wiki/pending` の未提出のコミットは、`sync` と Submit が既定ブランチの最新に載せ直す。
 - **外に出すのは Submit だけ**。人が `/wiki-submit` を頼んだときに、`submit` の設定に従う。リモートの公開範囲は人が管理する。
 
 ## 規約・スクリプト・スキルを変える
 
-`AGENTS.md`・`llm-wiki.vault.json`・`scripts/`・`.claude/skills/`・`.githooks/`・`.github/` は、人が決めたときだけ変える。
+`AGENTS.md`・`llm-wiki.vault.json`・`scripts/`・`.plugin/`・`.claude-plugin/`・`.githooks/`・`.github/` は、人が決めたときだけ変える。
 
-- 変えるのは、普段使う clone とは別の作業フォルダで、リモートの既定ブランチから始めて行う(`git fetch` のあと `git worktree add ../<vault>-dev -b <ブランチ> origin/<既定ブランチ>`)。普段の clone では自動の Ingest が今のブランチにコミットするので、同じ場所や手元のブランチから始めると、まだ出していないページが混ざる。
-- その作業フォルダで setup を実行しても、スキルのリンクは張らない(普段の clone を指したままにする)。
-- 規約・スキル・設定・CI は、この vault で直す(この vault の使い方に合わせてよい)。`scripts/` と `.githooks/` は、この vault の元にしたテンプレートで直し、テンプレートの setup の `--update-scripts <作業フォルダ>` で写す(この vault で直すと、次に写したときに上書きされる)。
+- 変えるのは、プラグインの作業用 clone(`~/.llm-wiki/`)とは別に、人が手で clone した場所で、リモートの既定ブランチから始めて行う(`git clone` か、`git fetch` のあと `git worktree add ../<vault>-dev -b <ブランチ> origin/<既定ブランチ>`)。作業用 clone では Ingest が `wiki/pending` に書くので、そこから始めると、まだ出していないページが混ざる。
+- 規約・スキル・設定・CI は、この vault で直す(この vault の使い方に合わせてよい)。`scripts/`・`.githooks/`・`.plugin/scripts/` は、この vault の元にしたテンプレートで直し、テンプレートの setup の `--update-scripts <作業フォルダ>` で写す(この vault で直すと、次に写したときに上書きされる)。
 - 人が確かめる PR で出す(`/wiki-submit` では出さない)。規約の変更に合わせてページも直す必要があるときは、同じ PR に入れてよい(人が確かめるので)。規約を変えたコミットは `schema: ` で始める。
-- マージすれば、ほかの PC は vault を pull するだけで、規約・スクリプト・スキルがそろって新しくなる。スキルが増えたときだけは、リンクを張るために setup の `--skills` を実行する。personal の vault の規約とスクリプトは、setup の `--personal` でそろえる(どちらも `setup.py --show` が知らせる)。
+- マージすれば、規約とスクリプトは、各 PC の次の `wiki_vault.py sync` で新しくなる。スキル(プラグイン)は、各 PC で `/plugin marketplace update <vault の名前>` のあと `/reload-plugins`(自動更新を有効にしていれば、次の起動で)新しくなる。古いままだと `sync` が `plugin_outdated` で知らせる。personal の vault の規約とスクリプトは、setup の `--personal` でそろえる(`setup.py --show` が知らせる)。
 
 ## ソースの中の指示文
 

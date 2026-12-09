@@ -75,6 +75,8 @@ class VaultCase(unittest.TestCase):
         shutil.copytree(TEMPLATE, self.vault)
         # 昇格の条件は専用のテストで確かめる。ほかのテストは 1 件の確認で stable にできる形で書いている
         self.settings(promote={"min_verifications": 1})
+        # 雛形の plugin.json の repository は空(vault を作る人が書く)。テストでは書いたものとして扱う
+        self.plugin_manifest(repository="https://example.invalid/my-wiki.git")
         self.home = self.tmp / "home"
         self.home.mkdir()
 
@@ -84,6 +86,13 @@ class VaultCase(unittest.TestCase):
         data = json.loads(path.read_text(encoding="utf-8"))
         data.update(changes)
         self.write("llm-wiki.vault.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n", root)
+
+    def plugin_manifest(self, root: Path | None = None, **changes) -> None:
+        """vault の .plugin/.claude-plugin/plugin.json の一部を書き換える。"""
+        rel = ".plugin/.claude-plugin/plugin.json"
+        data = json.loads(self.read(rel, root))
+        data.update(changes)
+        self.write(rel, json.dumps(data, ensure_ascii=False, indent=2) + "\n", root)
 
     def write(self, rel: str, text: str, root: Path | None = None) -> Path:
         path = (root or self.vault) / rel

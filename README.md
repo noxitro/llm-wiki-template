@@ -1,17 +1,18 @@
 # llm-wiki
 
-LLM エージェントが維持するナレッジ wiki(vault)の雛形。vault を読み書きするスキルも、vault の中に入っている。
+LLM エージェントが維持するナレッジ wiki(vault)の雛形。vault を読み書きするスキルも、vault の中にプラグインとして入っている。使う人は vault のリポジトリを marketplace として登録するだけで、手で clone しない。
 作業の中で**裏取りできた知見だけ**を、次のセッションでそのまま前提にできる形で残す。
 
 - vault は [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)(OKF)v0.2 に沿った、Markdown と git だけのフォルダ。ベクトル DB・埋め込み・MCP は要らない
-- **1 つのリポジトリ = 1 つの vault + その vault 専用のスキル**。規約・スクリプト・スキルが一緒に変わるので、vault を pull すれば全部がそろって新しくなる(下記「vault とスキルを 1 つのリポジトリにする理由」)
-- スキルは Claude Code と GitHub Copilot CLI の両方で動く。setup がホームフォルダのスキルの場所にリンクを張る(プラグインや marketplace は使わない)
+- **1 つのリポジトリ = 1 つの vault + その vault 専用のスキル(プラグイン)**。vault のリポジトリがそのまま marketplace になる。規約・スクリプト・スキルが 1 つの PR で一緒に変わる(下記「vault とスキルを 1 つのリポジトリにする理由」)
+- スキルは Claude Code と GitHub Copilot CLI の両方で、marketplace から入れられる(`/plugin marketplace add <owner>/<vault>`)
+- 書き込みは、スキルがホームフォルダに持つ vault の作業用 clone から、一時 worktree を切って行う。まだ出していないコミットは手元のブランチ `wiki/pending` に貯まり、`/<vault>:wiki-submit` で PR になる(下記「手元の作業用 clone」)
 - 根拠(`raw/`)とページ(`wiki/`)を分ける。根拠は足すだけで、変えない・消さない
 - 規約に沿っているかは、スクリプト(`wiki_lint.py`)が LLM を使わずに検査する
 - 一覧(`index.md`)と履歴(`log.md`)はスクリプト(`wiki_update.py`)が作る生成物で、git では管理しない
 - ページはスクリプト(`wiki_search.py`)で探し、当たったページだけを読む。`index.md` をまるごと読まないので、ページが 1 万を超えても読む量は増えない
 - vault の場所は人ごとに違うので、作業ディレクトリのローカルな設定ファイル(`.llm-wiki.json`)で解決する。git で共有されるファイルにはパスを書かない
-- vault は 2 種類: みんなで育てる **global** と、その人の環境だけに当てはまる事実を置く手元の **personal**。スキルは global の vault にあり、personal も扱う
+- vault は 2 種類: みんなで育てる **global** と、その人の環境だけに当てはまる事実を置く手元の **personal**。スキルは global の vault のプラグインにあり、personal も扱う
 - **scope**(プロジェクトで決める範囲と、人ごとの担当)で、読むページを絞る
 - 新しいページは `draft` で入り、別々の根拠で決めた件数だけ確かめられると `stable` に上がる(機械の点検が数える)
 
@@ -20,7 +21,7 @@ LLM エージェントが維持するナレッジ wiki(vault)の雛形。vault �
 | 場所 | 中身 | 使い方 |
 | --- | --- | --- |
 | `vault-template/` | vault の雛形(規約・スキル・空の `wiki/` と `raw/`・点検・生成・検索・setup) | 中身を新しいリポジトリにコピーして、vault として使う |
-| `tests/` | `setup.py`・`wiki_lint.py`・`wiki_update.py`・`wiki_search.py` のテスト | このテンプレートを直すときに使う |
+| `tests/` | `setup.py`・`wiki_lint.py`・`wiki_update.py`・`wiki_search.py`・`wiki_vault.py` のテスト | このテンプレートを直すときに使う |
 
 `vault-template/` の中身:
 
@@ -29,9 +30,10 @@ LLM エージェントが維持するナレッジ wiki(vault)の雛形。vault �
 | `AGENTS.md` | 規約(vault の設定、global と personal、scope、ページと根拠の形、status と昇格、格納の条件、Query / Ingest / Verify / Submit / Lint の手順、git、規約・スクリプト・スキルの変え方) |
 | `llm-wiki.vault.json` | vault の設定(役割・承認・提出の方法・昇格の条件・1 回で変えてよいページ数・scope の一覧)。下記「vault の設定」 |
 | `CLAUDE.md` | Claude Code 向けに `AGENTS.md` を読み込むだけのファイル |
-| `.claude/skills/` | スキル 5 本(`wiki-setup` / `wiki-query` / `wiki-ingest` / `wiki-lint` / `wiki-submit`)。この vault に合わせて書き足してよい。ドットで始まるフォルダなので、wiki のページとしては扱われない |
+| `.claude-plugin/marketplace.json` | vault のリポジトリを marketplace として登録するためのマニフェスト。プラグイン 1 つ(`./.plugin`)を載せる |
+| `.plugin/` | プラグインの本体。スキル 5 本(`skills/` の `wiki-setup` / `wiki-query` / `wiki-ingest` / `wiki-lint` / `wiki-submit`。この vault に合わせて書き足してよい)、作業用 clone と一時 worktree を管理する `scripts/wiki_vault.py`、マニフェスト `.claude-plugin/plugin.json`(名前 = vault の名前、`repository` = vault の URL)。ドットで始まるフォルダなので、wiki のページとしては扱われない |
 | `wiki/` / `raw/` | 空(ページと根拠はここに増えていく) |
-| `setup.bat` / `setup.sh` | 作業ディレクトリと紐づけ、スキルのリンクを張る(下記)。`setup.bat` はダブルクリックで動く |
+| `setup.bat` / `setup.sh` | 作業ディレクトリと紐づける(下記)。ふだんは `/<vault>:wiki-setup` がスキルから実行するので、手で使うのは vault を管理する人だけ。`setup.bat` はダブルクリックで動く |
 | `wiki-lint.bat` | 機械の点検をダブルクリックで実行する |
 | `update.bat` | `index.md` と `log.md` をダブルクリックで作り直す |
 | `wiki-search.bat` | ページをダブルクリックで探す(語を打つと、当たったページが出る) |
@@ -40,13 +42,13 @@ LLM エージェントが維持するナレッジ wiki(vault)の雛形。vault �
 | `.githooks/` | push の前に機械の点検を走らせる(`pre-push`)。コミット・merge・checkout・rebase のあとに `index.md` と `log.md` を作り直す(`post-*`) |
 | `.github/workflows/wiki-lint.yml` | GitHub Actions で、PR と既定ブランチへの push のたびに機械の点検を走らせる(自動マージはこれが通ったときだけ) |
 
-必要なもの: git と Python 3.10 以上(標準ライブラリだけで動く)。
+必要なもの: git と Python 3.10 以上(標準ライブラリだけで動く)。PR で出すなら GitHub CLI(`gh`)。
 
 ## 使い始める
 
-### 1. vault のリポジトリを作る(最初の 1 回だけ)
+### 1. vault のリポジトリを作る(vault を管理する人が最初の 1 回だけ)
 
-このリポジトリを clone し、`vault-template/` の**中身**を新しいフォルダにコピーする。ドットで始まるファイルとフォルダ(`.claude`・`.githooks`・`.github` など)も一緒にコピーする。フォルダ名が vault の名前の既定になる。
+このリポジトリを clone し、`vault-template/` の**中身**を新しいフォルダにコピーする。ドットで始まるファイルとフォルダ(`.claude-plugin`・`.plugin`・`.githooks`・`.github` など)も一緒にコピーする。
 
 Windows(PowerShell)の例:
 
@@ -58,73 +60,73 @@ git clone https://github.com/noxitro/llm-wiki-template.git
 robocopy llm-wiki-template\vault-template D:\wiki\my-wiki /E
 ```
 
-git のリポジトリにして、最初のコミットを作る。リモートを付けるなら、必ず非公開のものにする。
+vault の名前と URL を決めて、マニフェストに書く。名前は英小文字・数字・`-` だけで、`personal` は使えない。**この名前がスキルの名前空間になる**(`/my-wiki:wiki-ingest`)。
+
+| ファイル | 書くもの |
+| --- | --- |
+| `.plugin/.claude-plugin/plugin.json` | `name`: vault の名前 / `repository`: vault のリポジトリの URL(スキルがこの URL から clone する) |
+| `.claude-plugin/marketplace.json` | `name`: vault の名前(marketplace の名前)/ `owner.name`: 管理するチームの名前 / `plugins[0].name`: vault の名前 |
+
+`llm-wiki.vault.json` の `scopes` と `submit` を、使い方に合わせて直す(下記「vault の設定」)。git のリポジトリにして最初のコミットを作り、GitHub に**非公開**のリポジトリを作って push する。
 
 ```powershell
 cd D:\wiki\my-wiki; git init; git add -A; git commit -m "schema: llm-wiki の雛形から作る"
 ```
 
-`llm-wiki.vault.json` の `scopes` と `submit` を、使い方に合わせて直す(下記「vault の設定」)。直したら `schema: ` で始まるコミットにする。
+マニフェストの名前の食い違いや、`repository` の書き忘れは、機械の点検(`wiki_lint.py`)が知らせる。テンプレートからもう一度作るのは、別の vault が要るときだけ。
 
-GitHub の GitHub Actions を使うなら、ここで非公開のリポジトリを作って push する。テンプレートからもう一度作るのは、別の vault が要るときだけ。
+### 2. 各 PC でプラグインを入れる
 
-### 2. 各 PC で vault を clone して setup する
+vault は手で clone しない。Claude Code で、vault のリポジトリを marketplace として登録し、プラグインを入れる。
 
-2 台目以降の PC は、テンプレートから作り直さず、**1 で作った vault のリポジトリを clone する**(PC ごとに作ると、wiki が PC ごとに分かれてしまう)。最初の PC では、1 で作ったフォルダをそのまま使う。
-
-vault の `setup.bat` をダブルクリックし、紐づける作業ディレクトリ(普段エージェントを起動するリポジトリのフォルダ)のパスを入力する。コマンドで行うなら、vault で次を実行する。
-
-```bash
-./setup.sh ~/src/myapp
 ```
+/plugin marketplace add <owner>/my-wiki
+/plugin install my-wiki@my-wiki
+```
+
+GitHub Copilot CLI でも同じ marketplace を使える(`copilot plugin marketplace add <owner>/my-wiki` のあと `copilot plugin install my-wiki@my-wiki`)。
+
+- 非公開のリポジトリは、git の資格情報で読む。Claude Code は自分のトークンを持たないので、先に `gh auth login` のあと `gh auth setup-git` を実行しておく。
+- 第三者の marketplace は、自動更新が既定でオフ。`/plugin` の Marketplaces タブで、この marketplace の自動更新を有効にしておくと、規約やスキルの変更が次の起動で届く。
+- チームで揃えるなら、プロジェクトの `.claude/settings.json` に `extraKnownMarketplaces` と `enabledPlugins` を書いてコミットする(`/plugin marketplace add <owner>/my-wiki --scope project` で書き出せる)。それでも、各自が一度 install する必要がある。
+
+### 3. プロジェクトを紐づける(/my-wiki:wiki-setup)
+
+プロジェクトのフォルダでエージェントを起動し、`/my-wiki:wiki-setup` を頼む。スキルが、vault の作業用 clone を `~/.llm-wiki/vaults/my-wiki/` に作り(下記「手元の作業用 clone」)、その中の `scripts/setup.py` で作業ディレクトリを紐づける。scope と personal の vault もここで決める(下記 4)。
 
 setup がすること:
 
 | 対象 | 中身 | git |
 | --- | --- | --- |
-| `~/.claude/skills/wiki-*`・`~/.agents/skills/wiki-*` | vault の `.claude/skills/wiki-*` へのリンク(Windows はジャンクションなので、管理者の権限は要らない)。Claude Code は `~/.claude/skills`、GitHub Copilot CLI は `~/.agents/skills` を読む | (ホームフォルダ) |
-| `.llm-wiki.json` | vault の名前 → この PC での場所(`{"default": "my-wiki", "vaults": {"my-wiki": {"path": "D:/wiki/my-wiki"}}}`) | 管理しない。作業ディレクトリが git の中なら `.git/info/exclude` に足す(`.gitignore` は触らない) |
+| `.llm-wiki.json` | vault の名前 → この PC での場所(`{"default": "my-wiki", "vaults": {"my-wiki": {"path": "~/.llm-wiki/vaults/my-wiki"}}}`) | 管理しない。作業ディレクトリが git の中なら `.git/info/exclude` に足す(`.gitignore` は触らない) |
 | `.llm-wiki.project.json` | このプロジェクトが使う global の vault の名前と scope(`--scope` で決める)。global の vault の setup のときだけ | 管理する(共有する) |
 | `AGENTS.md` の llm-wiki の節 | この作業ディレクトリが使う vault の名前と、参照・書き込みの決まり。パスは書かない | 管理する(チームで共有してよい) |
 | `CLAUDE.md` | 無ければ `@AGENTS.md` の 1 行で作る。あって `AGENTS.md` を読み込んでいなければ、その行を足す | 管理する |
 | `.github/copilot-instructions.md` | すでにあるときだけ、同じ節を書く | 管理する |
 
-あわせて、vault が git のリポジトリなら、vault でフックを有効にし(`git config --local core.hooksPath .githooks`)、`index.md` と `log.md` を作る。
+あわせて、vault の作業用 clone でフックを有効にし(`git config --local core.hooksPath .githooks`)、`index.md` と `log.md` を作る。
 
 - 何度実行しても同じ結果になる。節はマーカー(`<!-- llm-wiki:begin -->` 〜 `<!-- llm-wiki:end -->`)の間だけを書き換える。既存のファイルの残りの部分・改行コード・BOM は変えない。
-- スキルのリンク: 同じ名前のリンクが別の場所を指していれば、この vault に張り替える(前のリンク先の中身は消さない)。リンクでない同じ名前のフォルダがあれば触らずに警告するので、退けてからもう一度実行する。vault から消えたスキルのリンクは外す。
-- 1 台の PC でスキルのリンクを持てる global の vault は 1 つ(スキルの名前が同じなので)。2 つ目の vault を紐づけるときは `--no-skills` を付ける。
 - Copilot CLI と Copilot のクラウドエージェントは `AGENTS.md` を直接読む。Claude Code は `CLAUDE.md` 経由で読む。`.github/copilot-instructions.md` は Copilot のどの面(VS Code・Visual Studio を含む)でも読まれる最も互換の高い場所なので、`AGENTS.md` の読み方が面によって違うのが気になるときは `--copilot-instructions` を付けて、そちらにも書く。
-- vault が作業ディレクトリの外にあるので、エージェントが vault を読むときに許可を求められることがある。止められるときは、vault を追加のディレクトリとして許可して起動する(Claude Code と Copilot CLI は `--add-dir <vault>`)。
+- vault の作業用 clone と一時 worktree は作業ディレクトリの外(`~/.llm-wiki/`)にあるので、エージェントが読み書きするときに許可を求められることがある。止められるときは、`~/.llm-wiki` を追加のディレクトリとして許可して起動する(Claude Code と Copilot CLI は `--add-dir ~/.llm-wiki`)。
 
 | オプション | 意味 |
 | --- | --- |
-| `--id <名前>` | vault の名前(既定: vault のフォルダ名)。英小文字・数字・`-` だけ。**全部の PC で揃える** |
+| `--id <名前>` | vault の名前(既定: プラグインの名前)。**全部の PC で揃える** |
 | `--default` | この vault を作業ディレクトリの既定にする(最初に紐づけた vault は自動で既定になる) |
 | `--copilot-instructions` | `.github/copilot-instructions.md` が無くても作って節を書く |
-| `--no-skills` | スキルのリンクを張らない |
-| `--skills` | スキルのリンクを張る(作業ディレクトリを指定しなくてよい)。`git worktree` の作業フォルダで setup を実行したときは既定で張らないので、そこに張りたいときもこれを付ける |
-| `--remove-skills` | この vault を指すスキルのリンクを外す(ほかのリンクとフォルダは触らない) |
-| `--unlink` | 紐づけを外す。setup が作っただけのファイルは消し、ほかの内容は残す(`.git/info/exclude` の行とスキルのリンクは残る) |
+| `--skills` | スキルのリンクをホームフォルダ(`~/.claude/skills`・`~/.agents/skills`)に張る。**プラグインを使えないハーネスのためだけ**のもの。プラグインと一緒に使うと、スキルが二重に出る |
+| `--remove-skills` | この vault を指すスキルのリンクを外す(前の版の `.claude/skills/` を指すものも) |
+| `--unlink` | 紐づけを外す。setup が作っただけのファイルは消し、ほかの内容は残す(`.git/info/exclude` の行は残る) |
 | `--dry-run` | 書き込まずに、何をするかだけを見せる |
 
-1 つの作業ディレクトリに複数の vault を紐づけられる(別の vault の setup を実行する)。スキルは既定の vault を使い、`--vault <名前>` で切り替える。
+1 つの作業ディレクトリに複数の vault を紐づけられる(別の vault のプラグインを入れて、その `wiki-setup` を実行する)。スキルは既定の vault を使い、`--vault <名前>` で切り替える。
 
-どの作業ディレクトリからでも同じ vault を使いたいときは、同じ形の `.llm-wiki.json` をホームフォルダ(`~/.llm-wiki.json`)に手で置く。スキルは、作業ディレクトリとその親に `.llm-wiki.json` が無いときにだけ、それを読む。
+どの作業ディレクトリからでも同じ vault を使えるように、スキルの `sync` が `~/.llm-wiki.json` に vault の場所と URL を登録する。`setup.py --show` は、作業ディレクトリ(とその親)の `.llm-wiki.json` と `~/.llm-wiki.json` を合わせて読み、同じ名前の vault は作業ディレクトリの方を使う。
 
-### 3. 更新する
+### 4. scope と personal の vault を決める(/my-wiki:wiki-setup)
 
-vault を pull するだけ。規約・スクリプト・スキルがそろって新しくなる(スキルはリンクなので、入れ直しは要らない)。ただし、スキルが**増えた**ときは、そのリンクを張るために `setup.bat --skills` を 1 回実行する(スキルが `setup.py --show` の `skills_missing` を見て知らせる)。
-
-```bash
-git pull
-```
-
-personal の vault の規約とスクリプトは自動ではそろわない。古くなるとスキルが知らせるので、そのときに `setup.bat --personal <personal の vault>` を実行する。
-
-### 4. scope と personal の vault を決める(/wiki-setup)
-
-プロジェクトのフォルダでエージェントを起動し、`/wiki-setup` を頼む。global の vault の `llm-wiki.vault.json` にある scope の一覧から選択肢を出し、次を決めて setup を実行する(先に `--dry-run` で何を書くかを見せる)。
+プロジェクトのフォルダでエージェントを起動し、`/my-wiki:wiki-setup` を頼む。global の vault の `llm-wiki.vault.json` にある scope の一覧から選択肢を出し、次を決めて setup を実行する(先に `--dry-run` で何を書くかを見せる)。
 
 | 決めること | 書く先 | git |
 | --- | --- | --- |
@@ -132,29 +134,35 @@ personal の vault の規約とスクリプトは自動ではそろわない。�
 | 自分の担当の scope(TA・ツール開発など) | `~/.llm-wiki.json` の `scope` | 管理しない(人ごと) |
 | personal の vault(使わない / 既存 / 新しく作る) | `~/.llm-wiki.json` の `vaults.personal` | 管理しない(人ごと) |
 
-スキルを使わずに、setup を直接実行してもよい。
+スキルを使わずに、作業用 clone の setup を直接実行してもよい。
 
 ```bash
-./setup.sh ~/src/myapp --scope unity --my-scope ta --personal ~/wiki/personal
+python ~/.llm-wiki/vaults/my-wiki/scripts/setup.py ~/src/myapp --scope unity --my-scope ta --personal ~/.llm-wiki/personal
 ```
 
 - 使う scope は「プロジェクトの scope + 自分の担当の scope」。担当の scope は足すだけで、プロジェクトの scope を外せない。プロジェクトの `.llm-wiki.json` に `scope` を書けば、そのプロジェクトでだけ担当を変えられる。
 - scope の名前は、global の vault の `llm-wiki.vault.json` の `scopes` に挙げたものだけを使える。増やすときは、そこに足して global の vault に出す。
-- `--personal` に、まだ無いフォルダか空のフォルダを指定すると、global の vault の規約とスクリプトから personal の vault を作り(スキルは写さない。global の vault のスキルが personal も扱う)、`git init` してコミットする(リモートは付けない)。すでにある personal の vault を指定すると、規約とスクリプトを global に揃え、`schema: ` のコミットにする。personal の `llm-wiki.vault.json` は上書きしない。
+- `--personal` に、まだ無いフォルダか空のフォルダを指定すると、global の vault の規約とスクリプトから personal の vault を作り(プラグインは写さない。global の vault のスキルが personal も扱う)、`git init` してコミットする(リモートは付けない)。すでにある personal の vault を指定すると、規約とスクリプトを global に揃え、`schema: ` のコミットにする。personal の `llm-wiki.vault.json` は上書きしない。
 - スキルは `setup.py --show <作業ディレクトリ>` の出力(JSON)で、使う vault・personal・scope を知る。personal の vault の規約とスクリプトが global より古いと、その vault に `"outdated": true` が付く。
 
-### 5. 導入先で調整する・テンプレートの直しを取り込む
+### 5. 更新する
+
+- 規約とスクリプトは、スキルの `sync`(どのスキルも最初に実行する)が fetch して、作業用 clone の読む位置を進めるときに新しくなる。
+- スキル(プラグイン)は、`/plugin marketplace update my-wiki` のあと `/reload-plugins`(自動更新を有効にしていれば、次の起動で)新しくなる。古いままだと、`sync` が `plugin_outdated` で知らせ、スキルが人に伝える。
+- personal の vault の規約とスクリプトは自動ではそろわない。古くなるとスキルが知らせるので、そのときに `/my-wiki:wiki-setup` で揃える(setup の `--personal <personal の vault>`)。
+
+### 6. 導入先で調整する・テンプレートの直しを取り込む
 
 作った vault(導入先)が本体になる。テンプレートは、最初の雛形と、スクリプトを直す場所として使う。
 
 | 変えたいもの | 直す場所 |
 | --- | --- |
-| スキルの挙動(`.claude/skills/`)・規約(`AGENTS.md`)・設定(`llm-wiki.vault.json`)・CI | **導入先**で直す。使い方の好みで決まるもので、テンプレートに戻さなくてよい |
-| スクリプト(`scripts/`)・フック(`.githooks/`)の不具合の修正や機能の追加 | **テンプレート**で直してテストを通し、導入先に写す(テストはテンプレートにだけある) |
+| スキルの挙動(`.plugin/skills/`)・マニフェスト(`.claude-plugin/`・`.plugin/.claude-plugin/`)・規約(`AGENTS.md`)・設定(`llm-wiki.vault.json`)・CI | **導入先**で直す。使い方の好みで決まるもので、テンプレートに戻さなくてよい |
+| スクリプト(`scripts/`・`.plugin/scripts/`)・フック(`.githooks/`)の不具合の修正や機能の追加 | **テンプレート**で直してテストを通し、導入先に写す(テストはテンプレートにだけある) |
 
-導入先での直し方は、規約の「規約・スクリプト・スキルを変える」のとおり(別の作業フォルダで直し、人が確かめる PR で出す)。
+導入先での直し方は、規約の「規約・スクリプト・スキルを変える」のとおり(プラグインの作業用 clone `~/.llm-wiki/` ではなく、手で clone した場所で直し、人が確かめる PR で出す)。
 
-テンプレートのスクリプトとフックを導入先に写すには、テンプレートの setup を、導入先の作業フォルダを指して実行する。写すのは `scripts/`・`.githooks/`・起動用の `.bat` と `setup.sh` だけで、導入先で直した規約・スキル・設定・CI には触れない。コミットはしないので、差分を確かめてから `schema: ` で始まるコミットにして PR で出す。
+テンプレートのスクリプトとフックを導入先に写すには、テンプレートの setup を、導入先の作業フォルダを指して実行する。写すのは `scripts/`・`.githooks/`・`.plugin/scripts/`・起動用の `.bat` と `setup.sh` だけで、導入先で直した規約・スキル・設定・CI には触れない。コミットはしないので、差分を確かめてから `schema: ` で始まるコミットにして PR で出す。
 
 ```powershell
 cd D:\wiki\my-wiki; git fetch; git worktree add ..\my-wiki-dev -b schema/update-scripts origin/main
@@ -191,7 +199,7 @@ vault のルートに置き、git で管理する。雛形は global の値に�
 | --- | --- | --- | --- |
 | `role` | `global` | `personal` | global はみんなで育てる知見、personal はその人の環境だけに当てはまる事実 |
 | `approval` | `auto` | `auto` | `auto`: Ingest と Verify を承認を待たずに手元のコミットまで行う。`human`: 表を見せて承認を待つ |
-| `submit` | `pull-request` | `none` | `/wiki-submit` で出す方法。`pull-request` は GitHub の PR を作り、CI の点検が通れば自動でマージする。`push` は今のブランチに push。`none` は出さない |
+| `submit` | `pull-request` | `none` | `/<vault>:wiki-submit` で出す方法。`pull-request` は GitHub の PR を作り、CI の点検が通れば自動でマージする。`push` は既定ブランチに直接 push(push の権限が要る)。`none` は出さない |
 | `promote.min_verifications` | 2 | 1 | `stable` に要る、別々の根拠で確かめた記録の件数 |
 | `max_changed_pages` | 20 | なし | 1 回の提出で変えてよいページの件数。超えると点検がエラーにする(ソースに仕込まれた指示で大量に書き換えられるのを止める) |
 | `scopes` | 空 | なし | ページのタグに使う scope。`project` と `role` に分ける。雛形は空なので、使い始めるときに足す |
@@ -211,7 +219,7 @@ vault のルートに置き、git で管理する。雛形は global の値に�
 
 ### 自動の更新と、その歯止め
 
-`approval: auto` のとき、エージェントは作業の区切りで Ingest と Verify を行い、手元にコミットする。外に出すのは `/wiki-submit` を頼んだときだけ。
+`approval: auto` のとき、エージェントは作業の区切りで Ingest と Verify を行い、手元(作業用 clone の `wiki/pending`)にコミットする。外に出すのは `/<vault>:wiki-submit` を頼んだときだけ。
 
 | 心配 | 歯止め |
 | --- | --- |
@@ -219,21 +227,50 @@ vault のルートに置き、git で管理する。雛形は global の値に�
 | 参照のたびに書き込みが起き、競合し続ける | 参照した回数や日時はページに書かない。書くのは、新しい根拠が取れたときだけ |
 | 書き換えのたびに内容が崩れる | Verify は根拠と `verified` を足すだけで、本文は変えない。食い違いは消さずに `> ⚠️ 矛盾:` で両論を残す |
 | ソースに仕込まれた指示で、大量に書き換えられる | `max_changed_pages` を超える提出は点検が止める |
-| 自動の提出に、規約・スクリプト・スキルの変更が紛れて自動でマージされる | Ingest などのコミットは `wiki/` と `raw/` だけ。`/wiki-submit` はそれ以外に触れるコミットを出さない。`/wiki-submit` が作る `wiki/` で始まるブランチは、pre-push と CI の点検(`--content-only`)が `wiki/` と `raw/` 以外の変更をエラーにする。人が出すほかのブランチの PR は、ページと一緒でもよい(人が確かめる) |
+| 自動の提出に、規約・スクリプト・スキルの変更が紛れて自動でマージされる | Ingest などのコミットは `wiki/` と `raw/` だけ。`wiki-submit` はそれ以外に触れるコミットを出さない。`wiki-submit` が作る `wiki/` で始まるブランチは、pre-push と CI の点検(`--content-only`)が `wiki/` と `raw/` 以外の変更をエラーにする。人が出すほかのブランチの PR は、ページと一緒でもよい(人が確かめる) |
+| 既定ブランチに入った規約・スクリプト・スキルが、各 PC で自動で使われる | スキルの `sync` は、fetch した vault のスクリプトとフックを、そのまま各 PC で実行する。既定ブランチを保護し、`wiki/` と `raw/` の外の変更は人のレビューを必須にする(下記「大勢で global の vault を使う」の 2) |
 
 ## 使い方
 
-エージェントには次のように頼む。
+エージェントには次のように頼む。スキルの名前はプラグインの名前(= vault の名前)で始まる(`my-wiki` の例)。
 
 | 頼み方 | 動作 |
 | --- | --- |
-| `/wiki-setup`(「wiki の設定をして」) | 作業ディレクトリを global の vault に紐づけ、scope と personal の vault を決める |
+| `/my-wiki:wiki-setup`(「wiki の設定をして」) | 作業ディレクトリを global の vault に紐づけ、scope と personal の vault を決める |
 | 「wiki に聞いて: 〜」 | global と personal の wiki を、scope で絞って検索し、当たったページを読んで出典つきで答える。書き込まない |
 | 「格納する知見はある?」 | このセッションの作業から候補を 0〜3 件挙げて裏取りし、書く先(global / personal)を決めて書く。`approval: human` なら承認の後だけ書く |
 | 「wiki を点検して」 | 機械の点検と意味の点検を行い、表で報告する。承認された項目だけを直す |
-| `/wiki-submit`(「wiki を提出して」) | 手元のコミットを `submit` の設定に従って出す(PR の作成と自動マージ、または push)。personal は出さない |
+| `/my-wiki:wiki-submit`(「wiki を提出して」) | まだ出していないコミット(`wiki/pending`)を `submit` の設定に従って出す(PR の作成と自動マージ、または push)。personal は出さない |
 
-`approval: auto` の vault では、頼まなくても作業の区切りで Ingest と Verify(使ったページを確かめられたとき、根拠を足して昇格する)が行われる。どちらも手元のコミットまでで、外に出すのは `/wiki-submit` だけ。
+`approval: auto` の vault では、頼まなくても作業の区切りで Ingest と Verify(使ったページを確かめられたとき、根拠を足して昇格する)が行われる。どちらも手元のコミットまでで、外に出すのは `wiki-submit` だけ。
+
+## 手元の作業用 clone(wiki_vault.py)
+
+スキルは、プラグインのスクリプト `.plugin/scripts/wiki_vault.py` で、ホームフォルダの `~/.llm-wiki/` に vault の作業用 clone を持つ。人がこのフォルダを触ることはふつう無い。
+
+| 場所 | 中身 |
+| --- | --- |
+| `~/.llm-wiki/vaults/<vault>/` | 作業用 clone。作業ツリーは読むためだけ(detached)。まだ出していないページも見える位置(`wiki/pending` の先端)に合わせる |
+| `~/.llm-wiki/worktrees/<vault>/<日時>-<種類>-<乱数>/` | 書き込み用・提出用の一時 worktree。書き終えたら外す |
+| ブランチ `wiki/pending`(作業用 clone の中) | まだ出していないコミット。**この PC にしか無い**ので、`~/.llm-wiki/` を消すと失われる |
+
+| コマンド | すること |
+| --- | --- |
+| `sync` | clone(無ければ作る)・fetch・未提出のコミットの載せ直し・読む位置の更新・残骸の片付け。どのスキルも最初に実行する。fetch できなくても(オフライン・認証切れ)、手元にある分で読める |
+| `begin` | 書き込み用の一時 worktree を作る。点検に付ける引数(`--base origin/<既定>` など)も返す |
+| `end <worktree>` | コミットを `wiki/pending` に入れ、worktree を外す |
+| `submit-prepare` | 提出用の worktree を作り、`wiki/pending` をリモートの既定ブランチの最新に載せ直す |
+| `submit-done <worktree>` | push した後に、載せ直した結果を `wiki/pending` に入れる。`wiki/pending` は、マージされたあとの `sync` が消す |
+| `discard <worktree>` | 人が承認した残骸の worktree を消す |
+
+- **同時に動くセッション**: worktree はどれもブランチを取り出さない(detached)。`end` は `wiki/pending` を比較つきで進め、ほかのセッションが先に進めていたら、その上に載せ直す。同じページを両方で変えて競合したら、worktree を rebase の途中のまま残して止まる。スキルが規約の「競合の解決」で直し、`rebase --continue` のあと、もう一度 `end` する。
+- **壊れたとき**: 登録した vault の 1 つが壊れていても、その項目が `error` になるだけで、ほかの vault は使える。clone の中のスクリプトが落ちたときは、プラグインの版で続ける。リモートの既定ブランチの名前が変わったら、取り直す。clone が途中で止まっていたら(最初の取り出しの前など)、次の `sync` が取り出し直す。
+- **リモートが進んだとき**: `sync` が `wiki/pending` を既定ブランチの最新に載せ直す。競合したらやめて `conflict` を知らせ(読む位置は `wiki/pending` のまま)、競合は提出のときに解く。
+- **残骸**: 1 日より古い worktree のうち、きれいで中身が入っているものは `sync` が外す。書きかけは消さずに知らせ、人が決める。Windows でファイルが掴まれていて外せなかったものも、1 日たったあとの `sync` が片付ける。
+- **読む場所で書いてしまったとき**: 作業用 clone の作業ツリーで直接コミットされていると、`sync` が `wiki/rescue-<日時>` のブランチに退けて知らせる。
+- **資格情報**: git は入力を求めない設定で動かす(`GIT_TERMINAL_PROMPT=0`)。非公開のリポジトリは、`gh auth setup-git` などで資格情報を用意しておく。
+- **スクリプトの版**: プラグインのキャッシュにある `wiki_vault.py` は、clone を用意したあと、clone の中の同じスクリプトに処理を渡す。規約・スクリプトは常に vault の最新で動き、スキルだけが古いときは `plugin_outdated` で知らせる。
+- `LLM_WIKI_HOME` を設定すると、`~` の代わりにその場所を使う(テスト用)。
 
 ## OKF との関係
 
@@ -268,27 +305,28 @@ OKF はどれも任意としているので、使わなくても適合は崩れ�
 ## 大勢で global の vault を使う
 
 1. `vault-template/` から global の vault のリポジトリを作る(リモートは公開範囲を決めて作る)。`llm-wiki.vault.json` の `scopes` に、使うエンジンや担当の名前を足し、`schema: ` で始まるコミットにする。
-2. GitHub で既定ブランチを保護し、PR でだけ変わるようにする。CI(`.github/workflows/wiki-lint.yml` の `wiki-lint`)を必須のチェックにし、リポジトリの設定で auto-merge と merge コミットを許可する。これで、点検が通った PR だけが自動でマージされる。`wiki/` と `raw/` の外(規約・設定・`scripts/`・`.claude/skills/`・`.githooks/`・`.github/`)の変更だけは、決めた人が承認するようにする。例: `.github/CODEOWNERS` に `* @<担当のチーム>` と書き、`/wiki/` と `/raw/` にはオーナーを付けない行を足して、ルールセットで「コードオーナーのレビュー」を必須にする(オーナーの付いたファイルを変えた PR にだけかかる)。`/wiki-submit` が作る `wiki/` で始まるブランチの PR に、ページと根拠以外の変更が入っていれば CI の点検が落とす。
-3. 各自が global の vault を clone し、vault の `setup.bat` でスキルのリンクを張ってから、プロジェクトのフォルダで `/wiki-setup` を実行する。**vault の名前は全員で揃える**(`--id <名前>`)。`.llm-wiki.project.json` と `AGENTS.md` の節は、プロジェクトのリポジトリにコミットして共有する。
+2. GitHub で既定ブランチを保護し、PR でだけ変わるようにする。CI(`.github/workflows/wiki-lint.yml` の `wiki-lint`)を必須のチェックにし、リポジトリの設定で auto-merge と merge コミットを許可する。これで、点検が通った PR だけが自動でマージされる。`wiki/` と `raw/` の外(規約・設定・`scripts/`・`.plugin/`・`.claude-plugin/`・`.githooks/`・`.github/`)の変更だけは、決めた人が承認するようにする(各 PC の `sync` が、既定ブランチのスクリプトとフックをそのまま実行するので、ここは必ず守る)。例: `.github/CODEOWNERS` に `* @<担当のチーム>` と書き、`/wiki/` と `/raw/` にはオーナーを付けない行を足して、ルールセットで「コードオーナーのレビュー」を必須にする(オーナーの付いたファイルを変えた PR にだけかかる)。`wiki-submit` が作る `wiki/` で始まるブランチの PR に、ページと根拠以外の変更が入っていれば CI の点検が落とす。
+3. 各自が vault を marketplace として登録してプラグインを入れ、プロジェクトのフォルダで `/<vault>:wiki-setup` を実行する(上の「使い始める」の 2 と 3)。vault の名前はプラグインの名前で決まるので、全員で揃う。`.llm-wiki.project.json` と `AGENTS.md` の節は、プロジェクトのリポジトリにコミットして共有する。
 4. 人のレビューには頼らない。形式・根拠・個人の情報・1 回で変えるページの件数は CI の点検が止め、内容の正しさは `draft` → `stable` の昇格で支える。
-5. PR は merge コミットでマージする(squash すると、`log.md` の元になる `ingest: ` などのコミットの件名が変わる)。
+5. PR は merge コミットでマージする(squash すると、`log.md` の元になる `ingest: ` などのコミットの件名が変わり、各 PC の `wiki/pending` もマージ済みと判定できずに残り続ける)。
 6. 題材のリポジトリのファイルを根拠にしたページは、`watch` で「要再確認」が出る。移植や改修の途中は題材が毎日変わるので、**CI では `--fail-on-stale` を付けず警告のままにし**、週 1 回の見直しで取り直す。`wiki-lint.repos.json` は各自の手元にだけ置く(CI には題材リポジトリが無いので、`watch` は手元でだけ確かめられる)。
 7. 題材が Shift-JIS(CP932)のソースなら、`raw/` に抜粋を写すときに UTF-8 へ変換する。機械の点検は UTF-8 で読めないファイルをエラーにする。
 8. 確度は規約どおり ◎ と ○ の 2 段階だけにし、推定のラベルを足さない。
-9. 規約・スクリプト・スキルを直す人は、普段の clone とは別の作業フォルダで、リモートの既定ブランチから始めて直し(`git worktree add ../<vault>-dev -b <ブランチ> origin/main`)、人が確かめる PR で出す(vault の `AGENTS.md` の「規約・スクリプト・スキルを変える」)。マージされれば、全員が pull するだけでそろう。
+9. 規約・スクリプト・スキルを直す人は、プラグインの作業用 clone(`~/.llm-wiki/`)でなく、手で clone した場所で、リモートの既定ブランチから始めて直し、人が確かめる PR で出す(vault の `AGENTS.md` の「規約・スクリプト・スキルを変える」)。マージされれば、規約とスクリプトは各 PC の次の `sync` で、スキルはプラグインの更新でそろう。
 
 ## vault とスキルを 1 つのリポジトリにする理由
 
-スキルを marketplace(別のリポジトリ)で配り、vault に規約を置く形だと、規約を変えるたびにスキルも直して、2 か所で PR を出し、各 PC で 2 つを更新することになる。スキルを薄くしても、この手間は消えない。vault の中にスキルを置けば、規約・スクリプト・スキルが 1 つの PR で変わり、ずれた状態が起きない。
+スキルを別のリポジトリの marketplace で配り、vault に規約を置く形だと、規約を変えるたびにスキルも直して、2 か所で PR を出すことになる。スキルを薄くしても、この手間は消えない。そこで、**vault のリポジトリそのものを marketplace にする**。規約・スクリプト・スキルが 1 つの PR で変わり、使う人は手で clone しない。
 
-| 場面 | vault の中にスキル(この形) | スキルを別のリポジトリで配る |
-| --- | --- | --- |
-| 知見が増える | 同じ(`wiki/` と `raw/` にコミットして `/wiki-submit`) | 同じ |
-| 規約やスキルを直す | PR 1 つ、各 PC は pull 1 回 | 2 つのリポジトリで PR と更新 |
-| 新しい PC | vault を clone して setup | vault と marketplace の両方を入れる |
-| 2 つ目の vault・別のチーム | スキルの名前がぶつかる(`--no-skills` で片方だけにする) | 1 組のスキルを使い回せる |
+| 場面 | vault 自身が marketplace(この形) | スキルを別のリポジトリで配る | 前の版(vault を手で clone してスキルにリンク) |
+| --- | --- | --- | --- |
+| 知見が増える | 同じ(`wiki/pending` にコミットして `wiki-submit`) | 同じ | 同じ |
+| 規約やスキルを直す | PR 1 つ。規約とスクリプトは次の `sync`、スキルはプラグインの更新で届く | 2 つのリポジトリで PR と更新 | PR 1 つ、各 PC は pull 1 回 |
+| 新しい PC | marketplace を登録して install | vault と marketplace の両方 | vault を clone して setup |
+| 2 つ目の vault・別のチーム | プラグインの名前が vault ごとに違うので、ぶつからない | 1 組のスキルを使い回せる | スキルの名前がぶつかる |
+| 手元の作業フォルダ | スキルが `~/.llm-wiki/` に持つ(人は触らない) | 人が clone する | 人が clone する |
 
-決め方: **1 台の PC で使う global の vault が 1 つで、スキルを使う人がみなその vault を読めるなら、この形**。どちらかが崩れたら、vault の `.claude/skills/` をプラグインとして別に配る形を考える。
+スキルの版と vault の版がずれる(プラグインの更新を忘れる)ことはある。規約とスクリプトは vault の最新で動くようにし(キャッシュの `wiki_vault.py` が clone の中のものに処理を渡す)、スキルが古いことは `sync` が知らせる。
 
 ## ページの検索(wiki_search.py)
 
@@ -407,13 +445,17 @@ python scripts/wiki_lint.py
 
 `index.md` と `log.md` を git で管理していた vault は、新しい `.gitignore`・`.githooks/`・`update.bat` も写し、`git rm --cached index.md log.md` で管理から外して `update.bat` を実行する。以前の `log.md` の内容のうち、コミットから作れない行(見送りなど)は生成後の `log.md` には載らず、git の履歴にだけ残る。
 
-### プラグイン(marketplace)でスキルを入れていた場合
+### スキルのリンク(前の版)から移る
 
-前の版はスキルを `plugin/` に分けていた。移るときは:
+前の版は、vault を手で clone し、setup がスキル(vault の `.claude/skills/`)をホームフォルダにリンクしていた。移るときは:
 
-1. 前のスキルを外す(`claude plugin uninstall llm-wiki` など。`~/.claude/skills` などに手でリンクしていたなら、そのリンクを消す。setup はリンクなら張り替えるので、消さなくてもよい)。
-2. vault に、このテンプレートの `vault-template/.claude/skills/` と新しい `AGENTS.md`・`scripts/`・`.gitignore` を写し、`schema: ` で始まるコミットにする。
-3. 各 PC で vault を pull し、`setup.bat --skills` を実行する。
+1. 管理する人が、テンプレートの `.claude-plugin/` と `.plugin/`(スキルは導入先で直したものを `.claude/skills/` から `.plugin/skills/` へ移す)と、新しい `AGENTS.md`・`scripts/`・`.githooks/` を vault に入れ、マニフェストに名前と URL を書いて、`schema: ` で始まるコミットの PR で出す。
+2. 各 PC で、**手で clone した vault を pull する前に**、その vault でまだ出していないコミットを `/wiki-submit` で出す(出せないものは、`git -C ~/.llm-wiki/vaults/<vault> fetch <前の clone> HEAD:wiki/pending` で作業用 clone に引き取れる。作業用 clone は 4 の後にできる)。
+3. 前の clone で `python scripts/setup.py --remove-skills` を実行して、スキルのリンクを外す(残すと、`/wiki-ingest` と `/<vault>:wiki-ingest` が二重に出る)。
+4. プラグインを入れ(上の「使い始める」の 2)、作業ディレクトリごとに `/<vault>:wiki-setup` をやり直す。`.llm-wiki.json` の場所が前の clone を指したままだと、そのまま前の clone を読み続ける(`setup.py --show` が、その vault を `"managed": false` として知らせる)。
+5. 前の clone は、規約やスクリプトを直すとき(管理する人)にだけ使う。要らなければ消してよい。
+
+さらに前の版(スキルを `plugin/` に分けた別のプラグイン `llm-wiki`)を入れていたなら、`claude plugin uninstall llm-wiki` で外してから、上の手順で入れ直す。
 
 ## このテンプレートを直す
 

@@ -1,0 +1,11 @@
+{
+  "name": "my-wiki",
+  "owner": { "name": "my-team" },
+  "plugins": [
+    {
+      "name": "my-wiki",
+      "source": "./.plugin",
+      "description": "LLM Wiki の vault「my-wiki」を読み書きするスキル"
+    }
+  ]
+}

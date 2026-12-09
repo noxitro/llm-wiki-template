@@ -6,7 +6,8 @@ import unittest
 
 from helpers import TEMPLATE, VaultCase, git
 
-SKILL = ".claude/skills/wiki-ingest/SKILL.md"
+SKILL = ".plugin/skills/wiki-ingest/SKILL.md"
+MANIFEST = ".plugin/.claude-plugin/plugin.json"
 
 
 class UpdateScriptsTest(VaultCase):
@@ -17,12 +18,14 @@ class UpdateScriptsTest(VaultCase):
         shutil.copytree(TEMPLATE, self.target)
         self.write("AGENTS.md", self.read("AGENTS.md", self.target) + "\n導入先で足した決まり\n", self.target)
         self.write(SKILL, self.read(SKILL, self.target) + "\n導入先で変えた手順\n", self.target)
+        self.plugin_manifest(self.target, repository="https://example.invalid/llm-wiki.git")
         git(self.target, "init", "-q")
         git(self.target, "add", "-A")
         git(self.target, "commit", "-q", "-m", "schema: 導入先を作る")
         # テンプレートの側で、スクリプトを直したことにする
         self.write("scripts/wiki_search.py", self.read("scripts/wiki_search.py") + "\n# テンプレートで直した\n")
         self.write("scripts/new_tool.py", "print('new')\n")
+        self.write(".plugin/scripts/wiki_vault.py", self.read(".plugin/scripts/wiki_vault.py") + "\n# テンプレートで直した\n")
 
     def test_copies_scripts_but_keeps_rules_and_skills(self):
         result = self.setup_script("--update-scripts", str(self.target))
@@ -31,6 +34,10 @@ class UpdateScriptsTest(VaultCase):
         self.assertTrue((self.target / "scripts" / "new_tool.py").is_file())
         self.assertIn("導入先で足した決まり", self.read("AGENTS.md", self.target))
         self.assertIn("導入先で変えた手順", self.read(SKILL, self.target))
+        self.assertIn("テンプレートで直した", self.read(".plugin/scripts/wiki_vault.py", self.target), "プラグインのスクリプトも写す")
+        self.assertIn("llm-wiki.git", self.read(MANIFEST, self.target), "プラグインのマニフェストは導入先のもの")
+        self.assertIn("テンプレートで直した", self.read(".plugin/scripts/wiki_vault.py", self.target), "プラグインのスクリプトも写す")
+        self.assertIn("llm-wiki.git", self.read(MANIFEST, self.target), "プラグインのマニフェストは導入先のもの")
         # コミットはしない(人が差分を確かめて PR で出す)
         status = git(self.target, "status", "--porcelain").stdout
         self.assertIn("scripts/wiki_search.py", status)

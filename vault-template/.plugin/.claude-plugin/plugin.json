@@ -1,0 +1,5 @@
+{
+  "name": "my-wiki",
+  "description": "LLM Wiki の vault「my-wiki」を読み書きするスキル(Query / Ingest / Lint / Submit / Setup)",
+  "repository": ""
+}

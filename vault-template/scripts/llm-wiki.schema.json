@@ -22,6 +22,10 @@
           "path": {
             "description": "vault のフォルダの絶対パス(区切りは /)。AGENTS.md・index.md・log.md があるフォルダ。",
             "type": "string"
+          },
+          "url": {
+            "description": "vault のリポジトリの URL。プラグインの作業用 clone(~/.llm-wiki/vaults/<名前>/)の元。プラグインの wiki_vault.py が ~/.llm-wiki.json に登録する。PC ごとに書き換えてよい(HTTPS か SSH か)。personal の vault には書かない。",
+            "type": "string"
           }
         }
       }
