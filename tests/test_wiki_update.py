@@ -123,7 +123,7 @@ class LogTest(VaultCase):
         git(self.vault, "init", "-q")
         self.add_valid_page()
         self.commit("ingest: 足した", "2026-10-27T09:00:00+09:00")
-        (self.vault / "wiki/build/sdk-link.md").unlink()
+        (self.vault / "vault/wiki/build/sdk-link.md").unlink()
         self.commit("lint: 消した", "2026-10-28T09:00:00+09:00")
         text = self.generate()
         self.assertIn("  * 削除: wiki/build/sdk-link.md", text)
@@ -152,8 +152,8 @@ class LogTest(VaultCase):
     def test_generated_files_stay_out_of_git(self):
         git(self.vault, "init", "-q")
         self.generate()
-        self.assertEqual(git(self.vault, "check-ignore", "-q", "index.md").returncode, 0)
-        self.assertEqual(git(self.vault, "check-ignore", "-q", "log.md").returncode, 0)
+        self.assertEqual(git(self.vault, "check-ignore", "-q", "vault/index.md").returncode, 0)
+        self.assertEqual(git(self.vault, "check-ignore", "-q", "vault/log.md").returncode, 0)
 
 
 class HookTest(LogTest):
@@ -171,9 +171,9 @@ class HookTest(LogTest):
     def test_checkout_and_merge_rebuild_both_files(self):
         self.commit("chore: 土台", "2026-10-26T09:00:00+09:00")
         main = git(self.vault, "symbolic-ref", "--short", "HEAD").stdout.strip()
-        (self.vault / "log.md").unlink()
+        (self.vault / "vault" / "log.md").unlink()
         self.assertEqual(git(self.vault, "checkout", "-q", "-b", "topic").returncode, 0)
-        self.assertTrue((self.vault / "log.md").is_file(), "checkout で作り直されていない")
+        self.assertTrue((self.vault / "vault" / "log.md").is_file(), "checkout で作り直されていない")
 
         self.add_valid_page()
         self.commit("ingest: ブランチで足した", "2026-10-27T09:00:00+09:00")

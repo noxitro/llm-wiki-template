@@ -38,7 +38,10 @@ import time
 from pathlib import Path
 
 CONFIG_NAME = ".llm-wiki.json"
-SETTINGS_NAME = "llm-wiki.vault.json"
+# vault のリポジトリの形(wiki_lint.py と同じ。このスクリプトはプラグインのキャッシュからも動くので、ここにも書く)
+PLUGIN_DIR = "plugin"
+BUNDLE_DIR = "vault"
+SETTINGS_FILE = f"{BUNDLE_DIR}/llm-wiki.vault.json"
 PENDING = "refs/heads/wiki/pending"
 PERSONAL_ID = "personal"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -46,7 +49,7 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 STALE = dt.timedelta(hours=24)
 NETWORK_TIMEOUT = 300
 LOCAL_TIMEOUT = 120
-# プラグインのフォルダ(.plugin/)。キャッシュの中か、clone の中
+# プラグインのフォルダ(plugin/)。キャッシュの中か、clone の中
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_PARTS = (".claude-plugin", "skills", "scripts")
 
@@ -446,7 +449,7 @@ def tend_pending(vault: Vault) -> dict:
     if not pending:  # ほかのセッションの sync が、マージ済みとして同時に消した
         return {"pending": 0, "merged": True}
     result["pending"] = vault.count(origin, pending)
-    changed = out(vault.git("diff", "--name-only", f"{origin}...{pending}", "--", "wiki")).splitlines()
+    changed = out(vault.git("diff", "--name-only", f"{origin}...{pending}", "--", f"{BUNDLE_DIR}/wiki")).splitlines()
     result["changed_pages"] = len([name for name in changed if name.endswith(".md")])
     return result
 
@@ -504,8 +507,8 @@ def same_text(a: Path, b: Path) -> bool:
 
 
 def plugin_outdated(source: Path, vault: Vault) -> bool:
-    """呼び出し元のプラグイン(キャッシュ)が、clone の読む位置の .plugin/ と違うか。"""
-    mine = vault.path / ".plugin"
+    """呼び出し元のプラグイン(キャッシュ)が、clone の読む位置の plugin/ と違うか。"""
+    mine = vault.path / PLUGIN_DIR
     for part in PLUGIN_PARTS:
         files = {p.relative_to(source).as_posix() for p in (source / part).rglob("*") if p.is_file() and "__pycache__" not in p.parts}
         theirs = {p.relative_to(mine).as_posix() for p in (mine / part).rglob("*") if p.is_file() and "__pycache__" not in p.parts}
@@ -531,9 +534,9 @@ def register(vault: Vault) -> None:
 def sync_one(vault_id: str, args) -> dict:
     target = resolve_vault(vault_id)
     if not isinstance(target, Vault):
-        return {"id": vault_id, "path": posix(target), "role": "personal"}
+        return {"id": vault_id, "path": posix(target), "bundle": posix(target / BUNDLE_DIR), "role": "personal"}
     notes = ensure_clone(target)
-    entry: dict = {"id": vault_id, "path": posix(target.path), "url": target.url, "notes": notes}
+    entry: dict = {"id": vault_id, "path": posix(target.path), "bundle": posix(target.path / BUNDLE_DIR), "url": target.url, "notes": notes}
     if args.no_fetch:
         entry["fetched"] = False
     else:
@@ -548,7 +551,7 @@ def sync_one(vault_id: str, args) -> dict:
     entry["leftovers"], entry["removed"] = leftovers(target)
     if args.from_plugin and vault_id == plugin_meta()[0]:
         entry["plugin_outdated"] = plugin_outdated(Path(args.from_plugin), target)
-    settings = read_json(target.path / SETTINGS_NAME)
+    settings = read_json(target.path / SETTINGS_FILE)
     limit = settings.get("max_changed_pages")
     if isinstance(limit, int) and entry.get("changed_pages", 0) >= limit * 0.8:
         entry["submit_soon"] = True
@@ -575,14 +578,14 @@ def cmd_sync(args) -> dict:
 def cmd_begin(args) -> dict:
     target = resolve_vault(args.vault)
     if not isinstance(target, Vault):
-        return {"mode": "direct", "vault": args.vault, "path": posix(target), "lint": []}
+        return {"mode": "direct", "vault": args.vault, "path": posix(target), "bundle": posix(target / BUNDLE_DIR), "lint": []}
     ensure_clone(target)
     pending = target.rev(PENDING)
     base = pending or target.rev(target.origin())
     if not base:
         raise VaultError(f"{target.path} に読める既定ブランチが無い(sync を先に実行する)")
     path = make_worktree(target, base, "write", "pending" if pending else "origin")
-    return {"mode": "worktree", "vault": target.id, "path": posix(path), "lint": lint_args(target)}
+    return {"mode": "worktree", "vault": target.id, "path": posix(path), "bundle": posix(path / BUNDLE_DIR), "lint": lint_args(target)}
 
 
 def cmd_end(args) -> dict:
@@ -669,10 +672,10 @@ def delegate(argv: list[str]) -> int | None:
         target = resolve_vault(own_id)
     except VaultError:
         return None
-    if not isinstance(target, Vault) or PLUGIN_ROOT == (target.path / ".plugin").resolve():
+    if not isinstance(target, Vault) or PLUGIN_ROOT == (target.path / PLUGIN_DIR).resolve():
         return None
     ensure_clone(target)
-    script = target.path / ".plugin" / "scripts" / "wiki_vault.py"
+    script = target.path / PLUGIN_DIR / "scripts" / "wiki_vault.py"
     if not script.is_file():
         return None
     done = subprocess.run([sys.executable, str(script), *argv, "--from-plugin", str(PLUGIN_ROOT)],

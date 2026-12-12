@@ -14,6 +14,17 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 TEMPLATE = REPO / "vault-template"
 NOW = "2026-10-28T12:00:00+09:00"
+# vault のリポジトリの形: 中身は vault/(OKF のバンドル)、スクリプトは plugin/scripts/
+BUNDLE = "vault"
+SCRIPTS = Path("plugin") / "scripts"
+# バンドルの中にしか無いもの。write と read は、これらで始まるパスをバンドルからのパスとして扱う
+# (点検の出力もバンドルからのパスなので、テストでは同じ書き方で書ける)
+BUNDLE_NAMES = ("wiki", "raw", "index.md", "log.md", "llm-wiki.vault.json")
+
+
+def repo_rel(rel: str) -> str:
+    """テストに書いたパスを、vault のリポジトリのルートからのパスにする。"""
+    return f"{BUNDLE}/{rel}" if rel.split("/", 1)[0] in BUNDLE_NAMES else rel
 
 PAGE = textwrap.dedent("""\
     ---
@@ -82,27 +93,26 @@ class VaultCase(unittest.TestCase):
 
     def settings(self, root: Path | None = None, **changes) -> None:
         """vault の llm-wiki.vault.json の一部を書き換える。"""
-        path = (root or self.vault) / "llm-wiki.vault.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(self.read("llm-wiki.vault.json", root))
         data.update(changes)
         self.write("llm-wiki.vault.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n", root)
 
     def plugin_manifest(self, root: Path | None = None, **changes) -> None:
-        """vault の .plugin/.claude-plugin/plugin.json の一部を書き換える。"""
-        rel = ".plugin/.claude-plugin/plugin.json"
+        """vault の plugin/.claude-plugin/plugin.json の一部を書き換える。"""
+        rel = "plugin/.claude-plugin/plugin.json"
         data = json.loads(self.read(rel, root))
         data.update(changes)
         self.write(rel, json.dumps(data, ensure_ascii=False, indent=2) + "\n", root)
 
     def write(self, rel: str, text: str, root: Path | None = None) -> Path:
-        path = (root or self.vault) / rel
+        path = (root or self.vault) / repo_rel(rel)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8", newline="\n") as f:  # write_text(newline=) は 3.10 以降
             f.write(text)
         return path
 
     def read(self, rel: str, root: Path | None = None) -> str:
-        return ((root or self.vault) / rel).read_text(encoding="utf-8")
+        return ((root or self.vault) / repo_rel(rel)).read_text(encoding="utf-8")
 
     def add_valid_page(self) -> None:
         self.write("wiki/build/sdk-link.md", PAGE)
@@ -110,17 +120,17 @@ class VaultCase(unittest.TestCase):
 
     def lint(self, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
         vault = root or self.vault
-        return run(sys.executable, str(vault / "scripts" / "wiki_lint.py"), "--root", str(vault), "--now", NOW, *args)
+        return run(sys.executable, str(vault / SCRIPTS / "wiki_lint.py"), "--root", str(vault), "--now", NOW, *args)
 
     def update(self, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
         vault = root or self.vault
-        return run(sys.executable, str(vault / "scripts" / "wiki_update.py"), "--root", str(vault), "--now", NOW, *args)
+        return run(sys.executable, str(vault / SCRIPTS / "wiki_update.py"), "--root", str(vault), "--now", NOW, *args)
 
     def setup_script(self, *args: str, stdin: str | None = None, root: Path | None = None) -> subprocess.CompletedProcess:
         # ~/.llm-wiki.json はテストの一時フォルダに置く。コミットの書き手も一時的に決める
         env = {"LLM_WIKI_HOME": str(self.home), "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com",
                "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com"}
-        return run(sys.executable, str((root or self.vault) / "scripts" / "setup.py"), *args, stdin=stdin, env=env)
+        return run(sys.executable, str((root or self.vault) / SCRIPTS / "setup.py"), *args, stdin=stdin, env=env)
 
     def assertFinding(self, result: subprocess.CompletedProcess, level: str, fragment: str) -> None:
         lines = [line for line in result.stdout.splitlines() if line.startswith(level) and fragment in line]

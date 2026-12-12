@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """LLM Wiki のページを探す(index.md をまるごと読まずに、当たるページだけを返す)。
 
-    python scripts/wiki_search.py 語 [語 ...]                       # この vault を探す
-    python scripts/wiki_search.py --work <作業フォルダ> 語 [語 ...]   # 作業フォルダに紐づく vault すべてを、その scope で探す
+    python plugin/scripts/wiki_search.py 語 [語 ...]                       # この vault を探す
+    python plugin/scripts/wiki_search.py --work <作業フォルダ> 語 [語 ...]   # 作業フォルダに紐づく vault すべてを、その scope で探す
 
 - 語はいくつでも渡せる。言い換え(英語と日本語、エラーコード、略称)を並べるほど取りこぼしが減る。
   どれかの語が当たればよく(OR)、多くの語が、重い場所で当たるページほど上に来る。
@@ -14,7 +14,7 @@
 語の分け方: 英数字の語は小文字にし、識別子は camelCase・snake_case でも分ける(`LoadAsset` → loadasset, load, asset)。
 日本語など区切りの無い文字は 2 文字ずつの組にする(「描画処理」→ 描画, 画処, 処理)。
 
-索引は vault の .cache/ に置く(git で管理しない)。ページの更新時刻と大きさを見て、変わった分だけ入れ直すので、
+索引は vault のリポジトリのルートの .cache/ に置く(git で管理しない)。ページの更新時刻と大きさを見て、変わった分だけ入れ直すので、
 git のフックが動いていない PC でも、古いまま探すことはない。SQLite に全文検索(FTS5)が無い Python では、
 索引を使わずにすべてのページを読んで探す(遅いが、結果の並びは同じ考え方)。
 
@@ -32,7 +32,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from wiki_lint import RESERVED, SETTINGS_NAME, bundle_files, load_doc, load_settings
+from wiki_lint import BUNDLE_DIR, RESERVED, SCHEMA_FILE, SCRIPT_VAULT, bundle_files, is_vault, load_doc, load_settings, vault_root
 
 CACHE_DIR = ".cache"
 CACHE_NAME = "wiki-search.sqlite"
@@ -273,6 +273,11 @@ class Vault:
     role: str
     scope_names: set[str] = field(default_factory=set)
 
+    @property
+    def bundle(self) -> Path:
+        """ページのあるバンドル(vault/)。root は vault のリポジトリのルート。"""
+        return self.root / BUNDLE_DIR
+
 
 @dataclass
 class Hit:
@@ -294,7 +299,7 @@ def make_vault(name: str, root: Path) -> Vault:
 
 def vaults_from_work(work: Path) -> tuple[list[Vault], list[str], list[str]]:
     """setup.py --show と同じ設定から、探す vault と scope を決める。戻り値: (vault, scope, 注意)。"""
-    import setup  # 同じ scripts/ にある
+    import setup  # 同じ plugin/scripts/ にある
 
     shown = setup.show(work)
     vaults, notes = [], []
@@ -316,12 +321,12 @@ def run_search(vaults: list[Vault], tokens: list[str], use_fts: bool) -> list[Hi
         if use_fts:
             db = _open_cache(vault.root)
             try:
-                refresh(db, vault.root)
+                refresh(db, vault.bundle)
                 found = search_fts(db, tokens)
             finally:
                 db.close()
         else:
-            found = search_scan(vault.root, tokens)
+            found = search_scan(vault.bundle, tokens)
         hits += [Hit(score, vault, rel, meta) for score, rel, meta in found]
     return sorted(hits, key=lambda h: -h.score)
 
@@ -357,7 +362,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="LLM Wiki のページを探す(当たるページだけを返す)")
     parser.add_argument("words", nargs="+", help="探す語。言い換えを並べてよい(どれかが当たればよい)")
     target = parser.add_mutually_exclusive_group()
-    target.add_argument("--root", type=Path, action="append", help="探す vault(何度でも。既定: このスクリプトの 1 つ上)")
+    target.add_argument("--root", type=Path, action="append",
+                        help="探す vault のリポジトリのルート(何度でも。既定: このスクリプトの plugin/scripts/ の 2 つ上)")
     target.add_argument("--work", type=Path, help="作業フォルダ。紐づく vault すべてを、その scope で探す")
     parser.add_argument("--scope", help="scope をカンマ区切りで渡す(--work のときは、設定の scope の代わりに使う)")
     parser.add_argument("--all-scopes", action="store_true", help="scope で絞らない")
@@ -380,12 +386,12 @@ def main(argv: list[str] | None = None) -> int:
             print("作業フォルダに紐づく vault が無い(/wiki-setup で紐づける)", file=sys.stderr)
             return 2
     else:
-        roots = args.root or [Path(__file__).resolve().parents[1]]
+        roots = args.root or [SCRIPT_VAULT]
         vaults = []
         for root in roots:
-            root = root.resolve()
-            if not (root / "AGENTS.md").is_file():
-                print(f"vault のルートでない({root} に AGENTS.md が無い)", file=sys.stderr)
+            root = vault_root(root)
+            if not is_vault(root):
+                print(f"vault のリポジトリのルートでない({root} に {SCHEMA_FILE} などが揃っていない)", file=sys.stderr)
                 return 2
             vaults.append(make_vault(root.name, root))
     if args.scope is not None:
@@ -420,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
             "outside_scope": outside,
             "deprecated": deprecated,
             "notes": notes,
-            "hits": [{"vault": h.vault.name, "role": h.vault.role, "path": (h.vault.root / h.rel).as_posix(), "rel": h.rel,
+            "hits": [{"vault": h.vault.name, "role": h.vault.role, "path": (h.vault.bundle / h.rel).as_posix(), "rel": h.rel,
                       "score": round(h.score, 3), **h.meta} for h in shown],
         }, ensure_ascii=False, indent=2))
     else:

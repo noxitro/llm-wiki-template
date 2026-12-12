@@ -4,7 +4,7 @@
 #
 # 送り先にすでにあるコミット(新しいブランチなら送り先の既定ブランチ)と、push するコミットを比べる。
 remote="$1"
-# vault の場所はこのフックの 1 つ上(vault がリポジトリのサブフォルダでも動く)
+# vault のリポジトリの場所はこのフックの 1 つ上(さらに大きなリポジトリのサブフォルダでも動く)
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 py=""
@@ -31,9 +31,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in refs/heads/wiki/*) only="--content-only" ;; esac
   # stdin は git が渡す ref の一覧なので、点検には渡さない
   if [ -n "$base" ]; then
-    "$py" "$root/scripts/wiki_lint.py" --base "$base" --head "$local_sha" $only </dev/null || status=1
+    "$py" "$root/plugin/scripts/wiki_lint.py" --base "$base" --head "$local_sha" $only </dev/null || status=1
   else
-    "$py" "$root/scripts/wiki_lint.py" --head "$local_sha" $only </dev/null || status=1
+    "$py" "$root/plugin/scripts/wiki_lint.py" --head "$local_sha" $only </dev/null || status=1
   fi
 done
 exit $status

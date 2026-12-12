@@ -1,4 +1,4 @@
-# LLM Wiki の機械の点検(scripts/wiki_lint.py)。PR と既定ブランチへの push で走る。
+# LLM Wiki の機械の点検(plugin/scripts/wiki_lint.py)。PR と既定ブランチへの push で走る。
 # 既定ブランチの保護で、このジョブ(wiki-lint)を必須のチェックにすると、通った PR だけが自動でマージされる。
 name: wiki-lint
 on:
@@ -29,6 +29,6 @@ jobs:
           WIKI_LINT_HEAD_REF: ${{ github.head_ref }}
         run: |
           case "$WIKI_LINT_HEAD_REF" in
-            wiki/*) python scripts/wiki_lint.py --base "$WIKI_LINT_BASE" --require-history --content-only ;;
-            *) python scripts/wiki_lint.py --base "$WIKI_LINT_BASE" --require-history ;;
+            wiki/*) python plugin/scripts/wiki_lint.py --base "$WIKI_LINT_BASE" --require-history --content-only ;;
+            *) python plugin/scripts/wiki_lint.py --base "$WIKI_LINT_BASE" --require-history ;;
           esac

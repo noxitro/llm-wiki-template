@@ -4,7 +4,7 @@
   "plugins": [
     {
       "name": "my-wiki",
-      "source": "./.plugin",
+      "source": "./plugin",
       "description": "LLM Wiki の vault「my-wiki」を読み書きするスキル"
     }
   ]

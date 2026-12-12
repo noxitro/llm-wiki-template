@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """LLM Wiki の機械の点検。
 
-AGENTS.md の規約(Open Knowledge Format v0.2 に沿う)を守っているかを、LLM の判断を挟まずに検査する。
-標準ライブラリだけで動く(Python 3.10 以上)。
+規約(plugin/schema.md。Open Knowledge Format v0.2 に沿う)を守っているかを、LLM の判断を挟まずに検査する。
+点検するのは vault/ の下(OKF のバンドル)。標準ライブラリだけで動く(Python 3.10 以上)。
 
-    python scripts/wiki_lint.py                     # 手元で点検する
-    python scripts/wiki_lint.py --base origin/main  # raw/ と規約の履歴の点検も、この ref と比べて行う
+    python plugin/scripts/wiki_lint.py                     # 手元で点検する
+    python plugin/scripts/wiki_lint.py --base origin/main  # raw/ と規約の履歴の点検も、この ref と比べて行う
 
 終了コード: 0 = エラーなし / 1 = エラーあり / 2 = 使い方の誤り
 """
@@ -47,8 +47,19 @@ FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\](?!:)")
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]\s]+)\]:")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
+# vault のリポジトリの形: 道具(plugin/)と中身(vault/。OKF のバンドル)を分ける
+PLUGIN_DIR = "plugin"
+BUNDLE_DIR = "vault"
+SCRIPTS_DIR = f"{PLUGIN_DIR}/scripts"
+SCHEMA_FILE = f"{PLUGIN_DIR}/schema.md"  # 共通の規約(テンプレートから写す)
+LOCAL_RULES = f"{BUNDLE_DIR}/AGENTS.md"  # この vault 固有の決まり(vault ごとに手で直す)
+RULE_FILES = (SCHEMA_FILE, LOCAL_RULES)
+# このスクリプトがある vault のリポジトリ(plugin/scripts/ の 2 つ上)
+SCRIPT_VAULT = Path(__file__).resolve().parents[2]
+
 SETTINGS_NAME = "llm-wiki.vault.json"
-ROLES = ("global", "personal")
+SETTINGS_FILE = f"{BUNDLE_DIR}/{SETTINGS_NAME}"
+ROLES =("global", "personal")
 APPROVALS = ("auto", "human")
 SUBMITS = ("pull-request", "push", "none")
 SCOPE_KINDS = ("project", "role")
@@ -217,7 +228,7 @@ def _parse_flow(text: str):
 
 
 def parse_yaml(lines: list[str]) -> dict:
-    """規約で使う YAML の形だけを読む(AGENTS.md の「ページの形」)。読めなければ YamlError。"""
+    """規約で使う YAML の形だけを読む(規約(plugin/schema.md)の「ページの形」)。読めなければ YamlError。"""
     items: list[tuple[int, str]] = []
     for raw in lines:
         lead = raw[:len(raw) - len(raw.lstrip())]
@@ -367,10 +378,23 @@ def parse_date(value) -> dt.date | None:
         return None
 
 
+def is_vault(root: Path) -> bool:
+    """vault のリポジトリのルートか(共通の規約・固有の決まり・スクリプトが揃っている)。"""
+    return all((root / rel).is_file() for rel in (SCHEMA_FILE, LOCAL_RULES, f"{SCRIPTS_DIR}/wiki_update.py"))
+
+
+def vault_root(path: Path) -> Path:
+    """渡された場所を vault のリポジトリのルートにそろえる(バンドルの vault/ を渡されたら 1 つ上)。"""
+    path = path.resolve()
+    if not is_vault(path) and path.name == BUNDLE_DIR and is_vault(path.parent):
+        return path.parent
+    return path
+
+
 def load_settings(root: Path) -> tuple[dict, list[str]]:
-    """vault の設定(llm-wiki.vault.json)を読み、(既定で埋めた設定, 誤りの一覧) を返す。"""
+    """vault の設定(vault/llm-wiki.vault.json)を読み、(既定で埋めた設定, 誤りの一覧) を返す。root は vault のリポジトリのルート。"""
     settings = json.loads(json.dumps(DEFAULT_SETTINGS))
-    path = root / SETTINGS_NAME
+    path = root / SETTINGS_FILE
     if not path.is_file():
         return settings, []
     try:
@@ -490,7 +514,7 @@ def check_conformance(docs: dict[str, Doc], report: Report) -> None:
         if doc.path.name in RESERVED:
             continue
         if doc.fm_error:
-            report.add(ERROR, rel, f"frontmatter を読めない: {doc.fm_error}(使える YAML の形は AGENTS.md の「ページの形」)")
+            report.add(ERROR, rel, f"frontmatter を読めない: {doc.fm_error}(使える YAML の形は 規約(plugin/schema.md)の「ページの形」)")
         elif doc.fm is None:
             report.add(ERROR, rel, "frontmatter が無い(OKF: 予約ファイル以外の .md には type を持つ frontmatter が要る)")
         elif not isinstance(doc.fm.get("type"), str) or not doc.fm["type"].strip():
@@ -501,7 +525,7 @@ def check_actor_events(rel: str, key: str, value, report: Report, required: bool
     """generated / verified の { by, at } を点検し、読めた at を返す。"""
     if value is None:
         if required:
-            report.add(ERROR, rel, f"{key} が無い(書き方は AGENTS.md の「ページの形」)")
+            report.add(ERROR, rel, f"{key} が無い(書き方は 規約(plugin/schema.md)の「ページの形」)")
         return []
     events = as_list(value) if key == "verified" else [value]
     if key == "verified" and not events and required:
@@ -667,12 +691,12 @@ def check_pages(root: Path, docs: dict[str, Doc], now: dt.datetime, fail_on_stal
     return pages, cited
 
 
-def check_generated(root: Path, docs: dict[str, Doc], report: Report) -> None:
-    """index.md と log.md は wiki_update.py の生成物なので、ルートにだけ置き、git で管理しない。"""
+def check_generated(bundle: Path, docs: dict[str, Doc], report: Report) -> None:
+    """index.md と log.md は wiki_update.py の生成物なので、バンドルのルート(vault/)にだけ置き、git で管理しない。"""
     for rel, doc in docs.items():
         if doc.path.name in RESERVED and rel not in RESERVED:
-            report.add(ERROR, rel, f"{doc.path.name} はルートにだけ生成される(ここには置かない)")
-    tracked = git(root, "ls-files", "--", *sorted(RESERVED))
+            report.add(ERROR, rel, f"{doc.path.name} は {BUNDLE_DIR}/ の直下にだけ生成される(ここには置かない)")
+    tracked = git(bundle, "ls-files", "--", *sorted(RESERVED))
     if tracked.returncode == 0:
         for rel in tracked.stdout.split():
             report.add(ERROR, rel, f"生成物が git で管理されている(git rm --cached {rel} で外す)")
@@ -738,14 +762,15 @@ def check_watches(watches, cited, repos_path: Path, fail_on_stale: bool, report:
             report.add(WARN, where, f"差分を取れない: {diff.stderr.strip()}")
 
 
-# 自動で書かれ、自動でマージされうる場所(ページと根拠)
-CONTENT_DIRS = ("wiki/", "raw/")
+# 自動で書かれ、自動でマージされうる場所(ページと根拠。vault のリポジトリのルートから)
+CONTENT_DIRS = (f"{BUNDLE_DIR}/wiki/", f"{BUNDLE_DIR}/raw/")
 
 
 def check_history(root: Path, base: str | None, head: str | None, require: bool, max_pages: int | None, report: Report,
                   content_only: bool = False) -> None:
     """raw/ が足すだけになっているか、変わったページが上限を超えていないか、規約の変更が schema: のコミットになっているかを、
-    base と比べて確かめる。"""
+    base と比べて確かめる。root は vault のリポジトリのルート。ページと根拠の差分はバンドル(vault/)からのパスで見る。"""
+    bundle = root / BUNDLE_DIR
     skipped = ERROR if require else INFO
     if git(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
         report.add(skipped, "", "git の作業ツリーとして読めないので、raw/ と規約の履歴は確かめていない")
@@ -767,7 +792,7 @@ def check_history(root: Path, base: str | None, head: str | None, require: bool,
     # head があればそのコミットと、無ければ作業ツリー(未コミットの変更を含む)と比べる
     target = [head] if head else []
 
-    diff = git(root, "diff", "--name-status", "--no-renames", "--relative", "-z", merge_base, *target, "--", "raw/")
+    diff = git(bundle, "diff", "--name-status", "--no-renames", "--relative", "-z", merge_base, *target, "--", "raw/")
     fields = diff.stdout.split("\0")
     for status, path in zip(fields[0::2], fields[1::2]):
         if status and not status.startswith("A"):
@@ -775,10 +800,10 @@ def check_history(root: Path, base: str | None, head: str | None, require: bool,
             report.add(ERROR, path, f"既存の根拠ファイルが{kind}(raw/ は足すだけ。取り直した根拠は新しいファイルにする)")
 
     if max_pages:
-        changed = git(root, "diff", "--name-only", "--no-renames", "--relative", "-z", merge_base, *target, "--", "wiki/")
+        changed = git(bundle, "diff", "--name-only", "--no-renames", "--relative", "-z", merge_base, *target, "--", "wiki/")
         pages = {path for path in changed.stdout.split("\0") if path.endswith(".md")}
         if not head:  # 作業ツリーと比べるときは、まだ git に足していないページも数える
-            untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", "wiki/")
+            untracked = git(bundle, "ls-files", "--others", "--exclude-standard", "-z", "--", "wiki/")
             pages |= {path for path in untracked.stdout.split("\0") if path.endswith(".md")}
         if len(pages) > max_pages:
             report.add(ERROR, "", f"1 回で変わったページが {len(pages)} 件ある(上限 {max_pages} 件。{SETTINGS_NAME} の max_changed_pages)。"
@@ -791,23 +816,24 @@ def check_history(root: Path, base: str | None, head: str | None, require: bool,
         others = [path for path in changed.stdout.split("\0") if path and not path.startswith(CONTENT_DIRS)]
         if others:
             shown = ", ".join(others[:5]) + (f" ほか {len(others) - 5} 件" if len(others) > 5 else "")
-            report.add(ERROR, "", f"自動で出す提出に、ページと根拠(wiki/・raw/)以外の変更がある({shown})。"
+            report.add(ERROR, "", f"自動で出す提出に、ページと根拠({BUNDLE_DIR}/wiki/・{BUNDLE_DIR}/raw/)以外の変更がある({shown})。"
                                   "規約・スクリプト・スキル・設定は、人が確かめる PR で別に出す")
 
-    if git(root, "diff", "--quiet", merge_base, *target, "--", "AGENTS.md").returncode == 1:
-        subjects = git(root, "log", "--format=%s", f"{merge_base}..{head or 'HEAD'}", "--", "AGENTS.md").stdout
-        if not any(line.startswith("schema: ") for line in subjects.split("\n")):
-            report.add(WARN, "AGENTS.md", "規約が変わっているが、schema: で始まるコミットになっていない")
+    for rule in RULE_FILES:
+        if git(root, "diff", "--quiet", merge_base, *target, "--", rule).returncode == 1:
+            subjects = git(root, "log", "--format=%s", f"{merge_base}..{head or 'HEAD'}", "--", rule).stdout
+            if not any(line.startswith("schema: ") for line in subjects.split("\n")):
+                report.add(WARN, rule, "規約が変わっているが、schema: で始まるコミットになっていない")
 
 
 MARKETPLACE = ".claude-plugin/marketplace.json"
-PLUGIN_DIR = ".plugin"
-PLUGIN_MANIFEST = ".plugin/.claude-plugin/plugin.json"
+PLUGIN_MANIFEST = f"{PLUGIN_DIR}/.claude-plugin/plugin.json"
+PLUGIN_SOURCES = (f"./{PLUGIN_DIR}", f"./{PLUGIN_DIR}/")
 
 
 def check_plugin(root: Path, settings: dict, report: Report) -> None:
     """vault を marketplace として配るためのマニフェスト。壊れると、全員の導入と更新が止まる。"""
-    if settings["role"] != "global" or not ((root / MARKETPLACE).exists() or (root / PLUGIN_DIR).exists()):
+    if settings["role"] != "global" or not ((root / MARKETPLACE).exists() or (root / PLUGIN_MANIFEST).exists()):
         return
 
     def load(rel: str) -> dict | None:
@@ -831,12 +857,12 @@ def check_plugin(root: Path, settings: dict, report: Report) -> None:
     name = plugin.get("name")
     if not isinstance(name, str) or not SCOPE_NAME_RE.match(name) or name == "personal":
         report.add(ERROR, PLUGIN_MANIFEST, f"name は vault の名前(英小文字・数字・-。personal 以外)にする: {name!r}")
-    entries = [p for p in market.get("plugins", []) if isinstance(p, dict) and p.get("source") in ("./.plugin", "./.plugin/")] \
+    entries = [p for p in market.get("plugins", []) if isinstance(p, dict) and p.get("source") in PLUGIN_SOURCES] \
         if isinstance(market.get("plugins"), list) else []
     if not isinstance(market.get("owner"), dict) or not market["owner"].get("name"):
         report.add(ERROR, MARKETPLACE, "owner.name が無い")
     if not entries:
-        report.add(ERROR, MARKETPLACE, 'plugins に source が "./.plugin" の項目が無い')
+        report.add(ERROR, MARKETPLACE, f'plugins に source が "./{PLUGIN_DIR}" の項目が無い')
     elif entries[0].get("name") != name:
         report.add(ERROR, MARKETPLACE, f"plugins の name「{entries[0].get('name')}」が {PLUGIN_MANIFEST} の name「{name}」と違う(install できなくなる)")
     if market.get("name") != name:
@@ -846,8 +872,10 @@ def check_plugin(root: Path, settings: dict, report: Report) -> None:
         repo = repo.get("url")
     if not isinstance(repo, str) or not repo.strip():
         report.add(WARN, PLUGIN_MANIFEST, "repository が空(スキルが vault を clone する URL。vault を作ったら書く)")
-    if not (root / PLUGIN_DIR / "scripts" / "wiki_vault.py").is_file():
-        report.add(ERROR, PLUGIN_DIR, "scripts/wiki_vault.py が無い(スキルが vault を clone して書き込むのに要る)")
+    if not (root / SCRIPTS_DIR / "wiki_vault.py").is_file():
+        report.add(ERROR, SCRIPTS_DIR, "wiki_vault.py が無い(スキルが vault を clone して書き込むのに要る)")
+    if not (root / PLUGIN_DIR / "skills").is_dir():
+        report.add(ERROR, PLUGIN_DIR, "skills/ が無い(プラグインとして入れるスキル)")
 
 
 def check_secrets(docs: dict[str, Doc], report: Report) -> None:
@@ -874,38 +902,43 @@ def check_personal_info(docs: dict[str, Doc], settings: dict, report: Report) ->
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="LLM Wiki の機械の点検(AGENTS.md の規約と OKF v0.2 に沿っているか)")
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1], help="wiki のルート(既定: このスクリプトの 1 つ上)")
+    parser = argparse.ArgumentParser(description="LLM Wiki の機械の点検(plugin/schema.md の規約と OKF v0.2 に沿っているか)")
+    parser.add_argument("--root", type=Path, default=SCRIPT_VAULT,
+                        help="vault のリポジトリのルート(既定: このスクリプトの plugin/scripts/ の 2 つ上。vault/ を渡してもよい)")
     parser.add_argument("--base", help="raw/ と規約の履歴を比べる ref(既定: upstream。無ければ確かめない)")
     parser.add_argument("--head", help="履歴の点検で base と比べる側のコミット(既定: 作業ツリー。pre-push は push するコミットを渡す)")
     parser.add_argument("--repos", type=Path, help="watch のリポジトリ名 → 手元の場所の JSON(既定: <root>/wiki-lint.repos.json)")
     parser.add_argument("--fail-on-stale", action="store_true", help="「要再確認」をエラーにする(既定は警告)")
     parser.add_argument("--require-history", action="store_true", help="raw/ と規約の履歴を確かめられないときをエラーにする(CI 向け)")
-    parser.add_argument("--content-only", action="store_true", help="base と比べて wiki/ と raw/ 以外が変わっていればエラーにする(自動で出す提出向け)")
+    parser.add_argument("--content-only", action="store_true",
+                        help=f"base と比べて {BUNDLE_DIR}/wiki/ と {BUNDLE_DIR}/raw/ 以外が変わっていればエラーにする(自動で出す提出向け)")
     parser.add_argument("--now", help=argparse.SUPPRESS)  # テスト用: stale_after と比べる現在時刻
     args = parser.parse_args(argv)
 
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8")
-    root = args.root.resolve()
-    if not (root / "AGENTS.md").is_file():
-        print(f"wiki のルートでない({root} に AGENTS.md が無い)", file=sys.stderr)
+    root = vault_root(args.root)
+    if not is_vault(root):
+        print(f"vault のリポジトリのルートでない({root} に {SCHEMA_FILE}・{LOCAL_RULES}・{SCRIPTS_DIR}/wiki_update.py が揃っていない)",
+              file=sys.stderr)
         return 2
     now = parse_datetime(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
     if now is None:
         print(f"--now が時差つきの ISO 8601 日時でない: {args.now}", file=sys.stderr)
         return 2
 
+    # ページ・根拠の場所(rel)は、バンドル(vault/)からのパスで出す。OKF の Concept ID と sources の /raw/ に揃う
+    bundle = root / BUNDLE_DIR
     report = Report()
     settings, errors = load_settings(root)
     for message in errors:
-        report.add(ERROR, SETTINGS_NAME, message)
-    files = bundle_files(root)
-    check_encoding(root, files, report)
-    docs = {doc.rel: doc for doc in (load_doc(root, path) for path in files)}
+        report.add(ERROR, SETTINGS_FILE, message)
+    files = bundle_files(bundle)
+    check_encoding(bundle, files, report)
+    docs = {doc.rel: doc for doc in (load_doc(bundle, path) for path in files)}
     check_conformance(docs, report)
-    pages, cited = check_pages(root, docs, now, args.fail_on_stale, settings, report)
-    check_generated(root, docs, report)
+    pages, cited = check_pages(bundle, docs, now, args.fail_on_stale, settings, report)
+    check_generated(bundle, docs, report)
     watches = check_raw(docs, cited, report)
     check_watches(watches, cited, args.repos or root / "wiki-lint.repos.json", args.fail_on_stale, report)
     check_history(root, args.base or None, args.head or None, args.require_history, settings["max_changed_pages"], report,
@@ -914,7 +947,7 @@ def main(argv: list[str] | None = None) -> int:
     check_personal_info(docs, settings, report)
     check_plugin(root, settings, report)
 
-    print(f"wiki: {root}  ページ {len(pages)} 件(OKF v{OKF_VERSION}、{settings['role']})")
+    print(f"wiki: {bundle}  ページ {len(pages)} 件(OKF v{OKF_VERSION}、{settings['role']})")
     report.print()
     return 1 if report.count(ERROR) else 0
 

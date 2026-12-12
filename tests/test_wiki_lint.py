@@ -7,7 +7,7 @@ import unittest
 
 from helpers import PAGE, TEMPLATE, VaultCase, git
 
-spec = importlib.util.spec_from_file_location("wiki_lint", TEMPLATE / "scripts" / "wiki_lint.py")
+spec = importlib.util.spec_from_file_location("wiki_lint", TEMPLATE / "plugin" / "scripts" / "wiki_lint.py")
 wiki_lint = importlib.util.module_from_spec(spec)
 sys.modules["wiki_lint"] = wiki_lint  # dataclass が自分のモジュールを引けるように
 spec.loader.exec_module(wiki_lint)
@@ -58,9 +58,9 @@ class LintTest(VaultCase):
         self.assertIn("ページ 1 件", result.stdout)
 
     def test_every_md_needs_type(self):
-        self.write("notes.md", "# 型の無いメモ\n")
+        self.write("vault/notes.md", "# 型の無いメモ\n")
         self.assertFinding(self.lint(), "ERROR", "frontmatter が無い")
-        self.write("notes.md", "---\ntitle: x\n---\n# x\n")
+        self.write("vault/notes.md", "---\ntitle: x\n---\n# x\n")
         self.assertFinding(self.lint(), "ERROR", "type が無いか空")
 
     def test_dot_folders_are_outside_the_bundle(self):
@@ -116,13 +116,13 @@ class LintTest(VaultCase):
 
     def test_generated_files_belong_at_the_root_only(self):
         self.write("wiki/index.md", "# x\n")
-        self.assertFinding(self.lint(), "ERROR", "ルートにだけ生成される")
+        self.assertFinding(self.lint(), "ERROR", "直下にだけ生成される")
 
     def test_generated_files_must_not_be_tracked(self):
         git(self.vault, "init", "-q")
         self.assertEqual(self.update().returncode, 0)
         self.assertClean(self.lint())
-        git(self.vault, "add", "-f", "index.md")
+        git(self.vault, "add", "-f", "vault/index.md")
         self.assertFinding(self.lint(), "ERROR", "生成物が git で管理されている")
 
     def test_raw_errors(self):
@@ -161,8 +161,9 @@ class HistoryTest(VaultCase):
         self.assertFinding(self.lint("--base", "HEAD", root=vault), "ERROR", "raw/2026-10-26-sdk-link.md  既存の根拠ファイルが変えられている")
 
         git(repo, "checkout", "-q", "--", ".")
-        self.write("AGENTS.md", self.read("AGENTS.md") + "\n追記\n")
-        self.assertFinding(self.lint("--base", "HEAD", root=vault), "WARN", "schema: で始まるコミットになっていない")
+        for rules in ("plugin/schema.md", "vault/AGENTS.md"):
+            self.write(rules, self.read(rules) + "\n追記\n")
+            self.assertFinding(self.lint("--base", "HEAD", root=vault), "WARN", f"{rules}  規約が変わっているが、schema: で始まるコミットになっていない")
 
         git(repo, "add", "-A")
         self.assertEqual(git(repo, "commit", "-qm", "schema: 規約を変えた").returncode, 0)

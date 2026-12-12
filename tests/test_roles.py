@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from helpers import PAGE, RAW, VaultCase, git
+from helpers import PAGE, RAW, VaultCase, git, repo_rel
 
 SCOPES = {"project": {"unity": "Unity を使うプロジェクト", "ue5": "UE5 を使うプロジェクト"},
           "role": {"ta": "テクニカルアーティスト", "tools": "ツール開発"}}
@@ -73,7 +73,7 @@ class SettingsTest(VaultCase):
         self.assertFinding(result, "ERROR", "英小文字・数字・- だけ")
 
     def test_missing_settings_fall_back_to_old_behavior(self):
-        (self.vault / "llm-wiki.vault.json").unlink()
+        (self.vault / "vault" / "llm-wiki.vault.json").unlink()
         self.add_valid_page()
         self.assertClean(self.lint())
 
@@ -162,8 +162,8 @@ class SetupRolesTest(VaultCase):
         personal = self.tmp / "personal"
         result = self.setup_script("--personal", str(personal))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for rel in ("AGENTS.md", "scripts/wiki_lint.py", ".githooks/pre-push", "wiki/.gitkeep", "raw/.gitkeep", "index.md"):
-            self.assertTrue((personal / rel).is_file(), rel)
+        for rel in ("AGENTS.md", "plugin/schema.md", "vault/AGENTS.md", "plugin/scripts/wiki_lint.py", ".githooks/pre-push", "wiki/.gitkeep", "raw/.gitkeep", "index.md"):
+            self.assertTrue((personal / repo_rel(rel)).is_file(), rel)
         self.assertFalse((personal / ".github").exists(), "personal に CI は写さない")
         self.assertEqual(json.loads(self.read("llm-wiki.vault.json", personal))["role"], "personal")
         self.assertEqual(git(personal, "log", "--format=%s").stdout.strip(), "schema: personal の vault を作った")
@@ -174,15 +174,17 @@ class SetupRolesTest(VaultCase):
         self.assertEqual(shown["personal"], ["personal"])
         self.assertEqual(shown["default"], "my-wiki", "プロジェクトでは global が既定のまま")
         self.assertTrue(shown["vaults"]["personal"]["found"])
+        for key, rel in (("bundle", "vault"), ("schema", "plugin/schema.md"), ("rules", "vault/AGENTS.md")):
+            self.assertEqual(shown["vaults"]["personal"][key], (personal / rel).resolve().as_posix(), key)
         self.assertEqual(shown["vaults"]["personal"]["submit"], "none")
 
     def test_personal_vault_follows_global_rules(self):
         personal = self.tmp / "personal"
         self.setup_script("--personal", str(personal))
-        self.write("AGENTS.md", self.read("AGENTS.md") + "\n- 足した決まり\n")
+        self.write("plugin/schema.md", self.read("plugin/schema.md") + "\n- 足した決まり\n")
         result = self.setup_script("--personal", str(personal))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("足した決まり", self.read("AGENTS.md", personal))
+        self.assertIn("足した決まり", self.read("plugin/schema.md", personal))
         self.assertEqual(json.loads(self.read("llm-wiki.vault.json", personal))["role"], "personal", "personal の設定は上書きしない")
         self.assertIn("schema: 規約とスクリプトを global の vault", git(personal, "log", "-1", "--format=%s").stdout)
 

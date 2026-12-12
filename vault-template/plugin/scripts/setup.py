@@ -10,23 +10,25 @@
 - `.github/copilot-instructions.md`: すでにあるときだけ、同じ節を書く(`--copilot-instructions` で新しく作る)
 
 あわせて、vault が git のリポジトリなら .githooks(push 前の点検、index.md と log.md の生成)を有効にし、
-index.md と log.md を作る。
+vault/index.md と vault/log.md を作る。
 
-スキルは vault の `.plugin/` にあり、vault を marketplace として登録して入れる(プラグイン)。
+vault のリポジトリは、道具の plugin/(共通の規約 schema.md・スキル・スクリプト)と、中身の vault/
+(ページ・根拠・vault 固有の決まり・設定)に分かれる。このスクリプトは plugin/scripts/ にある。
+スキルは plugin/ にあり、vault を marketplace として登録して入れる(プラグイン)。
 プラグインを使えないハーネスのために、`--skills` でホームフォルダのスキルの場所
 (`~/.claude/skills`・`~/.agents/skills`)にリンクを張ることもできる(プラグインと一緒に使うと二重になる)。
 
 ほかに、人ごとの設定(`~/.llm-wiki.json`)として、担当の scope と personal の vault を登録する。
 personal の vault が無ければ、この vault の規約とスクリプトから作る。
 
-    python scripts/setup.py <作業ディレクトリ>                          # 紐づける
-    python scripts/setup.py <作業ディレクトリ> --scope unity           # プロジェクトの scope も決める
-    python scripts/setup.py --my-scope ta --personal D:/wiki/personal  # 担当の scope と personal の vault
-    python scripts/setup.py --show <作業ディレクトリ>                   # スキルが読む、まとめた設定を JSON で出す
-    python scripts/setup.py <作業ディレクトリ> --unlink                 # 紐づけを外す
-    python scripts/setup.py --skills                                    # プラグインを使えないハーネスのために、スキルのリンクを張る
-    python scripts/setup.py --remove-skills                             # この vault を指すスキルのリンクを外す
-    python scripts/setup.py --update-scripts D:/wiki/my-wiki-dev        # テンプレートのスクリプトとフックを導入先に写す
+    python plugin/scripts/setup.py <作業ディレクトリ>                          # 紐づける
+    python plugin/scripts/setup.py <作業ディレクトリ> --scope unity           # プロジェクトの scope も決める
+    python plugin/scripts/setup.py --my-scope ta --personal D:/wiki/personal  # 担当の scope と personal の vault
+    python plugin/scripts/setup.py --show <作業ディレクトリ>                   # スキルが読む、まとめた設定を JSON で出す
+    python plugin/scripts/setup.py <作業ディレクトリ> --unlink                 # 紐づけを外す
+    python plugin/scripts/setup.py --skills                                    # プラグインを使えないハーネスのために、スキルのリンクを張る
+    python plugin/scripts/setup.py --remove-skills                             # この vault を指すスキルのリンクを外す
+    python plugin/scripts/setup.py --update-scripts D:/wiki/my-wiki-dev        # テンプレートの共通の規約とスクリプトを導入先に写す
 
 標準ライブラリだけで動く(Python 3.10 以上)。終了コード: 0 = 成功 / 1 = 失敗 / 2 = 使い方の誤り
 """
@@ -41,7 +43,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from wiki_lint import SETTINGS_NAME, load_settings
+from wiki_lint import (BUNDLE_DIR, LOCAL_RULES, PLUGIN_DIR, SCHEMA_FILE, SCRIPT_VAULT, SCRIPTS_DIR, SETTINGS_FILE, is_vault,
+                       load_settings)
 
 CONFIG_NAME = ".llm-wiki.json"
 SCHEMA_NAME = "llm-wiki.schema.json"
@@ -52,23 +55,29 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 CLAUDE_IMPORT = "@AGENTS.md"
 PROJECT_NAME = ".llm-wiki.project.json"
 PERSONAL_ID = "personal"
-# personal の vault を作る・揃えるときに写すもの(ページ・根拠・vault の設定・CI は写さない)
-SHARED_FILES = ("AGENTS.md", "CLAUDE.md", ".gitignore", ".gitattributes", "setup.bat", "setup.sh", "update.bat", "wiki-lint.bat", "wiki-search.bat")
-SHARED_DIRS = ("scripts", ".githooks")
-# --update-scripts で、テンプレートから導入先の vault に写すもの(規約・スキル・設定・CI は写さない。導入先で直すもの)
-SCRIPT_FILES = ("setup.bat", "setup.sh", "update.bat", "wiki-lint.bat", "wiki-search.bat")
-SCRIPT_DIRS = ("scripts", ".githooks", ".plugin/scripts")
+# 起動用のファイル(vault のリポジトリのルート。ダブルクリックで動かす)
+LAUNCHERS = ("setup.bat", "setup.sh", "update.bat", "wiki-lint.bat", "wiki-search.bat")
+# personal の vault を作る・揃えるときに写すもの(ページ・根拠・vault 固有の決まり・設定・スキル・CI は写さない)
+SHARED_FILES = ("AGENTS.md", "CLAUDE.md", ".gitignore", ".gitattributes", *LAUNCHERS, SCHEMA_FILE)
+SHARED_DIRS = (SCRIPTS_DIR, ".githooks")
+# personal の vault を作るときだけ写すもの(作ったあとは、その vault で直す)
+PERSONAL_SEED = (LOCAL_RULES, f"{BUNDLE_DIR}/CLAUDE.md")
+# --update-scripts で、テンプレートから導入先の vault に写すもの: 共通の規約とスクリプト。
+# vault 固有の決まり(vault/AGENTS.md)・スキル・設定・CI は写さない(導入先で直すもの)
+SCRIPT_FILES = (*LAUNCHERS, SCHEMA_FILE)
+SCRIPT_DIRS = (SCRIPTS_DIR, ".githooks")
 # 写さないが、テンプレートと違っていたら知らせるもの(点検の呼び方が変わったときに直す必要がある)
 SCRIPT_RELATED = (".github/workflows/wiki-lint.yml",)
 # スキルの置き場所(vault の中のプラグイン)と、--skills でリンクを張るホームフォルダの中の場所
-SKILLS_DIR = Path(".plugin") / "skills"
-PLUGIN_MANIFEST = Path(".plugin") / ".claude-plugin" / "plugin.json"
-LEGACY_SKILLS_DIR = Path(".claude") / "skills"  # 前の版の置き場所(--remove-skills で、ここを指すリンクも外す)
-# スキルが作業用 clone を置く場所(ホームフォルダの下。.plugin/scripts/wiki_vault.py と同じ)
+SKILLS_DIR = Path(PLUGIN_DIR) / "skills"
+PLUGIN_MANIFEST = Path(PLUGIN_DIR) / ".claude-plugin" / "plugin.json"
+# 前の版の置き場所(--remove-skills で、ここを指すリンクも外す)
+LEGACY_SKILLS_DIRS = (Path(".plugin") / "skills", Path(".claude") / "skills")
+# スキルが作業用 clone を置く場所(ホームフォルダの下。plugin/scripts/wiki_vault.py と同じ)
 MANAGED_DIR = Path(".llm-wiki") / "vaults"
 SKILL_HOMES = (Path(".claude") / "skills", Path(".agents") / "skills")
 PERSONAL_SETTINGS = {
-    "$schema": "./scripts/llm-wiki.vault.schema.json",
+    "$schema": "../plugin/scripts/llm-wiki.vault.schema.json",
     "role": "personal",
     "approval": "auto",
     "submit": "none",
@@ -76,7 +85,7 @@ PERSONAL_SETTINGS = {
     "max_changed_pages": None,
 }
 
-VAULT_ROOT = Path(__file__).resolve().parents[1]
+VAULT_ROOT = SCRIPT_VAULT
 
 
 class SetupError(Exception):
@@ -95,10 +104,6 @@ def slug(name: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", name.lower())).strip("-")
 
 
-def is_vault(path: Path) -> bool:
-    return all((path / name).is_file() for name in ("AGENTS.md", "scripts/wiki_update.py"))
-
-
 def posix(path: Path) -> str:
     return path.resolve().as_posix()
 
@@ -114,10 +119,11 @@ def render_block(config: dict) -> str:
 
 この作業ディレクトリは LLM Wiki の vault {names} を使う。スキルは vault のプラグイン(`/<vault の名前>:wiki-query` など)。プロジェクトの scope は `{PROJECT_NAME}`(共有)に、vault の手元の場所は `{CONFIG_NAME}` と `~/{CONFIG_NAME}`(各自。git で管理しない)にある。
 
-- 使う vault・場所・scope は推測せず、どれかの vault で `python <vault>/scripts/setup.py --show <この作業ディレクトリ>` を実行して確かめる。紐づいていなければ、人に `/<vault の名前>:wiki-setup` を勧める。
-- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、`python <vault>/scripts/wiki_search.py --work <この作業ディレクトリ> <語...>` で探す(語は言い換えを並べる。`index.md` はまるごと読まない)。global と personal の vault を、この作業の scope で絞って探す。当たったページを精読して前提にし、vault の名前とページの題名を出典として挙げる。無ければ何も言わずに続ける。
-- 書き込みの規約は vault の `AGENTS.md` にある。vault の設定 `approval` が `auto` なら、作業の区切りで Ingest と Verify を承認を待たずに行い、手元にコミットする。`human` なら人に頼まれたときだけ行う。
-- global の vault の場所は**読むためだけ**の作業用 clone。そこで書かない・コミットしない。書く前に `python <vault>/.plugin/scripts/wiki_vault.py sync` で最新にし、`python <vault>/.plugin/scripts/wiki_vault.py begin` が返す一時 worktree で書いてコミットし、`python <vault>/.plugin/scripts/wiki_vault.py end <worktree>` で戻す(規約の「手元の形」と「git」)。
+- 以下の `<vault>` は vault のリポジトリの場所。スクリプトは `<vault>/plugin/scripts/`、ページと根拠は `<vault>/vault/` の下にある。
+- 使う vault・場所・scope は推測せず、どれかの vault で `python <vault>/plugin/scripts/setup.py --show <この作業ディレクトリ>` を実行して確かめる。紐づいていなければ、人に `/<vault の名前>:wiki-setup` を勧める。
+- 参照: 新しい課題・調査・設計判断に着手するとき、過去に扱った可能性があれば、`python <vault>/plugin/scripts/wiki_search.py --work <この作業ディレクトリ> <語...>` で探す(語は言い換えを並べる。`index.md` はまるごと読まない)。global と personal の vault を、この作業の scope で絞って探す。当たったページを精読して前提にし、vault の名前とページの題名を出典として挙げる。無ければ何も言わずに続ける。
+- 書き込みの規約は vault の `plugin/schema.md`(共通)と `vault/AGENTS.md`(その vault 固有)にある。vault の設定 `approval` が `auto` なら、作業の区切りで Ingest と Verify を承認を待たずに行い、手元にコミットする。`human` なら人に頼まれたときだけ行う。
+- global の vault の場所は**読むためだけ**の作業用 clone。そこで書かない・コミットしない。書く前に `python <vault>/plugin/scripts/wiki_vault.py sync` で最新にし、`python <vault>/plugin/scripts/wiki_vault.py begin` が返す一時 worktree で書いてコミットし、`python <vault>/plugin/scripts/wiki_vault.py end <worktree>` で戻す(規約の「手元の形」と「git」)。
 - 外へ出す(push・PR)のは、人が `/<vault の名前>:wiki-submit` を頼んだときだけ。
 {END}
 """
@@ -242,9 +248,9 @@ def enable_hooks(plan: Plan, root: Path = VAULT_ROOT) -> None:
 
 
 def generate(plan: Plan, root: Path = VAULT_ROOT) -> None:
-    plan.note(f"生成      vault({root.name})の index.md と log.md(scripts/wiki_update.py)")
+    plan.note(f"生成      vault({root.name})の {BUNDLE_DIR}/index.md と {BUNDLE_DIR}/log.md({SCRIPTS_DIR}/wiki_update.py)")
     if not plan.dry_run:
-        done = subprocess.run([sys.executable, str(root / "scripts" / "wiki_update.py")], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        done = subprocess.run([sys.executable, str(root / SCRIPTS_DIR / "wiki_update.py")], capture_output=True, text=True, encoding="utf-8", errors="replace")
         if done.returncode != 0:
             raise SetupError(f"index.md と log.md を作れなかった: {done.stderr.strip()}")
 
@@ -273,7 +279,7 @@ def dump_json(data: dict) -> str:
 def vault_settings(root: Path) -> dict:
     settings, errors = load_settings(root)
     if errors:
-        raise SetupError(f"{root / SETTINGS_NAME} に誤りがある: " + " / ".join(errors))
+        raise SetupError(f"{root / SETTINGS_FILE} に誤りがある: " + " / ".join(errors))
     return settings
 
 
@@ -282,8 +288,8 @@ def check_scopes(names: list[str], kind: str, settings: dict) -> None:
     unknown = [name for name in names if name not in known]
     if unknown:
         listed = ", ".join(sorted(known)) or "(まだ無い)"
-        raise SetupError(f"scope {', '.join(unknown)} が vault の {SETTINGS_NAME} の scopes.{kind} に無い(使える名前: {listed})。"
-                         f"増やすときは vault の {SETTINGS_NAME} に足してコミットする")
+        raise SetupError(f"scope {', '.join(unknown)} が vault の {SETTINGS_FILE} の scopes.{kind} に無い(使える名前: {listed})。"
+                         f"増やすときは vault の {SETTINGS_FILE} に足してコミットする")
 
 
 def write_project(work: Path, vault_id: str, scope: list[str] | None, make_default: bool, plan: Plan) -> None:
@@ -311,7 +317,7 @@ def write_project(work: Path, vault_id: str, scope: list[str] | None, make_defau
 def link(work: Path, vault_id: str, make_default: bool, copilot: bool, scope: list[str] | None, plan: Plan) -> None:
     config_path = work / CONFIG_NAME
     config = load_config(config_path)
-    config["$schema"] = (VAULT_ROOT / "scripts" / SCHEMA_NAME).resolve().as_uri()
+    config["$schema"] = (VAULT_ROOT / SCRIPTS_DIR / SCHEMA_NAME).resolve().as_uri()
     vaults = config.setdefault("vaults", {})
     existing = vaults.get(vault_id)
     if isinstance(existing, dict) and existing.get("path") and Path(existing["path"]).resolve() != VAULT_ROOT:
@@ -402,16 +408,19 @@ def make_personal(target: Path, plan: Plan) -> None:
     if creating and target.is_dir() and any(target.iterdir()):
         raise SetupError(f"{target} は空でなく、vault でもない(空のフォルダか、まだ無いパスを指定する)")
     if not creating and vault_settings(target)["role"] != "personal":
-        raise SetupError(f"{target} は personal の vault でない({SETTINGS_NAME} の role)")
+        raise SetupError(f"{target} は personal の vault でない({SETTINGS_FILE} の role)")
     if vault_settings(VAULT_ROOT)["role"] != "global":
         raise SetupError("personal の vault は global の vault の setup から作る(規約とスクリプトをそこから写す)")
 
     for rel in shared_files(VAULT_ROOT):
         plan.copy(VAULT_ROOT / rel, target / rel, "global の vault から写す")
     if creating:
-        for rel in ("wiki/.gitkeep", "raw/.gitkeep"):
+        for rel in PERSONAL_SEED:
+            if (VAULT_ROOT / rel).is_file():
+                plan.copy(VAULT_ROOT / rel, target / rel, "global の vault から写す(この後は personal の vault で直す)")
+        for rel in (f"{BUNDLE_DIR}/wiki/.gitkeep", f"{BUNDLE_DIR}/raw/.gitkeep"):
             plan.write(target / rel, "", "空のフォルダ")
-        plan.write(target / SETTINGS_NAME, dump_json(PERSONAL_SETTINGS), "personal の vault の設定")
+        plan.write(target / SETTINGS_FILE, dump_json(PERSONAL_SETTINGS), "personal の vault の設定")
     if not plan.dry_run:
         if git(target, "rev-parse", "--is-inside-work-tree").returncode != 0:
             git(target, "init", "-q")
@@ -439,19 +448,21 @@ def script_files(root: Path) -> list[str]:
 
 
 def update_scripts(target: Path, plan: Plan) -> None:
-    """この vault(テンプレート)のスクリプトとフックを、導入先の vault に写す。規約・スキル・設定は写さない。コミットはしない。"""
+    """この vault(テンプレート)の共通の規約・スクリプト・フックを、導入先の vault に写す。
+    vault 固有の決まり・スキル・設定は写さない。コミットはしない。"""
     target = target.expanduser().resolve()
     if target == VAULT_ROOT:
         raise SetupError("写す先がこの vault 自身になっている(導入先の vault を指定する)")
     if not is_vault(target):
-        raise SetupError(f"{target} は vault でない(AGENTS.md と scripts/wiki_update.py が無い)")
+        raise SetupError(f"{target} は vault のリポジトリでない({SCHEMA_FILE}・{LOCAL_RULES}・{SCRIPTS_DIR}/wiki_update.py が揃っていない。"
+                         "前の形の vault なら、README の「前の形の vault から移る」で先に移す)")
     if vault_settings(target)["role"] == "personal":
         raise SetupError("personal の vault は、global の vault の setup の --personal で揃える")
     files = script_files(VAULT_ROOT)
     if git(target, "rev-parse", "--is-inside-work-tree").returncode == 0:
         dirty = git(target, "status", "--porcelain", "--", *SCRIPT_FILES, *SCRIPT_DIRS).stdout.strip()
         if dirty:
-            raise SetupError(f"{target} のスクリプトに、コミットしていない変更がある(先にコミットするか戻す):\n{dirty}")
+            raise SetupError(f"{target} の共通の規約かスクリプトに、コミットしていない変更がある(先にコミットするか戻す):\n{dirty}")
     for rel in files:
         plan.copy(VAULT_ROOT / rel, target / rel, f"{VAULT_ROOT.name} から写す")
     ours = set(files)
@@ -463,9 +474,9 @@ def update_scripts(target: Path, plan: Plan) -> None:
         if source.is_file() and (not dest.is_file() or dest.read_bytes() != source.read_bytes()):
             plan.note(f"確かめる  {dest}(写す元と違う。点検の呼び方が変わっていれば手で直す)")
     if not plan.lines or all(not line.startswith(("作成", "更新")) for line in plan.lines):
-        plan.note("変更なし  スクリプトとフックは写す元と同じ")
+        plan.note("変更なし  共通の規約・スクリプト・フックは写す元と同じ")
     else:
-        plan.note(f"次に      {target} で点検(scripts/wiki_lint.py)を通し、差分を確かめてから「schema: 」で始まるコミットにして PR で出す")
+        plan.note(f"次に      {target} で点検({SCRIPTS_DIR}/wiki_lint.py)を通し、差分を確かめてから「schema: 」で始まるコミットにして PR で出す")
 
 
 def commit_personal(target: Path, creating: bool, plan: Plan) -> None:
@@ -520,7 +531,7 @@ def skill_names(root: Path = VAULT_ROOT) -> list[str]:
 
 
 def link_skills(plan: Plan) -> None:
-    """vault の .plugin/skills/<名前> を、ホームフォルダのスキルの場所にリンクする(プラグインを使えないハーネス向け)。"""
+    """vault の plugin/skills/<名前> を、ホームフォルダのスキルの場所にリンクする(プラグインを使えないハーネス向け)。"""
     if vault_settings(VAULT_ROOT)["role"] != "global":
         plan.note("情報      personal の vault なので、スキルのリンクは張っていない(スキルは global の vault から張る)")
         return
@@ -574,9 +585,9 @@ def link_skills(plan: Plan) -> None:
 def unlink_skills(plan: Plan) -> None:
     """この vault を指すスキルのリンクだけを外す(ほかを指すリンクと、リンクでないフォルダは触らない)。
 
-    前の版の置き場所(.claude/skills/)を指すリンクも外す(プラグインに移るとき、スキルが二重にならないように)。
+    前の版の置き場所(.plugin/skills/・.claude/skills/)を指すリンクも外す(プラグインに移るとき、スキルが二重にならないように)。
     """
-    roots = {(VAULT_ROOT / SKILLS_DIR).resolve(), (VAULT_ROOT / LEGACY_SKILLS_DIR).resolve()}
+    roots = {(VAULT_ROOT / folder).resolve() for folder in (SKILLS_DIR, *LEGACY_SKILLS_DIRS)}
     for home in SKILL_HOMES:
         folder = home_dir() / home
         if not folder.is_dir():
@@ -621,6 +632,8 @@ def show(work: Path) -> dict:
         root = Path(entry.get("path", "")) if isinstance(entry, dict) else None
         info: dict = {"path": entry.get("path") if isinstance(entry, dict) else None, "found": bool(root and is_vault(root))}
         if info["found"]:
+            # スキルが読む場所: 共通の規約・vault 固有の決まり・ページと根拠のバンドル
+            info.update(schema=posix(root / SCHEMA_FILE), rules=posix(root / LOCAL_RULES), bundle=posix(root / BUNDLE_DIR))
             settings, errors = load_settings(root)
             info.update({key: settings[key] for key in ("role", "approval", "submit")})
             if errors:
@@ -677,7 +690,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scope", help="プロジェクトの scope(カンマ区切り。vault の scopes.project の名前)。.llm-wiki.project.json に書く")
     parser.add_argument("--my-scope", help="自分の担当の scope(カンマ区切り。vault の scopes.role の名前)。~/.llm-wiki.json に書く")
     parser.add_argument("--personal", type=Path, help="personal の vault の場所。無ければこの vault の規約とスクリプトから作り、あれば揃える")
-    parser.add_argument("--update-scripts", type=Path, metavar="VAULT", help="この vault(テンプレート)のスクリプトとフックを、導入先の vault に写す。規約・スキル・設定は写さない")
+    parser.add_argument("--update-scripts", type=Path, metavar="VAULT",
+                        help="この vault(テンプレート)の共通の規約・スクリプト・フックを、導入先の vault に写す。vault 固有の決まり・スキル・設定は写さない")
     parser.add_argument("--copilot-instructions", action="store_true", help=".github/copilot-instructions.md が無くても作って節を書く")
     parser.add_argument("--unlink", action="store_true", help="紐づけを外す")
     skills = parser.add_mutually_exclusive_group()
@@ -690,7 +704,8 @@ def main(argv: list[str] | None = None) -> int:
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8")
     if not is_vault(VAULT_ROOT):
-        print(f"vault のルートでない({VAULT_ROOT} に AGENTS.md と scripts/wiki_update.py が揃っていない)", file=sys.stderr)
+        print(f"vault のリポジトリのルートでない({VAULT_ROOT} に {SCHEMA_FILE}・{LOCAL_RULES}・{SCRIPTS_DIR}/wiki_update.py が揃っていない)",
+              file=sys.stderr)
         return 2
     if args.show:
         try:
@@ -752,7 +767,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     title = "(--dry-run: 書き込んでいない)" if args.dry_run else ""
     if work is None and args.update_scripts and not (args.personal or args.my_scope is not None or args.skills or args.remove_skills):
-        print(f"スクリプトとフックを {args.update_scripts} に写した{title}")
+        print(f"共通の規約・スクリプト・フックを {args.update_scripts} に写した{title}")
     elif work is None:
         print(f"人ごとの設定を書いた{title}")
     else:

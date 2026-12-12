@@ -1,5 +1,5 @@
 {
-  "$schema": "./scripts/llm-wiki.vault.schema.json",
+  "$schema": "../plugin/scripts/llm-wiki.vault.schema.json",
   "role": "global",
   "approval": "auto",
   "submit": "pull-request",

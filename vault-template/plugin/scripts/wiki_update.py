@@ -3,12 +3,14 @@
 
 どちらも git で管理しない生成物で、元になるものから毎回まるごと作る。
 
-- index.md: wiki/ のページの frontmatter
+どちらもバンドル(vault/)の直下に作る。
+
+- index.md: vault/wiki/ のページの frontmatter
 - log.md: git の履歴のうち、`ingest: ` / `verify: ` / `lint: ` / `schema: ` で始まるコミット
 
 コミット・merge・checkout のたびに .githooks が実行する。手で実行するなら update.bat か次のコマンド。
 
-    python scripts/wiki_update.py
+    python plugin/scripts/wiki_update.py
 
 標準ライブラリだけで動く(Python 3.10 以上)。終了コード: 0 = 成功 / 2 = 使い方の誤り
 """
@@ -22,7 +24,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from wiki_lint import OKF_VERSION, RESERVED, Doc, bundle_files, git, load_doc, parse_datetime
+from wiki_lint import (BUNDLE_DIR, LOCAL_RULES, OKF_VERSION, RESERVED, SCHEMA_FILE, SCRIPT_VAULT, SCRIPTS_DIR, Doc, bundle_files, git,
+                       is_vault, load_doc, parse_datetime, vault_root)
 
 COMMIT_SUBJECT_RE = re.compile(r"^(ingest|verify|lint|schema): *(\S.*)$")
 COMMIT_BODY_ITEM_RE = re.compile(r"^[*-] +(\S.*)$")
@@ -110,7 +113,7 @@ def render_index(pages: dict[str, Doc], now: dt.datetime) -> str:
         "---",
         f'okf_version: "{OKF_VERSION}"',
         "---",
-        "<!-- scripts/wiki_update.py の生成物。手で直さない(wiki/ のページの frontmatter から作る)。 -->",
+        "<!-- plugin/scripts/wiki_update.py の生成物。手で直さない(wiki/ のページの frontmatter から作る)。 -->",
         "# Wiki",
         "",
         *summary_lines(pages, now),
@@ -146,14 +149,15 @@ def entry_from_commit(commit: str, at: str, message: str, names: str, prefix: st
     if not subject:
         return None
     changes = [line.split("\t", 1) for line in names.strip().split("\n") if "\t" in line]
-    # vault がリポジトリのサブフォルダなら、vault の外だけを変えたコミットは別の話。
+    # vault のリポジトリがさらに大きなリポジトリのサブフォルダなら、その外だけを変えたコミットは別の話。
     # 変更の無いコミットは、すべて見送った Ingest の記録(--allow-empty)なので載せる。
     mine = [(status, path[len(prefix):]) for status, path in changes if path.startswith(prefix)]
     if changes and not mine:
         return None
     entry = Entry(at, subject.group(1).capitalize(), subject.group(2), commit)
-    for status, rel in sorted(mine, key=lambda c: ("AMD".find(c[0][:1]), c[1])):
+    for status, path in sorted(mine, key=lambda c: ("AMD".find(c[0][:1]), c[1])):
         verb = FILE_VERBS.get(status[:1])
+        rel = path[len(BUNDLE_DIR) + 1:] if path.startswith(f"{BUNDLE_DIR}/") else ""  # バンドル(vault/)からのパス
         if verb and rel.startswith("wiki/") and rel.endswith(".md"):
             doc = pages.get(rel)
             entry.details.append(f"{verb}: {link_to(title_of(doc), rel) if doc else rel}")
@@ -162,6 +166,7 @@ def entry_from_commit(commit: str, at: str, message: str, names: str, prefix: st
 
 
 def read_entries(root: Path, pages: dict[str, Doc]) -> list[Entry]:
+    """root は vault のリポジトリのルート(規約やスクリプトだけを変えた schema: のコミットも載せる)。"""
     prefix = git(root, "rev-parse", "--show-prefix").stdout.strip()
     log = git(root, "log", "--no-merges", "--no-renames", "--name-status", "--format=%x1e%h%x1f%aI%x1f%B%x1f")
     if log.returncode != 0:  # コミットがまだ無い
@@ -179,7 +184,7 @@ def render_log(entries: list[Entry], has_git: bool) -> str:
     lines = [
         "# Log",
         "",
-        "<!-- scripts/wiki_update.py の生成物。手で直さない(ingest: / verify: / lint: / schema: のコミットから作る)。 -->",
+        "<!-- plugin/scripts/wiki_update.py の生成物。手で直さない(ingest: / verify: / lint: / schema: のコミットから作る)。 -->",
     ]
     if not has_git:
         lines += ["", "git のリポジトリでないので、履歴は無い。"]
@@ -208,27 +213,30 @@ def write_if_changed(path: Path, text: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="LLM Wiki の index.md と log.md を作り直す")
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1], help="wiki のルート(既定: このスクリプトの 1 つ上)")
+    parser.add_argument("--root", type=Path, default=SCRIPT_VAULT,
+                        help="vault のリポジトリのルート(既定: このスクリプトの plugin/scripts/ の 2 つ上。vault/ を渡してもよい)")
     parser.add_argument("--now", help=argparse.SUPPRESS)  # テスト用: stale_after と比べる現在時刻
     args = parser.parse_args(argv)
 
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8")
-    root = args.root.resolve()
-    if not (root / "AGENTS.md").is_file():
-        print(f"wiki のルートでない({root} に AGENTS.md が無い)", file=sys.stderr)
+    root = vault_root(args.root)
+    if not is_vault(root):
+        print(f"vault のリポジトリのルートでない({root} に {SCHEMA_FILE}・{LOCAL_RULES}・{SCRIPTS_DIR}/wiki_update.py が揃っていない)",
+              file=sys.stderr)
         return 2
     now = parse_datetime(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
     if now is None:
         print(f"--now が時差つきの ISO 8601 日時でない: {args.now}", file=sys.stderr)
         return 2
 
-    pages = load_pages(root)
+    bundle = root / BUNDLE_DIR
+    pages = load_pages(bundle)
     has_git = is_git_repository(root)
     entries = read_entries(root, pages) if has_git else []
-    write_if_changed(root / "index.md", render_index(pages, now))
-    write_if_changed(root / "log.md", render_log(entries, has_git))
-    print(f"index.md(ページ {len(pages)} 件)と log.md({len(entries)} 件)を作り直した")
+    write_if_changed(bundle / "index.md", render_index(pages, now))
+    write_if_changed(bundle / "log.md", render_log(entries, has_git))
+    print(f"{BUNDLE_DIR}/index.md(ページ {len(pages)} 件)と {BUNDLE_DIR}/log.md({len(entries)} 件)を作り直した")
     return 0
 
 

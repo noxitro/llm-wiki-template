@@ -1,6 +1,6 @@
-""".plugin/scripts/wiki_vault.py(プラグインが使う作業用 clone と一時 worktree)のテスト。
+"""plugin/scripts/wiki_vault.py(プラグインが使う作業用 clone と一時 worktree)のテスト。
 
-手元の bare リポジトリを vault のリモートにし、テンプレートの .plugin/ をプラグインのキャッシュに見立てて実行する。
+手元の bare リポジトリを vault のリモートにし、テンプレートの plugin/ をプラグインのキャッシュに見立てて実行する。
 """
 from __future__ import annotations
 
@@ -35,8 +35,8 @@ class VaultScriptCase(VaultCase):
     # ---- 実行 ----
 
     def vault_script(self, *args: str, ok: bool = True) -> dict:
-        # テンプレートの .plugin/ をプラグインのキャッシュに見立てる(clone の中の同じスクリプトに処理が渡る)
-        script = self.vault / ".plugin" / "scripts" / "wiki_vault.py"
+        # テンプレートの plugin/ をプラグインのキャッシュに見立てる(clone の中の同じスクリプトに処理が渡る)
+        script = self.vault / "plugin" / "scripts" / "wiki_vault.py"
         result = run(sys.executable, str(script), *args, env={"LLM_WIKI_HOME": str(self.home), **IDENTITY})
         if ok:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -50,7 +50,7 @@ class VaultScriptCase(VaultCase):
 
     def commit_in(self, path: Path, rel: str, text: str, message: str) -> None:
         self.write(rel, text, path)
-        git(path, "add", "--", "wiki", "raw")
+        git(path, "add", "--", "vault/wiki", "vault/raw")
         done = git(path, "commit", "-q", "-m", message)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
@@ -78,9 +78,10 @@ class SyncTest(VaultScriptCase):
     def test_sync_clones_detached_and_registers(self):
         entry = self.sync()
         self.assertEqual(entry["path"], self.clone.resolve().as_posix())
+        self.assertEqual(entry["bundle"], (self.clone / "vault").resolve().as_posix(), "ページと根拠の場所も返す")
         self.assertTrue(entry["fetched"])
         self.assertEqual(entry["default_branch"], "main")
-        self.assertTrue((self.clone / "AGENTS.md").is_file())
+        self.assertTrue((self.clone / "plugin" / "schema.md").is_file())
         self.assertEqual(git(self.clone, "symbolic-ref", "-q", "HEAD").returncode, 1, "読む位置は detached")
         self.assertEqual(git(self.clone, "for-each-ref", "refs/heads").stdout.strip(), "", "手元の既定ブランチは作らない")
         self.assertEqual(git(self.clone, "config", "core.hooksPath").stdout.strip(), ".githooks")
@@ -93,7 +94,7 @@ class SyncTest(VaultScriptCase):
         self.sync()
         self.push_from_other("wiki/build/x.md", PAGE, "ingest: ほかの人")
         entry = self.sync()
-        self.assertTrue((self.clone / "wiki" / "build" / "x.md").is_file())
+        self.assertTrue((self.clone / "vault" / "wiki" / "build" / "x.md").is_file())
         self.assertNotIn("rescued", entry["read"], "書いていないのに退けない")
 
     def test_fetch_failure_still_reads(self):
@@ -106,10 +107,10 @@ class SyncTest(VaultScriptCase):
     def test_dirty_read_tree_is_reported_not_overwritten(self):
         self.sync()
         self.push_from_other("wiki/build/x.md", PAGE, "ingest: ほかの人")
-        self.write("AGENTS.md", "手で変えた\n", self.clone)
+        self.write("plugin/schema.md", "手で変えた\n", self.clone)
         entry = self.sync()
         self.assertTrue(entry["read"]["dirty"])
-        self.assertEqual(self.read("AGENTS.md", self.clone), "手で変えた\n")
+        self.assertEqual(self.read("plugin/schema.md", self.clone), "手で変えた\n")
 
     def test_commits_in_the_read_tree_are_rescued(self):
         self.sync()
@@ -122,7 +123,7 @@ class SyncTest(VaultScriptCase):
 
     def test_outdated_plugin_is_reported(self):
         self.sync()
-        skill = ".plugin/skills/wiki-query/SKILL.md"
+        skill = "plugin/skills/wiki-query/SKILL.md"
         self.write(skill, self.read(skill) + "\n古い版\n")
         self.assertTrue(self.sync()["plugin_outdated"])
 
@@ -143,7 +144,7 @@ class SyncTest(VaultScriptCase):
         self.clone.parent.mkdir(parents=True)
         git(self.clone.parent, "clone", "-q", "--no-checkout", str(self.remote), self.clone.name)
         self.sync()
-        self.assertTrue((self.clone / "AGENTS.md").is_file(), "最初の取り出しの前に止まった clone を取り出し直す")
+        self.assertTrue((self.clone / "plugin" / "schema.md").is_file(), "最初の取り出しの前に止まった clone を取り出し直す")
 
     def test_a_broken_vault_does_not_stop_the_others(self):
         empty = self.tmp / "empty.git"
@@ -157,7 +158,7 @@ class SyncTest(VaultScriptCase):
 
     def test_broken_script_in_the_clone_falls_back_to_the_plugin(self):
         self.sync()
-        (self.clone / ".plugin" / "scripts" / "wiki_vault.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+        (self.clone / "plugin" / "scripts" / "wiki_vault.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
         entry = self.sync()
         self.assertEqual(entry["id"], "my-wiki")
         self.assertNotIn("error", entry)
@@ -165,7 +166,7 @@ class SyncTest(VaultScriptCase):
 
     def test_clone_failure_is_an_error_entry(self):
         self.remote.rename(self.tmp / "gone.git")
-        result = run(sys.executable, str(self.vault / ".plugin" / "scripts" / "wiki_vault.py"), "sync",
+        result = run(sys.executable, str(self.vault / "plugin" / "scripts" / "wiki_vault.py"), "sync",
                      env={"LLM_WIKI_HOME": str(self.home), **IDENTITY})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("clone できない", result.stdout)
@@ -181,6 +182,7 @@ class WriteTest(VaultScriptCase):
         started = self.vault_script("begin")
         self.assertEqual(started["mode"], "worktree")
         self.assertIn("--base", started["lint"])
+        self.assertEqual(Path(started["bundle"]), Path(started["path"]) / "vault")
         return Path(started["path"])
 
     def test_begin_write_end(self):
@@ -191,7 +193,7 @@ class WriteTest(VaultScriptCase):
         self.assertTrue(ended["removed"])
         self.assertFalse(worktree.exists())
         self.assertEqual(self.count("origin/main", "wiki/pending"), 1)
-        self.assertTrue((self.clone / "wiki" / "build" / "sdk-link.md").is_file(), "読む位置に未提出のページも出る")
+        self.assertTrue((self.clone / "vault" / "wiki" / "build" / "sdk-link.md").is_file(), "読む位置に未提出のページも出る")
         self.assertEqual(git(self.remote, "branch", "--list", "wiki/*").stdout.strip(), "", "push はしない")
 
     def test_two_sessions_at_once(self):
@@ -201,8 +203,8 @@ class WriteTest(VaultScriptCase):
         self.vault_script("end", str(first))
         self.vault_script("end", str(second))
         self.assertEqual(self.count("origin/main", "wiki/pending"), 2)
-        self.assertTrue((self.clone / "wiki" / "build" / "first.md").is_file())
-        self.assertTrue((self.clone / "wiki" / "build" / "second.md").is_file())
+        self.assertTrue((self.clone / "vault" / "wiki" / "build" / "first.md").is_file())
+        self.assertTrue((self.clone / "vault" / "wiki" / "build" / "second.md").is_file())
 
     def test_conflicting_sessions_keep_the_worktree(self):
         first, second = self.begin(), self.begin()
@@ -211,12 +213,12 @@ class WriteTest(VaultScriptCase):
         self.vault_script("end", str(first))
         failed = self.vault_script("end", str(second), ok=False)
         self.assertEqual(failed["state"], "conflict")
-        self.assertEqual(failed["files"], ["wiki/build/same.md"])
+        self.assertEqual(failed["files"], ["vault/wiki/build/same.md"])
         self.assertTrue(second.exists(), "未提出の知見なので消さない")
         self.assertEqual(self.count("origin/main", "wiki/pending"), 1)
         # 競合を解いて rebase を続け、もう一度 end する
         self.write("wiki/build/same.md", PAGE.replace("sdk-link", "same") + "\n一つ目\n\n二つ目\n", second)
-        git(second, "add", "--", "wiki")
+        git(second, "add", "--", "vault/wiki")
         self.assertEqual(git(second, "-c", "core.editor=true", "rebase", "--continue").returncode, 0)
         ended = self.vault_script("end", str(second))
         self.assertEqual(ended["stored"], 1)
@@ -272,8 +274,8 @@ class PendingTest(VaultScriptCase):
         self.assertEqual(entry["pending"], 1)
         self.assertNotIn("conflict", entry)
         self.assertEqual(self.count("wiki/pending", "origin/main"), 0, "既定ブランチの最新に載せ直す")
-        self.assertTrue((self.clone / "wiki" / "build" / "theirs.md").is_file())
-        self.assertTrue((self.clone / "wiki" / "build" / "mine.md").is_file())
+        self.assertTrue((self.clone / "vault" / "wiki" / "build" / "theirs.md").is_file())
+        self.assertTrue((self.clone / "vault" / "wiki" / "build" / "mine.md").is_file())
 
     def test_sync_leaves_conflicts_to_submit(self):
         before = self.pending()
@@ -308,11 +310,11 @@ class PendingTest(VaultScriptCase):
         self.push_from_other("wiki/build/mine.md", mine + "\nほかの人の版\n", "ingest: 同じページ")
         prepared = self.vault_script("submit-prepare")
         self.assertEqual(prepared["state"], "conflict")
-        self.assertIn("wiki/build/mine.md", prepared["files"])
+        self.assertIn("vault/wiki/build/mine.md", prepared["files"])
         worktree = Path(prepared["path"])
         self.write("wiki/build/mine.md", mine + "\nほかの人の版\n\n自分の版\n", worktree)
         self.write("raw/2026-10-26-mine.md", RAW, worktree)
-        git(worktree, "add", "--", "wiki", "raw")
+        git(worktree, "add", "--", "vault/wiki", "vault/raw")
         self.assertEqual(git(worktree, "-c", "core.editor=true", "rebase", "--continue").returncode, 0)
         pushed = git(worktree, "push", "-q", "origin", "HEAD:refs/heads/wiki/x")  # pre-push の点検も通る
         self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)

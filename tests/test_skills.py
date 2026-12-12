@@ -1,4 +1,4 @@
-"""vault のプラグイン(.plugin/)とマニフェストの点検、--skills のリンク、personal のずれの検知、ページとコードの混在の点検のテスト。"""
+"""vault のプラグイン(plugin/)とマニフェストの点検、--skills のリンク、personal のずれの検知、ページとコードの混在の点検のテスト。"""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,7 @@ from helpers import PAGE, RAW, VaultCase, git
 
 SKILLS = ["wiki-ingest", "wiki-lint", "wiki-query", "wiki-setup", "wiki-submit"]
 HOMES = (Path(".claude") / "skills", Path(".agents") / "skills")
-SKILLS_DIR = Path(".plugin") / "skills"
+SKILLS_DIR = Path("plugin") / "skills"
 
 
 def is_link(path: Path) -> bool:
@@ -38,13 +38,13 @@ class PluginTest(VaultCase):
     def test_template_has_the_skills_in_the_plugin(self):
         names = sorted(p.name for p in (self.vault / SKILLS_DIR).iterdir() if (p / "SKILL.md").is_file())
         self.assertEqual(names, SKILLS)
-        self.assertTrue((self.vault / ".plugin" / "scripts" / "wiki_vault.py").is_file())
+        self.assertTrue((self.vault / "plugin" / "scripts" / "wiki_vault.py").is_file())
         self.assertFalse((self.vault / ".claude" / "skills").exists(), "前の置き場所は残さない")
 
     def test_manifests_agree(self):
         market = json.loads(self.read(".claude-plugin/marketplace.json"))
-        plugin = json.loads(self.read(".plugin/.claude-plugin/plugin.json"))
-        self.assertEqual(market["plugins"][0]["source"], "./.plugin")
+        plugin = json.loads(self.read("plugin/.claude-plugin/plugin.json"))
+        self.assertEqual(market["plugins"][0]["source"], "./plugin")
         self.assertEqual(market["plugins"][0]["name"], plugin["name"])
         self.assertEqual(market["name"], plugin["name"])
 
@@ -68,13 +68,13 @@ class PluginTest(VaultCase):
         self.assertFinding(self.lint(), "ERROR", "JSON として読めない")
 
     def test_missing_vault_script_is_an_error(self):
-        (self.vault / ".plugin" / "scripts" / "wiki_vault.py").unlink()
+        (self.vault / "plugin" / "scripts" / "wiki_vault.py").unlink()
         self.assertFinding(self.lint(), "ERROR", "wiki_vault.py が無い")
 
     def test_personal_vault_has_no_plugin(self):
         personal = self.tmp / "personal"
         self.assertEqual(self.setup_script("--personal", str(personal)).returncode, 0)
-        self.assertFalse((personal / ".plugin").exists(), "personal にプラグインは写さない")
+        self.assertFalse((personal / "plugin" / "skills").exists(), "personal にスキルは写さない")
         self.assertFalse((personal / ".claude-plugin").exists())
         self.assertClean(self.lint(root=personal))
 
@@ -83,7 +83,7 @@ class PluginTest(VaultCase):
         work.mkdir()
         self.plugin_manifest(name="team-wiki")
         self.write(".claude-plugin/marketplace.json", json.dumps(
-            {"name": "team-wiki", "owner": {"name": "t"}, "plugins": [{"name": "team-wiki", "source": "./.plugin"}]}))
+            {"name": "team-wiki", "owner": {"name": "t"}, "plugins": [{"name": "team-wiki", "source": "./plugin"}]}))
         result = self.setup_script(str(work))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("team-wiki", json.loads(self.read(".llm-wiki.json", work))["vaults"])
@@ -216,7 +216,7 @@ class ShowTest(VaultCase):
         personal = self.tmp / "personal"
         self.setup_script("--personal", str(personal))
         self.assertFalse(self.shown()["vaults"]["personal"]["outdated"])
-        self.write("AGENTS.md", self.read("AGENTS.md") + "\n追記\n")
+        self.write("plugin/schema.md", self.read("plugin/schema.md") + "\n追記\n")
         self.assertTrue(self.shown()["vaults"]["personal"]["outdated"])
         self.setup_script("--personal", str(personal))
         self.assertFalse(self.shown()["vaults"]["personal"]["outdated"])
@@ -251,11 +251,11 @@ class ContentOnlyTest(VaultCase):
 
     def test_content_only_rejects_other_changes(self):
         self.add_page()
-        skill = ".plugin/skills/wiki-query/SKILL.md"
+        skill = "plugin/skills/wiki-query/SKILL.md"
         self.write(skill, self.read(skill) + "\n追記\n")
         self.commit("chore: スキルを直す")
         result = self.lint("--base", self.base, "--head", "HEAD", "--content-only")
-        self.assertFinding(result, "ERROR", "ページと根拠(wiki/・raw/)以外の変更がある")
+        self.assertFinding(result, "ERROR", "ページと根拠(vault/wiki/・vault/raw/)以外の変更がある")
         self.assertIn(skill, result.stdout)
 
     def test_content_only_accepts_pages(self):
@@ -265,7 +265,7 @@ class ContentOnlyTest(VaultCase):
     def test_without_the_flag_mixing_is_allowed(self):
         """人が出す PR(規約の変更とページの直しを一緒に出すなど)と personal の vault は止めない。"""
         self.add_page()
-        self.write("scripts/README.txt", "メモ\n")
+        self.write("plugin/scripts/README.txt", "メモ\n")
         self.commit("schema: 規約とページ")
         result = self.lint("--base", self.base, "--head", "HEAD", "--require-history")
         self.assertNotIn("以外の変更がある", result.stdout)

@@ -10,8 +10,8 @@ import unittest
 
 from helpers import PAGE, RAW, TEMPLATE, VaultCase, git, run
 
-sys.path.insert(0, str(TEMPLATE / "scripts"))
-spec = importlib.util.spec_from_file_location("wiki_search", TEMPLATE / "scripts" / "wiki_search.py")
+sys.path.insert(0, str(TEMPLATE / "plugin" / "scripts"))
+spec = importlib.util.spec_from_file_location("wiki_search", TEMPLATE / "plugin" / "scripts" / "wiki_search.py")
 wiki_search = importlib.util.module_from_spec(spec)
 sys.modules["wiki_search"] = wiki_search  # dataclass が自分のモジュールを引くので、先に登録する
 spec.loader.exec_module(wiki_search)
@@ -55,7 +55,7 @@ class SearchTest(VaultCase):
         self.write("wiki/build/body.md", page("本文にだけ語がある", "説明。", body="ここに FooBarBaz と書く。"))
 
     def search(self, *args: str, root=None, env=None) -> str:
-        script = (root or self.vault) / "scripts" / "wiki_search.py"
+        script = (root or self.vault) / "plugin" / "scripts" / "wiki_search.py"
         result = run(sys.executable, str(script), *args, env={"LLM_WIKI_HOME": str(self.home), **(env or {})})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
@@ -98,7 +98,7 @@ class SearchTest(VaultCase):
         time.sleep(0.01)
         self.write("wiki/build/new.md", page("別の題名", "説明。"))
         self.assertEqual(self.rels(self.search_json("ZZZ新語")), [])
-        (self.vault / "wiki/build/link.md").unlink()
+        (self.vault / "vault/wiki/build/link.md").unlink()
         self.assertEqual(self.rels(self.search_json("LNK2019")), [])
 
     def test_scan_gives_the_same_order(self):

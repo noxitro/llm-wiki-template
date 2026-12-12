@@ -95,7 +95,7 @@ class SetupTest(VaultCase):
     def test_generates_index_and_log(self):
         self.assertEqual(self.setup_script(str(self.work)).returncode, 0)
         self.assertIn('okf_version: "0.2"', self.read("index.md"))
-        self.assertTrue((self.vault / "log.md").is_file())
+        self.assertTrue((self.vault / "vault" / "log.md").is_file())
 
     def test_prompts_for_path_when_missing(self):
         result = self.setup_script(stdin="")
