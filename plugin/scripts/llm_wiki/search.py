@@ -1,0 +1,389 @@
+"""ページを探す。索引は SQLite の全文検索(FTS5)で、変わったページだけを入れ直す。"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import sqlite3
+import unicodedata
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Iterable, TypeVar
+
+from . import pages
+from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, X_CONFIDENCE, X_CREATED, X_KEYWORDS, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, scope_of, short
+from .frontmatter import Doc, YamlError, strings_of, text_of
+from .repo import Repo, Tree
+
+T = TypeVar("T")
+# 語の分け方や表の形を変えたら上げる(古い索引は作り直す)
+INDEX_VERSION = "2"
+# 列の重さ(題名 / keywords とタグ / description / 本文)
+WEIGHTS = {"title": 10.0, "terms": 8.0, "description": 4.0, "body": 1.0}
+COLUMNS = tuple(WEIGHTS)
+MAX_QUERY_TOKENS = 64
+
+_CJK_RANGES = "ぁ-ヿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ々"
+_RUN_RE = re.compile(r"[A-Za-z0-9_]+|[" + _CJK_RANGES + r"]+|[^\W_]+")
+_CJK_RE = re.compile("[" + _CJK_RANGES + "]")
+_HIRAGANA_RE = re.compile("[ぁ-ゟ]")
+_KANA_RE = re.compile("[ぁ-ゟー]{1,2}")
+_KANJI_RE = re.compile("[㐀-䶿一-鿿豈-﫿々]")
+_IDENT_PART_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
+STOPWORDS = {"a", "an", "and", "are", "for", "how", "in", "is", "of", "on", "or", "the", "to", "what", "when", "where", "why", "with"}
+
+
+# ---------------------------------------------------------------------------
+# 語の分け方
+# ---------------------------------------------------------------------------
+
+def _ascii_tokens(run: str) -> list[str]:
+    out = [run.lower()]
+    parts = [p.lower() for chunk in run.split("_") for p in _IDENT_PART_RE.findall(chunk)]
+    # 「fPIC」の f のような 1 字は、どこにでも当たるので使わない
+    return out + [p for p in parts if len(p) > 1] if len(parts) > 1 else out
+
+
+def _cjk_tokens(run: str) -> list[str]:
+    return [run] if len(run) == 1 else [run[i:i + 2] for i in range(len(run) - 1)]
+
+
+def tokenize(text: str) -> list[str]:
+    """語の並び(重なりあり)。日本語は 2 文字の組にする。全角の英数字は半角にそろえる。"""
+    out: list[str] = []
+    for run in _RUN_RE.findall(unicodedata.normalize("NFKC", text)):
+        if _CJK_RE.match(run):
+            out += _cjk_tokens(run)
+        elif run.isascii():
+            out += _ascii_tokens(run)
+        else:
+            out.append(run.lower())
+    return out
+
+
+def index_tokens(text: str) -> list[str]:
+    """索引に入れる語。「鍵」「型」のような 1 字の語でも探せるように、漢字は 1 字ずつも足す。"""
+    return tokenize(text) + [c for run in _RUN_RE.findall(text) if len(run) > 1 for c in _KANJI_RE.findall(run)]
+
+
+def query_tokens(words: Iterable[str]) -> list[str]:
+    """探す語から、検索に使う語を取り出す(重なりを除く)。
+
+    落とすのは、英語のよくある語と、かなだけの 1〜2 字(助詞や語尾が多く、どこにでも当たる)。「影が」「動か」のような漢字の入った組は残す。
+    漢字の熟語も英数字の語も無い「消す」のような質問では、活用が違っても当たるように、漢字 1 字も足す。
+    かなだけの質問は、ほかに語が無いので、落とさずに探す。
+    """
+    words = list(words)
+    every = [t for word in words for t in tokenize(word) if t not in STOPWORDS]
+    kept = [t for t in every if not _KANA_RE.fullmatch(t)]
+    if not any(len(t) > 1 and not _HIRAGANA_RE.search(t) for t in kept):
+        kept += [c for word in words for c in _KANJI_RE.findall(word)]
+    return list(dict.fromkeys(kept or every or [t for word in words for t in tokenize(word)]))[:MAX_QUERY_TOKENS]
+
+
+# ---------------------------------------------------------------------------
+# 索引
+# ---------------------------------------------------------------------------
+
+def meta_of(path: str, text: str, config: dict) -> tuple[dict, str] | None:
+    """検索と一覧に使う項目と、本文。ページとして読めないものは None。"""
+    try:
+        if len(text.encode("utf-8")) > MAX_PAGE_BYTES or max(map(len, text.split("\n"))) > MAX_LINE:
+            return None
+        doc = Doc.parse(text)
+        if not text_of(doc.get("type")):
+            return None
+        status, stale_after = pages.state_of(doc, config)
+        written, user = pages.generated_of(doc)
+        meta = {
+            "type": text_of(doc.get("type")),
+            "title": text_of(doc.get("title")) or short(path).rsplit("/", 1)[-1],
+            "description": text_of(doc.get("description")),
+            "tags": strings_of(doc.get("tags")),
+            "keywords": strings_of(doc.get(X_KEYWORDS)),
+            "status": status,
+            "stale_after": stale_after,
+            "superseded_by": text_of(doc.get("superseded_by")),
+            "confidence": text_of(doc.get(X_CONFIDENCE)),
+            "updated": format_time(written) if written else "",
+            "user": user,
+            "authors": sorted(pages.authors_of(doc)),
+            "created": text_of(doc.get(X_CREATED)),
+            "seen": text_of(doc.get(X_SEEN)),
+            "unused": strings_of(doc.get(X_UNUSED)),
+            "contradictions": len(pages.CONTRADICTION_RE.findall(pages.prose(doc.body))),
+        }
+        meta = {k: one_line(v) if isinstance(v, str) else [one_line(i) for i in v] if isinstance(v, list) else v for k, v in meta.items()}
+        json.dumps(meta).encode("utf-8")
+        return meta, doc.body
+    except (YamlError, ValueError, OverflowError, RecursionError):
+        return None  # 壊れたページ 1 件で、全員の検索を止めない
+
+
+def fts5_available() -> bool:
+    try:
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE VIRTUAL TABLE t USING fts5(a)")
+        db.close()
+        return True
+    except sqlite3.Error:
+        return False
+
+
+class Index:
+    """ある読む位置の、全ページの索引。"""
+
+    def __init__(self, repo: Repo, tree: Tree, config: dict, use_fts: bool | None = None) -> None:
+        self.repo = repo
+        self.tree = tree
+        self.config = config
+        self.use_fts = fts5_available() if use_fts is None else use_fts
+        self.db = self._open()
+        self._read(self._refresh)
+
+    def __enter__(self) -> "Index":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.db.close()
+
+    def _read(self, act: Callable[[], T]) -> T:
+        """壊れた所は、読むまで分からないことがある。1 回だけ作り直して、やり直す。"""
+        try:
+            return act()
+        except (sqlite3.DatabaseError, LookupError, AttributeError, TypeError, ValueError):  # 表どうしが食い違うと、読めても中身が合わない
+            self.db.close()
+            self.db = self._open(remake=True)
+            self._refresh()
+            return act()
+
+    def _file(self) -> Path:
+        # 状態の決め方が変わったら、別の索引にする
+        rule = f"{self.config['min_verifications']}-{self.config['valid_days']}"
+        return self.repo.dir / f"search-{INDEX_VERSION}-{rule}-{'fts' if self.use_fts else 'scan'}.sqlite"
+
+    def _open(self, remake: bool = False) -> sqlite3.Connection:
+        """索引を開く。壊れていれば消して作り直し、それもできなければ、今回だけメモリに作る。"""
+        for fresh in ((True,) if remake else (False, True)):
+            db = None
+            try:
+                self.repo.dir.mkdir(parents=True, exist_ok=True)
+                if fresh:
+                    self._file().unlink(missing_ok=True)
+                db = sqlite3.connect(str(self._file()), timeout=30, isolation_level=None)
+                self._create(db)
+                return db
+            except (OSError, sqlite3.Error) as e:
+                if db:
+                    db.close()
+                if isinstance(e, (OSError, sqlite3.OperationalError)):  # 使用中など。壊れているのではない
+                    break
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        self._create(db)
+        return db
+
+    def _create(self, db: sqlite3.Connection) -> None:
+        table = f"CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5({', '.join(COLUMNS)}, tokenize = \"unicode61 tokenchars '_'\")" if self.use_fts \
+            else f"CREATE TABLE IF NOT EXISTS words ({', '.join(COLUMNS)})"
+        db.execute("CREATE TABLE IF NOT EXISTS pages (id INTEGER PRIMARY KEY, path TEXT UNIQUE, oid TEXT, meta TEXT)")
+        db.execute(table)
+
+    def _refresh(self) -> None:
+        """読む位置と索引を比べ、変わった・増えた・消えたページだけを入れ直す。"""
+        current = {p: self.tree.oids[p] for p in self.tree.pages() if p in self.tree.oids}
+        changed, gone = self._diff(current)
+        if not changed and not gone:
+            return
+        # 通信は、索引を書く順番を取る前に済ませる
+        texts = self.tree.read_many(changed)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            known = {path: rid for rid, path in self.db.execute("SELECT id, path FROM pages")}
+            changed, gone = self._diff(current)
+            for path in [*gone, *(p for p in changed if p in known)]:
+                self.db.execute("DELETE FROM pages WHERE id = ?", (known[path],))
+                self.db.execute("DELETE FROM words WHERE rowid = ?", (known[path],))
+            for path in changed:
+                if path in texts:  # 無いのは、通信できず中身が手元に無いもの。次に取り寄せる
+                    self._insert(path, current[path], texts[path])
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def _diff(self, current: dict[str, str]) -> tuple[list[str], list[str]]:
+        known = dict(self.db.execute("SELECT path, oid FROM pages"))
+        return [p for p, oid in current.items() if known.get(p) != oid], [p for p in known if p not in current]
+
+    def _insert(self, path: str, oid: str, text: str) -> None:
+        found = meta_of(path, text, self.config)
+        # ページとして読めないものも番号だけは覚える(毎回読み直さない)
+        meta, body = found if found else ({}, "")
+        rid = self.db.execute("INSERT INTO pages (path, oid, meta) VALUES (?, ?, ?)", (path, oid, json.dumps(meta, ensure_ascii=False))).lastrowid
+        if found:
+            columns = {"title": meta["title"], "terms": " ".join(meta["keywords"] + meta["tags"] + short(path).split("/")), "description": meta["description"], "body": body}
+            self.db.execute(f"INSERT INTO words (rowid, {', '.join(COLUMNS)}) VALUES (?, ?, ?, ?, ?)", (rid, *(" ".join(index_tokens(columns[c])) for c in COLUMNS)))
+
+    # -- 読む
+
+    def all(self) -> dict[str, dict]:
+        return self._read(lambda: {path: json.loads(meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta != "{}"})
+
+    def query(self, tokens: list[str], limit: int = -1) -> list[tuple[float, str, dict]]:
+        """当たったページを、よく当たった順に(点数, パス, 項目)で返す。limit が負なら全部。"""
+        return self._read(lambda: self._query(tokens, limit)) if tokens else []
+
+    def _query(self, tokens: list[str], limit: int) -> list[tuple[float, str, dict]]:
+        if self.use_fts:
+            match = " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
+            weights = ", ".join(str(WEIGHTS[c]) for c in COLUMNS)
+            # 先に上位だけに絞ってから、項目を読む
+            rows = self.db.execute(f"SELECT best.score, pages.path, pages.meta FROM (SELECT rowid AS id, bm25(words, {weights}) AS score FROM words WHERE words MATCH ? ORDER BY score LIMIT ?) AS best "
+                                   "JOIN pages ON pages.id = best.id ORDER BY best.score, pages.path", (match, limit)).fetchall()
+        else:
+            rows = self._scan(tokens)[:limit if limit >= 0 else None]
+        return [(-score, path, json.loads(meta)) for score, path, meta in rows]
+
+    def _scan(self, tokens: list[str]) -> list[tuple[float, str, str]]:
+        """FTS5 の無い Python のための、FTS5 の bm25 と同じ点数付け(小さいほど、よく当たっている)。"""
+        docs = [(path, meta, [col.split() for col in cols]) for path, meta, *cols in
+                self.db.execute(f"SELECT pages.path, pages.meta, {', '.join('words.' + c for c in COLUMNS)} FROM words JOIN pages ON pages.id = words.rowid")]
+        count = len(docs)
+        average = (sum(len(col) for _, _, cols in docs for col in cols) / count if count else 0) or 1.0
+        found = {t: sum(1 for _, _, cols in docs if any(t in c for c in cols)) for t in tokens}
+        out = []
+        for path, meta, cols in docs:
+            score, size = 0.0, sum(map(len, cols))
+            for t in tokens:
+                # 列の重さは回数に掛けて合計し、頭打ちの式は 1 回だけ当てる
+                hits = sum(WEIGHTS[name] * col.count(t) for name, col in zip(COLUMNS, cols))
+                score += math.log(1 + (count - found[t] + 0.5) / (found[t] + 0.5)) * hits * 2.2 / (hits + 1.2 * (0.25 + 0.75 * size / average))
+            if score > 0:
+                out.append((-score, path, meta))
+        return sorted(out, key=lambda r: r[:2])
+
+
+# ---------------------------------------------------------------------------
+# 探す
+# ---------------------------------------------------------------------------
+
+class Hit:
+    def __init__(self, path: str, meta: dict, now: datetime, via: str = "") -> None:
+        self.path = path
+        self.meta = meta
+        self.scope = scope_of(path)
+        self.label = pages.label(meta["status"], pages.is_stale(meta["stale_after"], now))
+        self.via = via
+
+    def as_dict(self) -> dict:
+        out = {"page": short(self.path), "scope": self.scope, "state": self.label, **{k: self.meta[k] for k in ("type", "title", "description", "confidence", "tags")}}
+        return {**out, "found_as": self.via} if self.via else out
+
+
+def _follow(path: str, metas: dict[str, dict]) -> str | None:
+    """廃止のページから、代わりのページを辿る。"""
+    seen = set()
+    while path in metas and metas[path]["status"] == "deprecated":
+        target = metas[path]["superseded_by"]
+        if path in seen or not pages.PAGE_RESOURCE_RE.match(target):
+            return None
+        seen.add(path)
+        path = path_of_resource(target)
+    return path if path in metas else None
+
+
+def find(index: Index, words: list[str], scope: str | None, config: dict, now: datetime, top: int | None = None) -> tuple[list[Hit], int]:
+    """(出すページ, 当たった件数)。common と自分の scope を上に、ほかの scope を下に並べる。"""
+    tokens = query_tokens(words)
+    if not tokens:
+        raise WikiError("探す語が無い(記号だけでは探せない)", state="errors")
+    metas = index.all()
+    hits: dict[str, Hit] = {}
+    for _, path, meta in index.query(tokens):
+        via = ""
+        if meta["status"] == "deprecated":
+            target = _follow(path, metas)
+            if not target:
+                continue
+            via, path, meta = short(path), target, metas[target]
+        if path not in hits:
+            hits[path] = Hit(path, meta, now, via)
+    limit = top or config["search_results"]
+    near = [h for h in hits.values() if h.scope in (COMMON, scope)] if scope else [h for h in hits.values() if h.scope == COMMON]
+    far = [h for h in hits.values() if h not in near]
+    # 上が埋まっていても、ほかの scope の当たりを少しは見せる
+    kept = near[:max(limit - min(len(far), config["search_other_scopes"]), 1)]
+    return kept + far[:limit - len(kept)], len(hits)
+
+
+def render(hits: list[Hit], total: int) -> str:
+    lines = [f"当たり {total} 件" + (f"(上から {len(hits)} 件)" if len(hits) < total else "")]
+    for i, h in enumerate(hits, 1):
+        parts = [h.label, h.meta["type"], h.meta["confidence"], *(f"#{t}" for t in h.meta["tags"])]
+        lines.append(f"{i}. {h.meta['title']} — {short(h.path)}({' / '.join(p for p in parts if p)})")
+        if h.meta["description"]:
+            lines.append(f"   {h.meta['description']}")
+        if h.meta["contradictions"]:
+            lines.append("   ⚠️ 決着していない矛盾がある")
+        if h.via:
+            lines.append(f"   ({h.via} から移った)")
+    if not hits:
+        lines.append("言い換え(英語と日本語、エラーコード、略称)を足して、もう一度だけ探す。それでも無ければ、wiki には無い")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 似たページ
+# ---------------------------------------------------------------------------
+
+def topic_tokens(title: str, keywords: list[str]) -> set[str]:
+    """話題を表す語。言い回しの違いで別の話題に見えないように、ひらがなを含む組は使わない。"""
+    seen: dict[str, None] = {}
+    for word in (title, *keywords):
+        tokens = tokenize(word)
+        kept = [t for t in tokens if t not in STOPWORDS and not (len(t) == 2 and _HIRAGANA_RE.search(t))]
+        seen.update(dict.fromkeys(kept or _KANJI_RE.findall(word) or tokens))
+    return set(list(seen)[:MAX_QUERY_TOKENS])
+
+
+def similarity(a: set[str], b: set[str]) -> float:
+    """2 つの話題の語の重なり(0〜1)。Dice 係数。"""
+    return 2 * len(a & b) / (len(a) + len(b)) if a and b else 0.0
+
+
+def similar(index: Index, title: str, keywords: list[str], config: dict, skip: Iterable[str] = ()) -> list[tuple[float, str, dict]]:
+    """同じ話題かもしれないページ(似ている順、最大 5 件)。"""
+    mine = topic_tokens(title, keywords)
+    skipped = set(skip)
+    out = []
+    for _, path, meta in index.query(sorted(mine)[:MAX_QUERY_TOKENS], limit=30):
+        if path in skipped or meta["status"] == "deprecated":
+            continue
+        score = similarity(mine, topic_tokens(meta["title"], meta["keywords"]))
+        if score >= config["similar_threshold"]:
+            out.append((score, path, meta))
+    return sorted(out, key=lambda r: (-r[0], r[1]))[:5]
+
+
+def alike(metas: dict[str, dict], score: float) -> dict[str, str]:
+    """似ているページがあるページと、その相手(いちばん似たもの)。
+
+    全部の組を比べると、ページの数の 2 乗の時間がかかる。score 以上に似る 2 つは、めずらしい語から順に見た
+    決まった数の中に、同じ語を必ず持つので、その語でつながる相手だけを比べる。
+    """
+    topics = {path: topic_tokens(meta["title"], meta["keywords"]) for path, meta in metas.items() if meta["status"] in ("draft", "stable")}
+    count = Counter(token for topic in topics.values() for token in topic)
+    holders: dict[str, list[str]] = {}
+    best: dict[str, tuple[float, str]] = {}
+    for path, topic in topics.items():
+        rare = sorted(topic, key=lambda t: (count[t], t))
+        keys = rare[:len(rare) - math.ceil(score / (2 - score) * len(rare) - 1e-9) + 1]
+        for other in {p for key in keys for p in holders.get(key, ())}:
+            found = similarity(topic, topics[other])
+            if found >= score:
+                for one, two in ((path, other), (other, path)):
+                    best[one] = max(best.get(one, (0.0, "")), (found, two))
+        for key in keys:
+            holders.setdefault(key, []).append(path)
+    return {path: other for path, (_, other) in best.items()}

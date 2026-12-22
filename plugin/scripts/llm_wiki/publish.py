@@ -1,0 +1,532 @@
+"""公開: まだ出していない変更を、最新の main に当て直して push する。
+
+変更は `outbox/<id>.json` に 1 件ずつ置く。通信できない・先を越され続けたときも、ここに残り、
+次に探すか書くときに、自動でもう一度出す。そのときに文章が今のページに合わなければ、何も公開せずに下書きに戻す。
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import random
+import re
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import ContextManager, Iterable
+
+from .apply import TEXT_OPS, Applier, Outcome, Unreadable
+from .check import check_evidence, check_page, errors
+from .common import BUNDLE, FORMAT, INDEX, X_FORMAT, WikiError, one_line, read_json, remove_file, short, write_json
+from .frontmatter import Doc, YamlError
+from .repo import Busy, Repo, Tree, file_lock, is_page
+
+# 出せなかった後、次に自動で試すまでの秒数
+RETRY_SECONDS = 120
+# 手元だけのコミットに書く、ページごとの、重なっている未公開の書き込み
+LAYERS = "Wiki-Layers"
+# show が出す番号。公開済みの文章なら git の番号だけ、未公開の書き込みが重なっていれば `u<番号>+<重なっている変更>…`
+_CHANGE_ID = r"[0-9]{14}-[0-9a-z]{8,12}"
+_BASE_RE = re.compile(r"^(u?)([0-9a-f]{40}(?:[0-9a-f]{24})?)((?:\+" + _CHANGE_ID + ")*)$")
+OUTDATED = "プラグインが古いので、この wiki には書けない。人に、プラグインの更新を頼む"
+
+
+def wiki_format(tree: Tree) -> int:
+    """wiki のページの形の番号。"""
+    try:
+        value = Doc.parse(tree.read(f"{BUNDLE}/{INDEX}") or "").get(X_FORMAT)
+    except YamlError:
+        value = None
+    return value if isinstance(value, int) else FORMAT
+
+
+class Outbox:
+    def __init__(self, repo: Repo) -> None:
+        self.repo = repo
+        self.dir = repo.dir / "outbox"
+
+    def load(self) -> list[dict]:
+        """入れた順。読めないファイルと、取り消しの途中で止まって消せずに残ったものは飛ばす。"""
+        out, lost = [], self.repo.state().get("lost") or {}
+        for path in sorted(self.dir.glob("*.json")) if self.dir.is_dir() else []:
+            try:
+                data = read_json(path)
+            except WikiError:
+                continue
+            if isinstance(data, dict) and str(data.get("id")) in lost:
+                with contextlib.suppress(OSError):  # 下書きに戻すか捨てるかは、lost に書く前に済んでいる
+                    path.unlink(missing_ok=True)
+                continue
+            if isinstance(data, dict) and data.get("id") and isinstance(data.get("ops"), list):
+                out.append(data)
+        return sorted(out, key=lambda c: (c.get("seq") or 0, c["id"]))
+
+    def _file(self, change: dict) -> Path:
+        return self.dir / f"{change['id']}.json"
+
+    def save(self, change: dict) -> None:
+        """ロックの中で呼ぶ。順番は番号で持つ(時計は、戻ることも、同じ秒に重なることもある)。"""
+        if not change.get("seq"):
+            change["seq"] = max((c.get("seq") or 0 for c in self.load()), default=0) + 1
+        write_json(self._file(change), change)
+
+    def remove(self, change: dict) -> None:
+        remove_file(self._file(change))
+
+    def of_draft(self, draft_id: str) -> dict | None:
+        return next((c for c in self.load() if (c.get("draft") or {}).get("id") == draft_id), None)
+
+
+def draft_file(repo: Repo, draft_id: str) -> Path:
+    return repo.dir / "drafts" / f"{draft_id}.json"
+
+
+def drafts_lock(repo: Repo) -> ContextManager[None]:
+    """下書きのファイルを、読んでから書き戻すまでの間だけ持つ(公開のロックと違い、審査役を長く待たせない)。"""
+    return file_lock(repo.dir / "drafts.lock", 30)
+
+
+def forget_draft(repo: Repo, change: dict) -> None:
+    """もう要らなくなった下書きを消す。"""
+    if change.get("draft"):
+        with drafts_lock(repo):
+            remove_file(draft_file(repo, change["draft"]["id"]))
+
+
+def give_back(repo: Repo, change: dict, state: str, reason: str) -> None:
+    """出せなかった書き込みを、直して渡し直せるように、下書きに戻す。"""
+    draft = change.get("draft")
+    if draft:
+        # 戻した後に、本文はそのままで番号だけを替えると、その間に入った相手の文章を消すことになる
+        clashed = {s["name"]: s["head"].get("base", "") for s in draft["sections"] if s["kind"] == "page" and s.get("body") is not None}
+        # updated が 0 なら、次に探すか書いた人に、すぐ知らせる
+        with drafts_lock(repo):
+            write_json(draft_file(repo, draft["id"]), {**draft, "tries": 0, "state": state, "reason": one_line(reason), "clashed": clashed, "updated": 0})
+
+
+def paths_of(change: dict) -> list[str]:
+    """変更が書くページ(移した先も)。"""
+    return [p for op in change["ops"] for p in (op["path"], *([op["to"]] if op["op"] == "move" else []))]
+
+
+def sources_of(change: dict) -> dict[str, str]:
+    """変更が書くページと、その文章が、この変更の前にあった場所(移した先なら、移す前の場所)。"""
+    out: dict[str, str] = {}
+    for op in change["ops"]:
+        for path in (op["path"], *([op["to"]] if op["op"] == "move" else [])):
+            out.setdefault(path, op["path"])  # 移してから直すときは、先に当てる move の方
+    return out
+
+
+def homes_of(change: dict, lost: dict[str, dict[str, str]]) -> dict[str, str]:
+    """変更が書くページと、この変更が入らなかったときに、その文章がある場所(移動が重なっていれば、最初の場所まで戻る)。"""
+    return {path: next((lost[i][source] for i in _needs(change) if source in lost.get(i, {})), source) for path, source in sources_of(change).items()}
+
+
+def remember_lost(repo: Repo, change: dict) -> None:
+    """公開しないことにした変更を、この上に重ねて書いた変更のために覚えておく。"""
+    lost = dict(repo.state().get("lost") or {})
+    lost[change["id"]] = homes_of(change, lost)
+    repo.update_state(lost=dict(list(lost.items())[-1000:]))
+
+
+def names_of(change: dict) -> str:
+    return ", ".join(short(op["path"]) for op in change["ops"])
+
+
+class Result:
+    def __init__(self) -> None:
+        self.published: list[tuple[dict, Outcome]] = []
+        # 書いている最中の AI に返すもの(ぶつかった・点検に落ちた)
+        self.returned: list[tuple[dict, Outcome, dict[str, list]]] = []
+        # 送り直しで文章が今のページに合わず、下書きに戻したもの
+        self.put_back: list[tuple[dict, str]] = []
+        # サーバーが受け取らなかったもの。refused は中身が理由なので下書きに戻した。stuck は中身か権限か分からないので残してある
+        self.refused: list[tuple[dict, str]] = []
+        self.stuck: list[tuple[dict, str]] = []
+        self.pending = ""
+        self.synced = False
+
+    def has(self, change: dict) -> bool:
+        """もう行き先が決まったか(まだなら、残しておく)。"""
+        return any(row[0]["id"] == change["id"] for row in [*self.published, *self.returned, *self.refused])
+
+    def notes(self, skip: str = "") -> list[str]:
+        """今の作業とは別の書き込みが、どうなったか。"""
+        out: list[str] = []
+        for change, outcome in self.published:
+            if change["id"] != skip:
+                out += [] if outcome.dropped else [f"前に出せなかった分を出した: {names_of(change)}"]
+                out += outcome.notes
+        return out + self.troubles(skip)
+
+    def troubles(self, skip: str = "") -> list[str]:
+        back = [f"前に出せなかった書き込みが、今のページに合わなくなっていたので、公開せずに{'下書きに戻した' if c.get('draft') else 'やめた'}({one_line(reason)})。"
+                + (f"wiki-ingest スキルで `save --id {c['draft']['id']}` を動かして、続きを直す" if c.get("draft") else "")
+                for c, reason in self.put_back if c["id"] != skip]
+        rows = [(c, reason, "下書きに戻した") for c, reason in self.refused] + [(c, reason, "この PC に残してある") for c, reason in self.stuck]
+        return back + [f"サーバーが受け取らない書き込みがあり、{what}: {names_of(c)}(理由: {one_line(reason)})。{refused_hint(c)}" for c, reason, what in rows if c["id"] != skip]
+
+
+def refused_hint(change: dict) -> str:
+    draft_id = (change.get("draft") or {}).get("id")
+    if not draft_id:
+        return "人に伝える"
+    return f"理由に鍵や secret とあれば、`save --id {draft_id}` で直した区切りを渡し直す(要らなければ `discard {draft_id}`)。権限なら、人に伝える"
+
+
+# ---------------------------------------------------------------------------
+# 当てる
+# ---------------------------------------------------------------------------
+
+def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: datetime) -> dict[str, list]:
+    """変えたページと足した根拠の、点検のエラー。パスごと。"""
+    out: dict[str, list] = {}
+    for path in outcome.touched:
+        text = after.read(path)
+        # 使えない名前のページは、is_page に当たらない。新しく書いたものは、それでも点検に通す
+        if text is None or not (is_page(path) or path in outcome.rewritten or path in outcome.created):
+            continue
+        found = errors(check_page(path, text, after.__contains__, config, now))
+        if found and path not in outcome.rewritten and path in before:
+            # 文章を変えていない操作は、前からあった誤りでは止めない
+            known = {f.message for f in errors(check_page(path, before.read(path) or "", before.__contains__, config, now))}
+            found = [f for f in found if f.message not in known]
+        if found:
+            out[path] = found
+    for path in outcome.evidence:
+        found = errors(check_evidence(path, after.read(path) or "", config, now))
+        if found:
+            out[path] = found
+    return out
+
+
+def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool = False, lost: dict | None = None) -> tuple[Tree, Outcome, dict[str, list]]:
+    """変更を tree に当てた、まだコミットしていない木を返す。"""
+    give_up: frozenset[str] = frozenset()
+    while True:
+        trial = tree.fork()
+        outcome = Applier(trial, change, config, now, deferred, give_up, lost).run()
+        if outcome.unfit:
+            return tree.fork(), outcome, {}
+        problems = problems_of(tree, trial, outcome, config, now)
+        if not problems or not deferred:
+            return trial, outcome, problems
+        # 確かめた記録と見直した印は、合わせた結果が点検に落ちたら、その分だけを外す
+        more = give_up | {op["path"] for op in change["ops"] if op["path"] in problems and op["op"] not in TEXT_OPS}
+        if more == give_up or any(op["path"] in problems for op in change["ops"] if op["op"] in TEXT_OPS):
+            outcome.unfit = True
+            return tree.fork(), outcome, problems
+        give_up = more
+
+
+VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "init": "始める", "purge": "中身を消す"}
+
+
+def message(change: dict, outcome: Outcome) -> str:
+    ops = change["ops"]
+    head = f"wiki: {short(ops[0]['path'])} を{VERBS[ops[0]['op']]}" if ops[0]["op"] not in ("scope", "init") else f"wiki: {VERBS[ops[0]['op']]}"
+    lines = [head + (f"(ほか {len(ops) - 1} 件)" if len(ops) > 1 else ""), ""]
+    if len(ops) > 1:
+        lines += [*(f"- {VERBS[op['op']]}: {short(op['path'])}" for op in ops), ""]
+    if outcome.dropped:
+        lines += [f"記録は足さず、根拠だけを残した: {', '.join(map(short, outcome.dropped))}", ""]
+    reviewed = "not-needed" if not outcome.needs_review else f"pass {change['reviewer']}" if change.get("reviewer") else "none"
+    return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"Wiki-Review: {reviewed}"]) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# 出す
+# ---------------------------------------------------------------------------
+
+def _needs(change: dict) -> set[str]:
+    """この変更が、どの(書いた時に未公開だった)変更の上に重ねて書かれたか。"""
+    return {i for op in change["ops"] for i in [*(op.get("needs") or []), *(op.get("to_needs") or [])]}
+
+
+def on_top_of(roots: Iterable[str], queue: list[dict]) -> list[dict]:
+    """roots の上に(間に別の変更を挟んでも)重ねて書かれた変更。queue は、入れた順。"""
+    found = set(roots)
+    out = []
+    for change in queue:
+        if change["id"] not in found and found & _needs(change):
+            found.add(change["id"])
+            out.append(change)
+    return out
+
+
+def why_returned(outcome: Outcome, problems: dict[str, list]) -> str:
+    """今のページに合わなかった理由を、1 行で。"""
+    return " / ".join([*(c.describe() for c in outcome.conflicts), *(f"{f.where}: {f.message}" for found in problems.values() for f in found)]) or "今のページに合わない"
+
+
+def _already_in(repo: Repo, queue: list[dict]) -> set[str]:
+    """前に push を試した変更のうち、実は main に入っていたもの(返事が届く前に落ちた、など)。"""
+    tried = [c for c in queue if c.get("tried")]
+    tip = repo.tip()
+    if not tried or not tip:
+        return set()
+    form = "--format=%(trailers:key=Wiki-Change,valueonly)"
+    text = "".join(repo.log(form, "-n", "2000", f"{since}..{tip}" if since else tip) for since in {c.get("since") or "" for c in tried})
+    return set(text.split()) or set(repo.log(form, "-n", "500", tip).split())
+
+
+def publish(repo: Repo, config: dict, now: datetime, own: dict | None = None, held: bool = False) -> Result:
+    """たまっている分と own(今書いている分)を出す。held なら、submit を待っている分も出す。"""
+    result, outbox = Result(), Outbox(repo)
+    with repo.lock():
+        problem = repo.sync()
+        queue = [c for c in outbox.load() if held or not c.get("held")]
+        if own:
+            queue.append(own)
+        result.synced = not problem
+        if problem:
+            result.pending = problem
+        else:
+            _push_all(repo, config, now, queue, own, held, outbox, result)
+        if own and not result.has(own):
+            outbox.save(own)
+        repo.update_state(retry_after=time.time() + RETRY_SECONDS if result.pending else 0)
+        refresh_view(repo, config, now)
+    return result
+
+
+def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: dict | None, held: bool, outbox: Outbox, result: Result) -> None:
+    refused: dict[str, str] = {}
+    lost = dict(repo.state().get("lost") or {})
+    one_by_one, pushed, races = False, False, 0
+
+    def finish(change: dict, outcome: Outcome) -> None:
+        queue.remove(change)
+        outbox.remove(change)
+        forget_draft(repo, change)  # 出した直後に落ちた PC に、出す前の下書きが残っていることがある
+        result.published.append((change, outcome))
+
+    def take_out(change: dict, state: str, reason: str) -> None:
+        """下書きに戻し、上に重ねた分のために覚えてから、出す順番から外す(どこで落ちても、文章も、土台が無いことも残る)。"""
+        give_back(repo, change, state, reason)
+        remember_lost(repo, change)
+        queue.remove(change)
+        outbox.remove(change)
+        lost[change["id"]] = homes_of(change, lost)
+
+    while True:
+        inside = _already_in(repo, queue)
+        for change in [c for c in queue if c["id"] in inside]:
+            finish(change, Outcome())
+        # 断られた書き込みの上に重ねた分は、その行き先が決まるまで待つ
+        waiting = {*refused, *(c["id"] for c in on_top_of(refused, queue))}
+        batch = [c for c in queue if c["id"] not in waiting]
+        if one_by_one:
+            batch = batch[:1]
+        if not batch:
+            break
+        tip = repo.tip()
+        tree, made, moved = Tree(repo, tip), [], False
+        if wiki_format(tree) > FORMAT:
+            result.pending = OUTDATED
+            break
+        for change in batch:
+            answering = change is own or bool(held and change.get("held"))
+            try:
+                trial, outcome, problems = build(tree, change, config, now, deferred=not answering, lost=lost)
+            except Unreadable as e:
+                result.pending = str(e)
+                return
+            if answering and (outcome.conflicts or problems):
+                take_out(change, "conflict" if outcome.conflicts else "errors", why_returned(outcome, problems))
+                result.returned.append((change, outcome, problems))
+                continue
+            if outcome.unfit:
+                reason = why_returned(outcome, problems)
+                take_out(change, "conflict", reason)
+                result.put_back.append((change, reason))
+                continue
+            moved = trial.save(message(change, outcome), (change["user"], change["email"])) or moved
+            tree = trial
+            made.append((change, outcome))
+        if moved:
+            for change, _ in made:
+                if not change.get("tried"):
+                    change.update(tried=True, since=tip)
+                outbox.save(change)
+            reason = repo.push(tree.commit)
+            if reason:
+                problem = repo.sync()
+                if problem:
+                    result.pending = problem
+                    break
+                if repo.tip() != tip:  # 先を越された。取り込んで、当て直す
+                    races += 1
+                    if races >= config["push_attempts"]:
+                        result.pending = "同時に書いている人が多く、順番が来なかった"
+                        break
+                    time.sleep(random.uniform(0.1, 0.5) * min(2 ** races, 12))
+                elif len(made) > 1:
+                    one_by_one = True  # どれが断られたのかを、1 件ずつ出して確かめる
+                else:
+                    refused[made[0][0]["id"]] = reason
+                continue
+            pushed = True
+        for change, outcome in made:
+            finish(change, outcome)
+
+    for change in [c for c in queue if c["id"] in refused]:
+        reason = refused[change["id"]]
+        if pushed and "[remote rejected]" in reason:
+            # ほかは通ったので、権限でも通信でもなく、この変更の中身が理由。残しておくと、毎回断られ続ける
+            take_out(change, "errors", f"サーバーが受け取らなかった: {reason}")
+            result.refused.append((change, reason))
+            for later in on_top_of([change["id"]], queue):
+                reason = f"土台にした {names_of(change)} が受け取られなかった: {refused[change['id']]}"
+                take_out(later, "errors", reason)
+                result.refused.append((later, reason))
+        else:
+            result.stuck.append((change, reason))
+            result.pending = f"サーバーが受け取らなかった: {reason}"
+
+
+def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, reason: str = "公開する前に取り消した") -> list[dict] | None:
+    """まだ公開していない書き込みを取り消す。もう出していない分に無ければ(公開されたなど)、何もせずに None を返す。
+
+    keep なら下書きに戻す。この上に重ねて書いた分は、いつも下書きに戻し、それを返す。
+    """
+    outbox = Outbox(repo)
+    with repo.lock():
+        # ロックを待つ間に、別のセッションが出し終えていることがある
+        change = next((c for c in outbox.load() if c["id"] == change["id"]), None)
+        if change is None:
+            return None
+        if change.get("tried"):
+            problem = repo.sync()
+            if problem:
+                raise WikiError(f"前に出そうとした書き込みなので、もう届いているかもしれない。つながるときに、もう一度行う: {problem}", state="errors")
+            if change["id"] in _already_in(repo, [change]):  # 出した直後に落ちて、片付けだけが残っていた
+                outbox.remove(change)
+                forget_draft(repo, change)
+                refresh_view(repo, config, now)
+                return None
+        if keep:
+            give_back(repo, change, "errors", reason)
+        else:
+            forget_draft(repo, change)
+        remember_lost(repo, change)
+        outbox.remove(change)
+        back: list[dict] = []
+        for later in outbox.load():
+            if change["id"] in _needs(later):
+                more = withdraw(repo, config, now, later, True, f"土台にした書き込み({names_of(change)})を取り消した")
+                back += [later, *more] if more is not None else []
+        refresh_view(repo, config, now)
+    return back
+
+
+def back_notes(back: list[dict]) -> list[str]:
+    """取り消した書き込みの上に重ねてあった分が、どうなったか。"""
+    return [f"この上に重ねて書いた {c['draft']['id']}({names_of(c)})は、公開せずに下書きに戻した。wiki-ingest スキルで `save --id {c['draft']['id']}` を動かして直すか、`discard {c['draft']['id']}` で消す"
+            for c in back if c.get("draft")]
+
+
+# ---------------------------------------------------------------------------
+# 読む前の支度
+# ---------------------------------------------------------------------------
+
+def refresh_view(repo: Repo, config: dict, now: datetime) -> None:
+    """読む位置を、最新の main に、まだ出していない変更を重ねたものにする(ロックの中で呼ぶ)。"""
+    changes, tip = Outbox(repo).load(), repo.tip()
+    key = hashlib.sha256(json.dumps([tip, [c["id"] for c in changes]]).encode()).hexdigest()
+    if repo.state().get("view") == key:
+        return
+    tree, lost = Tree(repo, tip) if changes else None, dict(repo.state().get("lost") or {})
+    layers: dict[str, list[str]] = {}
+    for change in changes:
+        try:
+            tree, outcome, _ = build(tree, change, config, now, deferred=True, lost=lost)
+        except Unreadable:
+            key = ""  # 次に読むときに、もう一度重ねる
+            continue
+        if outcome.unfit:
+            lost[change["id"]] = homes_of(change, lost)
+            continue
+        # 中身が変わったページにだけ重ねる(根拠だけを置いたページも含む)
+        sources = sources_of(change)
+        above = {**layers, **{path: [*layers.get(sources.get(path, path), []), change["id"]] for path in outcome.touched}}
+        if tree.save(f"{message(change, outcome)}{LAYERS}: {json.dumps(above)}\n", (change["user"], change["email"])):
+            layers = above
+    repo.set_view(tree.commit if tree else None)
+    repo.update_state(view=key)
+
+
+def layers_of(tree: Tree) -> dict[str, list[str]]:
+    """この木の文章に重なっている、まだ公開していない書き込み(ページごと)。木のコミットに書いてあるので、読んでいる文章と必ず合う。"""
+    text = tree.repo.log("-1", f"--format=%(trailers:key={LAYERS},valueonly)", tree.commit) if tree.commit else ""
+    try:
+        found = json.loads(text or "{}")
+    except ValueError:
+        found = {}
+    if not isinstance(found, dict):
+        return {}
+    return {path: ids for path, ids in found.items() if isinstance(ids, list) and all(re.fullmatch(_CHANGE_ID, str(i)) for i in ids)}
+
+
+def base_of(tree: Tree, path: str) -> str:
+    """直すときに `base` に書いてもらう番号。"""
+    layers = layers_of(tree).get(path)
+    return "+".join(["u" + tree.oids[path], *layers]) if layers else tree.oids[path]
+
+
+def read_base(base: str) -> tuple[str, list[str]] | None:
+    """base の番号を、git の番号と、読んだ文章に重なっていた書き込みに分ける。途中までしか写していなければ None。"""
+    m = _BASE_RE.match(base)
+    return (m.group(2), m.group(3).split("+")[1:]) if m and bool(m.group(1)) == bool(m.group(3)) else None
+
+
+def release(repo: Repo) -> None:
+    """「頼んだとき」に出す設定をやめた人の、ためてある分を、自動で出す分に変える。"""
+    outbox = Outbox(repo)
+    if any(c.get("held") for c in outbox.load()):
+        try:
+            with repo.lock(timeout=3):
+                for change in outbox.load():
+                    if change.pop("held", None):
+                        outbox.save(change)
+        except Busy:
+            pass  # 次に使うときに行う
+
+
+def is_published(repo: Repo, number: str) -> bool:
+    """その番号の下書きか、管理の操作が、もう公開されているか。"""
+    tip = repo.tip()
+    return bool(tip and re.fullmatch(r"[0-9a-f]{8}|[0-9]{14}-admin[0-9a-f]+", number)
+                and repo.log("-n1", "--format=%H", "--extended-regexp", f"--grep=^Wiki-Change: ([0-9]+-)?{number}$", tip).strip())
+
+
+def refresh(repo: Repo, config: dict, now: datetime, latest: bool = False) -> list[str]:
+    """探す・読む前に、最新を取り込み、出せていなかった分を出す。待たせないよう、だめなら手元の分で続ける。
+
+    latest なら、少し前に取り込んだばかりでも、もう一度取り込む。
+    """
+    repo.ensure_clone()
+    state = repo.state()
+    waiting = any(not c.get("held") for c in Outbox(repo).load())
+    # 時計が戻った PC で、いつまでも待ち続けない
+    if 0 < float(state.get("retry_after") or 0) - time.time() <= RETRY_SECONDS or (not latest and repo.fresh(config["fetch_interval_seconds"]) and not waiting):
+        return []
+    notes: list[str] = []
+    try:
+        with repo.lock(timeout=3):
+            if waiting:
+                result = publish(repo, config, now)
+                notes += result.notes()
+                problem = "" if result.synced else result.pending
+                if result.synced and result.pending and not result.stuck:
+                    notes.append(f"まだ出せていない書き込みがある: {result.pending}")
+            else:
+                problem = repo.sync()
+                repo.update_state(retry_after=time.time() + RETRY_SECONDS if problem else 0)
+                refresh_view(repo, config, now)
+            if problem:
+                notes.append(f"最新を取り込めないので、手元にある分で答える: {problem.splitlines()[-1]}")
+    except Busy:
+        pass  # ほかの AI が書いている。手元の分で答える
+    return notes

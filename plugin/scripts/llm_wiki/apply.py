@@ -1,0 +1,470 @@
+"""変更(操作の束)を、ある時点の木に当てる。
+
+書き込みは、コミットではなく操作として持つ。公開のたびに、その時点の最新へ当て直すので、
+先にほかの人が何を入れていても、git の載せ直し(rebase)は要らない。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Iterable
+
+from . import pages
+from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_SEEN, X_UNUSED,
+                     X_USER, X_VALID_DAYS, X_WITH, WikiError, format_time, is_evidence, parse_time, resource_of, short)
+from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
+from .repo import Tree, run_git
+
+EVIDENCE_ORDER = ("type", "title", "generated", "sources", X_KIND, X_FROM)
+# 項目ごとに 3 方向で合わせるもの。文章とみなすのは TEXT_FIELDS(変えたら、前の確認は数えない)
+TEXT_FIELDS = {"type": "type", "title": "title", "description": "description", "confidence": X_CONFIDENCE}
+LIST_FIELDS = {"tags": "tags", "keywords": X_KEYWORDS}
+# 文章を書く・動かす操作
+TEXT_OPS = ("page", "move", "retire")
+
+
+REASONS = {
+    "exists": "同じ名前のページが、もうある",
+    "text": "読んだ後に、ほかの人が同じ所を変えた",
+    "moved": "ページが移っている",
+    "gone": "ページが無くなっている",
+    "needs": "読んだ時に重なっていた、まだ公開していない書き込みが、今は無い(下書きに戻したか、取り消した)",
+}
+
+
+class Conflict(Exception):
+    """自動では合わせられない。"""
+
+    def __init__(self, reason: str, path: str, target: str | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason  # exists | text | moved | gone | needs
+        self.path = path
+        self.target = target or path
+        self.kind = ""  # ぶつかった操作の種類
+
+    def describe(self) -> str:
+        return f"{short(self.path)}: {REASONS[self.reason]}" + (f"(今の場所: {short(self.target)})" if self.target != self.path else "")
+
+
+class Unreadable(WikiError):
+    """ページはあるのに、中身が手元に無く、取り寄せることもできない。無いページと取り違えない。"""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"{short(path)} の中身を取り寄せられなかった。つながるときに、もう一度行う", state="errors")
+
+
+class Outcome:
+    def __init__(self) -> None:
+        self.touched: list[str] = []
+        self.created: list[str] = []
+        self.rewritten: list[str] = []
+        self.retired: list[str] = []
+        self.evidence: list[str] = []
+        self.conflicts: list[Conflict] = []
+        # 送り直しで外した操作(確かめた記録と、見直した印)
+        self.dropped: list[str] = []
+        # 送り直しで、文章が入らなかった。片方のページだけを入れると、ページの間で移した事実が消えるので、変更の全部を入れない
+        self.unfit = False
+        self.notes: list[str] = []
+
+    @property
+    def needs_review(self) -> bool:
+        """文章を書いた・変えた・消したか。"""
+        return bool(self.rewritten or self.retired)
+
+
+def load(tree: Tree, path: str, soft: bool = False) -> Doc | None:
+    """ページを読む。無ければ None。frontmatter が壊れていても、本文は落とさない。soft なら、取り寄せられないときも None。"""
+    text = tree.read(path)
+    if text is None:
+        if path in tree and not soft:
+            raise Unreadable(path)
+        return None
+    try:
+        return Doc.parse(text)
+    except YamlError:
+        return Doc({}, text)
+
+
+def snapshot(doc: Doc, path: str, tree: Tree) -> dict:
+    """読んだ時のページの、後で合わせるのに要る部分。"""
+    return {
+        **{name: text_of(doc.get(key)) for name, key in TEXT_FIELDS.items()},
+        **{name: strings_of(doc.get(key)) for name, key in LIST_FIELDS.items()},
+        "valid_days": doc.get(X_VALID_DAYS) if isinstance(doc.get(X_VALID_DAYS), int) else None,
+        "text": canonical(doc.body, text_of(doc.get("title")), path, tree),
+        "sources": dicts_of(doc.get("sources")),
+    }
+
+
+def canonical(body: str, title: str, path: str, tree: Tree) -> str:
+    """見比べるためにそろえた本文。何度かけても同じになる。"""
+    return pages.one_sentence_per_line(pages.rewrite_links(pages.clean_text(body, title), path, tree.__contains__))
+
+
+class Applier:
+    """deferred は、前に出せなかった分の送り直し。文章がぶつかったら全部をやめ、確かめた記録だけなら、根拠を残して続ける。"""
+
+    def __init__(self, tree: Tree, change: dict, config: dict, now: datetime, deferred: bool = False,
+                 give_up: frozenset[str] = frozenset(), lost: dict[str, dict[str, str]] | None = None) -> None:
+        self.tree = tree
+        self.change = change
+        self.config = config
+        self.now = now
+        # 書いた時に PC の時計が進んでいても、未来の日時は残さない
+        self.saved_at = min(parse_time(change.get("at")) or now, now)
+        self.deferred = deferred
+        self.give_up = give_up
+        self.lost = lost or {}
+        self.outcome = Outcome()
+        self.evidence = {pages.stem_of(e["path"]): e for e in change.get("evidence", [])}
+        # まとめるために廃止するページの根拠は、残す方のページから引用できる
+        self.borrowed: dict[str, dict] = {}
+        for op in change["ops"]:
+            if op["op"] == "retire":
+                doc = load(tree, op["path"])
+                for entry in dicts_of(doc.get("sources")) if doc else []:
+                    self.borrowed.setdefault(text_of(entry.get("id")), entry)
+
+    def run(self) -> Outcome:
+        for op in self.change["ops"]:
+            try:
+                if op["path"] in self.give_up:
+                    raise Conflict("text", op["path"])
+                if any(i in self.lost for i in op.get("needs") or []):
+                    raise Conflict("needs", op["path"], self._home(op))
+                getattr(self, "_" + op["op"])(op)
+            except Conflict as c:
+                c.kind = op["op"]
+                if self.deferred and op["op"] not in TEXT_OPS:
+                    self._leave(op, c)
+                    continue
+                self.outcome.conflicts.append(c)
+                if self.deferred:
+                    self.outcome.unfit = True
+                    break
+        return self.outcome
+
+    # -- 共通
+
+    def _write(self, path: str, doc: Doc) -> None:
+        text = doc.render(pages.PAGE_ORDER)
+        if path not in self.tree:
+            self.outcome.created.append(path)
+        elif self.tree.read(path) == text:
+            return
+        self.tree.write(path, text)
+        if path not in self.outcome.touched:
+            self.outcome.touched.append(path)
+
+    def _live(self, path: str) -> str:
+        return pages.successor(path, lambda p: load(self.tree, p, soft=True))
+
+    def _homes(self, op: dict) -> list[str]:
+        """移すのを取りやめたページなら、文章が残っている、移す前の場所。"""
+        return [self.lost[i][op["path"]] for i in op.get("needs") or [] if op["path"] in self.lost.get(i, {})]
+
+    def _home(self, op: dict) -> str | None:
+        """文章が今ある場所。無くなっていれば None。"""
+        for path in map(self._live, self._homes(op)):
+            doc = load(self.tree, path, soft=True)
+            if doc is not None and text_of(doc.get("status")) != "deprecated":
+                return path
+        return None
+
+    def _open(self, op: dict) -> Doc:
+        """読んだ時と同じ文章の、生きているページ。"""
+        path = op["path"]
+        doc = load(self.tree, path)
+        if doc is None:
+            raise Conflict("gone", path)
+        if text_of(doc.get("status")) == "deprecated":
+            target = self._live(path)
+            raise Conflict("moved" if target != path else "gone", path, target)
+        if op.get("read") is not None and op["read"] != text_mark(doc):
+            raise Conflict("text", path)
+        return doc
+
+    def _written_after(self, doc: Doc) -> datetime:
+        """新しい文章の日時。前の版と区別できるように、必ず前より後にする。"""
+        before, _ = pages.generated_of(doc)
+        if before is None or before > self.now + CLOCK_SKEW:  # 時計の進んだ PC が書いた日時には引きずられない
+            return self.now
+        return max(self.now, before + timedelta(seconds=1))
+
+    def _signed(self, doc: Doc, at: datetime, others: set[str]) -> dict:
+        old = doc.get("generated")
+        info = {**(old if isinstance(old, dict) else {}), "by": self.change["by"], "at": format_time(at), X_USER: self.change["user"]}
+        info.pop(X_WITH, None)
+        others = others - {self.change["user"].lower()}
+        return {**info, X_WITH: sorted(others)} if others else info
+
+    # -- 根拠
+
+    def _place(self, stem: str) -> str:
+        """この変更で足した根拠のファイルを置く。"""
+        item = self.evidence[stem]
+        if item["path"] not in self.tree:
+            doc = Doc({"type": EVIDENCE_TYPE, "title": item["title"], "generated": {"by": self.change["by"], "at": format_time(self.saved_at), X_USER: self.change["user"]}}, item["body"])
+            if item.get("url"):
+                doc.set("sources", [{"id": "url", "resource": item["url"]}])
+            doc.set(X_KIND, item["kind"])
+            doc.set(X_FROM, item.get("from") or None)
+            self.tree.write(item["path"], doc.render(EVIDENCE_ORDER))
+            self.outcome.evidence.append(item["path"])
+        return item["path"]
+
+    def _entry(self, stem: str, doc: Doc, base: dict | None) -> dict | None:
+        """id に当たる sources の項目。見つからなければ None(点検が知らせる)。"""
+        if stem in self.evidence:
+            return pages.source_entry(self._place(stem), self.evidence[stem]["title"])
+        for entry in [*dicts_of(doc.get("sources")), *((base or {}).get("sources") or [])]:
+            if text_of(entry.get("id")) == stem:
+                return entry
+        if stem in self.borrowed:
+            return self.borrowed[stem]
+        # すでに wiki にある根拠は、ファイルの名前で引用できる
+        for path in self.tree.paths():
+            if is_evidence(path) and path.endswith(f"/{stem}.md"):
+                found = load(self.tree, path, soft=True)
+                return pages.source_entry(path, text_of(found.get("title")) if found else stem)
+        return None
+
+    def _finish(self, path: str, doc: Doc, base: dict | None = None) -> None:
+        """使っている根拠・状態・脚注を、本文と記録から作り直して書く。"""
+        entries = [e for e in (self._entry(i, doc, base) for i in pages.used_ids(doc)) if e]
+        doc.set("sources", entries or None)
+        used = {text_of(e.get("resource")) for e in entries}
+        doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in used] or None)
+        pages.settle(doc, self.config)
+        title = text_of(doc.get("title"))
+        doc.body = pages.build_body(title, pages.clean_text(doc.body, title), entries)
+        self._write(path, doc)
+
+    def _leave(self, op: dict, conflict: Conflict) -> None:
+        """確かめた記録は諦め、根拠だけを、今あるページに置いておく。見直しの作業が拾う。"""
+        self.outcome.dropped.append(op["path"])
+        stems = [i for i in op.get("evidence") or [] if i in self.evidence]
+        placed = ""
+        # 移すのを取りやめたページなら、移す前の場所に置く。移した先には、別の話のページがあるかもしれない
+        for target in dict.fromkeys(map(self._live, [*self._homes(op), conflict.target])):
+            doc = load(self.tree, target) if stems else None
+            if doc is not None and text_of(doc.get("status")) != "deprecated":
+                self._keep_unused(doc, [resource_of(self._place(i)) for i in stems])
+                self._write(target, doc)
+                placed = f"、根拠だけを {short(target)} に置いた"
+                break
+        self.outcome.notes.append(f"{short(op['path'])}: 今のページに合わせられなかったので、この分は入れず{placed or 'に終えた'}")
+
+    def _keep_unused(self, doc: Doc, resources: Iterable[str]) -> None:
+        """まだ文章に使われていない根拠として、ページに付ける。"""
+        used = {text_of(e.get("resource")) for e in dicts_of(doc.get("sources"))}
+        doc.set(X_UNUSED, [r for r in dict.fromkeys([*strings_of(doc.get(X_UNUSED)), *resources]) if r not in used] or None)
+
+    # -- 操作
+
+    def _page(self, op: dict) -> None:
+        path, base = op["path"], op.get("base")
+        if load(self.tree, path) is None and base is None:
+            self._new_page(op)
+            return
+        doc = self._open(op)
+        if base is None:
+            raise Conflict("exists", path)
+        current = snapshot(doc, path, self.tree)
+        text = pages.one_sentence_per_line(pages.rewrite_links(op["text"], path, self.tree.__contains__, follow=self._live)) if op.get("text") is not None else base["text"]
+        mine = {**base, **op["fields"], "text": text}
+        merged = {name: _merge_value(base[name], current[name], mine[name], path) for name in (*TEXT_FIELDS, "valid_days")}
+        merged["text"] = merge_text(base["text"], current["text"], text, self.tree.repo.dir)
+        if merged["text"] is None:
+            raise Conflict("text", path)
+        for name, key in LIST_FIELDS.items():
+            doc.set(key, merge_list(base[name], current[name], mine[name]) or None)
+        doc.set(X_VALID_DAYS, merged["valid_days"])
+        if any(merged[name] != current[name] for name in (*TEXT_FIELDS, "text")):
+            self.outcome.rewritten.append(path)
+            # 直前まで確定していた文章は、書いた人とは別の人が確かめ済み。そこから先だけを、書いた人として数える
+            settled = pages.expected_status(doc, self.config)[0] == "stable"
+            doc.set("generated", self._signed(doc, self._written_after(doc), set() if settled else pages.authors_of(doc)))
+            # 前の文章への確認は数えられなくなる。この wiki の記録は git に残るので外し、ほかの道具の記録は残す
+            doc.set("verified", [e for e in list_of(doc.get("verified")) if not (isinstance(e, dict) and text_of(e.get(X_USER)))] or None)
+            doc.set(X_SEEN, None)
+            for name, key in TEXT_FIELDS.items():
+                doc.set(key, merged[name] or None)
+            if not parse_time(text_of(doc.get(X_CREATED)), date_ok=True):
+                doc.set(X_CREATED, format_time(self.now)[:10])
+        doc.body = merged["text"]
+        self._finish(path, doc, base)
+
+    def _new_page(self, op: dict) -> None:
+        fields = op["fields"]
+        doc = Doc({"type": fields["type"], "title": fields["title"], "description": fields["description"], "status": "draft"})
+        doc.set("generated", self._signed(doc, self.now, set()))
+        doc.set(X_CREATED, format_time(self.now)[:10])
+        doc.set(X_CONFIDENCE, fields["confidence"])
+        doc.set(X_VALID_DAYS, fields.get("valid_days"))
+        for name, key in LIST_FIELDS.items():
+            doc.set(key, fields.get(name) or None)
+        doc.body = pages.one_sentence_per_line(pages.rewrite_links(op["text"], op["path"], self.tree.__contains__, follow=self._live))
+        self.outcome.rewritten.append(op["path"])
+        self._finish(op["path"], doc)
+
+    def _verify(self, op: dict) -> None:
+        path, doc = op["path"], self._open(op)
+        written, _ = pages.generated_of(doc)
+        if self.change["user"].lower() in pages.authors_of(doc):
+            self.outcome.notes.append(f"{short(path)}: 今の文章を書いた本人なので、確かめた記録は足さない(見直しの作業なら、代わりに seen を渡す)")
+            return
+        status, stale_after = pages.expected_status(doc, self.config)
+        if status == "stable" and not pages.is_stale(stale_after, self.now):
+            self.outcome.notes.append(f"{short(path)}: すでに確定していて期限内なので、足さない")
+            return
+        at = max(self.saved_at, written) if written and written <= self.now + CLOCK_SKEW else self.saved_at
+        event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"])}
+        doc.set("verified", [*list_of(doc.get("verified")), event])
+        self._finish(path, doc)
+
+    def _move(self, op: dict) -> None:
+        path, target = op["path"], op["to"]
+        doc = self._open(op)
+        if target in self.tree:
+            raise Conflict("exists", target)
+        self._write(target, Doc(doc.fields, pages.rewrite_links(doc.body, target, self.tree.__contains__, old_source=path), doc.raw))
+        self._guide(path, doc, target, text_of(doc.get("title")))
+
+    def _retire(self, op: dict) -> None:
+        path = op["path"]
+        doc = self._open(op)
+        target = self._live(op["to"])
+        if any(i in self.lost for i in op.get("to_needs") or []):
+            raise Conflict("needs", target)
+        new = load(self.tree, target)
+        if new is None or target == path or text_of(new.get("status")) == "deprecated":
+            raise Conflict("gone", op["to"])
+        if op.get("to_read") is not None and op["to_read"] != text_mark(new):
+            raise Conflict("text", target)
+        unused = strings_of(doc.get(X_UNUSED))
+        if unused:
+            self._keep_unused(new, unused)
+            self._write(target, new)
+        self._guide(path, doc, target, text_of(new.get("title")))
+        self.outcome.retired.append(path)
+
+    def _guide(self, path: str, doc: Doc, target: str, title: str) -> None:
+        """案内だけのページにする。ほかの道具が足した項目は残す。"""
+        # 前の語で探した人が、まとめた先に辿り着けるように、探すための項目は残す
+        kept = {k: v for k, v in doc.fields.items() if k in ("type", "title", "tags", X_KEYWORDS, X_CREATED) or not (k in pages.PAGE_ORDER or k.startswith(X))}
+        guide = Doc(kept, raw={k: v for k, v in doc.raw.items() if k in kept})
+        guide.set("description", f"「{title}」に移った。")
+        guide.set("status", "deprecated")
+        guide.set("superseded_by", resource_of(target))
+        guide.set("generated", self._signed(doc, self._written_after(doc), set()))
+        link = f"[{title.replace('[', '(').replace(']', ')')}]({pages.relative_link(path, target)})"
+        guide.body = pages.build_body(text_of(doc.get("title")), f"このページの内容は {link} に移った。", [])
+        self._write(path, guide)
+
+    def _seen(self, op: dict) -> None:
+        doc = self._open(op)
+        doc.set(X_SEEN, format_time(self.now))
+        # 外すのは、読んだ時に付いていた分だけ。その後に付いた根拠は、まだだれも見ていない
+        doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
+        self._write(op["path"], doc)
+
+    # -- セットアップと後始末(wiki_admin.py からだけ)
+
+    def _scope(self, op: dict) -> None:
+        name, index = op["name"], f"{BUNDLE}/{INDEX}"
+        if name in self.tree.scopes():
+            self.outcome.notes.append(f"scope {name} はすでにある")
+            return
+        doc = load(self.tree, index)
+        if doc is None:
+            raise Conflict("gone", index)
+        self.tree.write(op["path"], "")
+        doc.body = doc.body.rstrip("\n") + f"\n* [{name}]({name}/) - {op['description']}\n"
+        self.tree.write(index, doc.render())
+        self.outcome.touched += [op["path"], index]
+
+    def _init(self, op: dict) -> None:
+        for path, text in op["files"].items():
+            if path not in self.tree:
+                self.tree.write(path, text)
+                self.outcome.touched.append(path)
+
+    def _purge(self, op: dict) -> None:
+        path = op["path"]
+        if path not in self.tree:
+            raise Conflict("gone", path)
+        if not is_evidence(path) or not pages.EVIDENCE_RESOURCE_RE.match(resource_of(path)):
+            self.tree.remove(path)
+        else:
+            # ページからの参照が切れないように、ファイルは残して中身だけを差し替える
+            doc = Doc({"type": EVIDENCE_TYPE, "title": "(中身を消した根拠)", "generated": {"by": self.change["by"], "at": format_time(self.now), X_USER: self.change["user"]},
+                       X_KIND: "file", X_PURGED: True}, "このファイルの中身は消した。")
+            self.tree.write(path, doc.render(EVIDENCE_ORDER))
+            for page, text in self.tree.read_many(self.tree.pages()).items():
+                if resource_of(path) in text:
+                    self._forget_title(page, resource_of(path))
+        self.outcome.touched.append(path)
+
+    def _forget_title(self, page: str, resource: str) -> None:
+        """根拠の題名は、ページの sources と脚注にも写っている。"""
+        doc = load(self.tree, page)
+        entries = [{**e, "title": "(中身を消した根拠)"} if text_of(e.get("resource")) == resource else e for e in dicts_of(doc.get("sources"))]
+        if entries:
+            doc.set("sources", entries)
+            title = text_of(doc.get("title"))
+            doc.body = pages.build_body(title, pages.clean_text(doc.body, title), entries)
+            self._write(page, doc)
+
+
+def read_mark(doc: Doc) -> str:
+    """どの版を確かめたかの印。確かめた記録に残す。"""
+    written, _ = pages.generated_of(doc)
+    return format_time(written) if written else ""
+
+
+def text_mark(doc: Doc) -> str:
+    """読んだ文章の指紋。
+
+    日時で比べると、自分のまだ公開していない書き込みの上に重ねた操作が、当て直すたびに「変わった」とみなされる。
+    """
+    title = text_of(doc.get("title"))
+    parts = [*(text_of(doc.get(key)) for key in TEXT_FIELDS.values()), pages.clean_text(doc.body, title)]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------------------
+# 合わせる
+# ---------------------------------------------------------------------------
+
+def _merge_value(base: object, theirs: object, mine: object, path: str) -> object:
+    if mine == base or mine == theirs:
+        return theirs
+    if theirs == base:
+        return mine
+    raise Conflict("text", path)
+
+
+def merge_text(base: str, theirs: str, mine: str, work: Path) -> str | None:
+    """本文を 3 方向で合わせる。同じ所を両方が変えていたら None。"""
+    if theirs == base or theirs == mine:
+        return mine
+    if mine == base:
+        return theirs
+    with tempfile.TemporaryDirectory(prefix="merge-", dir=work) as tmp:
+        for name, text in (("theirs", theirs), ("base", base), ("mine", mine)):
+            with open(os.path.join(tmp, name), "wb") as f:
+                f.write((text + "\n").encode("utf-8"))
+        done = run_git(["merge-file", "-p", "theirs", "base", "mine"], cwd=Path(tmp), check=False)
+    return done.stdout.decode("utf-8").strip("\n") if done.code == 0 else None
+
+
+def merge_list(base: list[str], theirs: list[str], mine: list[str]) -> list[str]:
+    """順番を保った集合として、足した分と外した分の両方を生かす。"""
+    removed = set(base) - set(mine)
+    return list(dict.fromkeys([v for v in theirs if v not in removed] + [v for v in mine if v not in base]))

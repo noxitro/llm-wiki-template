@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import unittest
+from datetime import timedelta
+from unittest import mock
+
+from helpers import NOW
+from llm_wiki import pages
+from llm_wiki.common import format_time, load_config, parse_time
+from llm_wiki.frontmatter import Doc
+
+CONFIG = load_config()
+T0 = parse_time(NOW)
+
+
+def at(days: float) -> str:
+    return format_time(T0 + timedelta(days=days))
+
+
+def doc(verified: list[dict], user: str = "alice", others: list[str] | None = None, written: str = NOW, **fields: object) -> Doc:
+    generated = {"by": "a/b", "at": written, "x-llm-wiki-user": user, **({"x-llm-wiki-with": others} if others else {})}
+    return Doc({"type": "Finding", "status": "stable", "generated": generated, "verified": verified, "sources": [{"id": "x"}], **fields}, "")
+
+
+def check(user: str, when: str, read: str | None = NOW) -> dict:
+    return {"by": "a/b", "at": when, "x-llm-wiki-user": user, **({"x-llm-wiki-read": read} if read else {})}
+
+
+class StatusTest(unittest.TestCase):
+    def expect(self, page: Doc, status: str, stale_after: str | None = None, **config: int) -> None:
+        self.assertEqual(pages.expected_status(page, {**CONFIG, **config}), (status, stale_after))
+
+    def test_another_person_makes_it_stable(self) -> None:
+        self.expect(doc([]), "draft")
+        self.expect(doc([check("Alice", at(1))]), "draft")
+        self.expect(doc([check("bob", at(1))]), "stable", at(181))
+
+    def test_everyone_who_wrote_it_does_not_count(self) -> None:
+        self.expect(doc([check("bob", at(1))], others=["bob"]), "draft")
+        self.expect(doc([check("bob", at(1)), check("carol", at(2))], others=["bob"]), "stable", at(182))
+
+    def test_a_check_of_an_older_text_does_not_count(self) -> None:
+        self.expect(doc([check("bob", at(1), read=at(-1))]), "draft")
+        # 別の道具の記録には、読んだ版が無い。日時で決める
+        self.expect(doc([check("bob", at(-1), read=None)]), "draft")
+        self.expect(doc([check("bob", at(1), read=None)]), "stable", at(181))
+
+    def test_the_limit_counts_from_the_nth_newest(self) -> None:
+        both = [check("bob", at(10)), check("carol", at(200))]
+        self.expect(doc(both), "stable", at(380))
+        self.expect(doc(both), "stable", at(190), min_verifications=2)
+        self.expect(doc([check("bob", at(10)), check("bob", at(200))]), "draft", min_verifications=2)
+
+    def test_valid_days_only_shortens(self) -> None:
+        self.expect(doc([check("bob", at(0))], **{"x-llm-wiki-valid-days": 30}), "stable", at(30))
+        self.expect(doc([check("bob", at(0))], **{"x-llm-wiki-valid-days": 99999999999}), "stable", at(180))
+
+    def test_a_date_that_cannot_be_reached(self) -> None:
+        with mock.patch.object(pages, "counted", return_value=[parse_time("9999-12-31T00:00:00Z")]):
+            self.assertEqual(pages.expected_status(Doc.parse("---\nstatus: stable\n---\n"), CONFIG), ("draft", None))
+
+    def test_labels(self) -> None:
+        self.assertEqual(pages.label("stable", False), "確定")
+        self.assertEqual(pages.label("stable", True), "要再確認")
+        self.assertTrue(pages.is_stale(at(-1), T0))
+        self.assertTrue(pages.is_stale("読めない", T0))
+        self.assertFalse(pages.is_stale("", T0))
+        bare = Doc({"type": "Finding", "status": "stable"}, "")
+        self.assertEqual(pages.state_of(bare, CONFIG), ("unchecked", ""))
+
+
+class TextTest(unittest.TestCase):
+    def test_one_sentence_per_line_is_stable(self) -> None:
+        text = "**要点**: A は B。C「あ。い」は D。[^x] 次。\n- 項目 1。続き(中。中)です。`a。b` 終わり。\n> ⚠️ 矛盾: 甲。乙。\n\n```\nx。y。\n```\n| a。b |\n"
+        once = pages.one_sentence_per_line(text)
+        self.assertEqual(once.split("\n")[:6], ["**要点**: A は B。", "C「あ。い」は D。[^x]", "次。", "- 項目 1。", "  続き(中。中)です。", "  `a。b` 終わり。"])
+        self.assertIn("> 乙。", once)
+        self.assertIn("x。y。\n```\n| a。b |", once)
+        self.assertEqual(pages.one_sentence_per_line(once), once)
+
+    def test_heading_and_notes_come_and_go(self) -> None:
+        body = pages.build_body("題", "**要点**: a[^x-1]", [{"id": "x-1", "title": "[t] *x*"}, {"id": "y", "title": "使わない"}])
+        self.assertEqual(body, "# 題\n\n**要点**: a[^x-1]\n\n[^x-1]: \\[t\\] \\*x\\*")
+        self.assertEqual(pages.clean_text(body, "題"), "**要点**: a[^x-1]")
+        kept = "```\n# 題\n[^x]: コードの中\n\n\n```"
+        self.assertEqual(pages.clean_text(kept, "題"), kept)
+
+    def test_code_is_not_prose(self) -> None:
+        self.assertEqual(pages.cited_ids("a[^x] `[^y]`\n```\n[^z]\n```\n[^x]"), ["x"])
+        self.assertTrue(pages.fence_open("```\nx"))
+        self.assertFalse(pages.fence_open("````\n```\n````"))
+        # 箇条書きの印と同じ行で始まる囲み
+        self.assertTrue(pages.fence_open("- ```text\n  [^a]"))
+        self.assertEqual(pages.cited_ids("1. ```\n   [^a]\n   ```\n[^b]"), ["b"])
+
+    def test_a_citation_before_a_colon(self) -> None:
+        self.assertEqual(pages.cited_ids("原因[^a]: 設定。\n[^b]: 定義の行"), ["a"])
+
+
+class LinkTest(unittest.TestCase):
+    def test_links_become_relative(self) -> None:
+        exists = {"wiki/common/b/c.md", "wiki/render/x.md"}.__contains__
+        text = "[a](/common/b/c) `[x](/common/b/c)` [z](https://a.b) [q](../x.md#h) [r](/render/x.md)"
+        self.assertEqual(pages.rewrite_links(text, "wiki/render/z/p.md", exists), "[a](../../common/b/c.md) `[x](/common/b/c)` [z](https://a.b) [q](../x.md#h) [r](../x.md)")
+
+    def test_code_in_the_words_of_a_link(self) -> None:
+        exists = {"wiki/common/a.md", "wiki/common/x/b.md"}.__contains__
+        for text, expected in (("[`foo.h` の使い方](/common/a.md)", "[`foo.h` の使い方](../a.md)"), ("[`a[`](/common/a.md) と [普通](/common/a.md)", "[`a[`](../a.md) と [普通](../a.md)"),
+                               ("`[x](/common/a.md)`", None), ("[ `a](/common/a.md)`", None), ("```\n[x](/common/a.md)\n```", None)):
+            with self.subTest(text=text):
+                self.assertEqual(pages.rewrite_links(text, "wiki/common/x/b.md", exists), expected or text)
+        self.assertEqual(pages.rewrite_links("[`foo.h`](../a.md)", "wiki/common/x/y/b.md", exists, old_source="wiki/common/x/b.md"), "[`foo.h`](../../a.md)")
+
+    def test_moving_keeps_the_target(self) -> None:
+        self.assertEqual(pages.rewrite_links("[a](b.md)", "wiki/common/new/p.md", lambda p: True, old_source="wiki/render/old/p.md"), "[a](../../render/old/b.md)")
+
+    def test_links_out_of_the_wiki(self) -> None:
+        self.assertEqual(pages.resolve("wiki/common/a.md", "../../README.md"), "")
+        self.assertIsNone(pages.resolve("wiki/common/a.md", "https://x.y/z"))
+        self.assertIsNone(pages.resolve("wiki/common/a.md", "#h"))
+
+    def test_successor_stops_at_a_loop(self) -> None:
+        made = {n: Doc({"status": "deprecated", "superseded_by": f"/common/{t}.md"}) for n, t in (("a", "b"), ("b", "a"), ("c", "d"))}
+        made["d"] = Doc({"status": "draft"})
+        self.assertEqual(pages.successor("wiki/common/a.md", lambda p: made.get(p[12:-3])), "wiki/common/a.md")
+        self.assertEqual(pages.successor("wiki/common/c.md", lambda p: made.get(p[12:-3])), "wiki/common/d.md")
+
+
+if __name__ == "__main__":
+    unittest.main()

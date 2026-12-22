@@ -1,0 +1,12 @@
+{
+  "name": "llm-wiki",
+  "owner": { "name": "noxitro" },
+  "metadata": { "description": "作業の中で確かめた知見を、チームで溜めて AI が読む LLM Wiki" },
+  "plugins": [
+    {
+      "name": "llm-wiki",
+      "source": "./plugin",
+      "description": "作業の前に探し、確かめた知見を書く。機械の点検と別の AI の審査を通ると、チームの wiki に公開される"
+    }
+  ]
+}

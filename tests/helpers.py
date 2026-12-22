@@ -1,142 +1,271 @@
-"""テストの共通部品: vault-template を一時フォルダに写して、スクリプトを実行する。"""
+"""テストの土台: 手元の bare リポジトリをリモートに、フォルダを分けたホームを別々の PC に見立てる。"""
 from __future__ import annotations
 
+import atexit
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
-REPO = Path(__file__).resolve().parents[1]
-TEMPLATE = REPO / "vault-template"
-NOW = "2026-10-28T12:00:00+09:00"
-# vault のリポジトリの形: 中身は vault/(OKF のバンドル)、スクリプトは plugin/scripts/
-BUNDLE = "vault"
-SCRIPTS = Path("plugin") / "scripts"
-# バンドルの中にしか無いもの。write と read は、これらで始まるパスをバンドルからのパスとして扱う
-# (点検の出力もバンドルからのパスなので、テストでは同じ書き方で書ける)
-BUNDLE_NAMES = ("wiki", "raw", "index.md", "log.md", "llm-wiki.vault.json")
+ROOT = Path(__file__).resolve().parent.parent
+PLUGIN = ROOT / "plugin"
+SCRIPTS = PLUGIN / "scripts"
+sys.path.insert(0, str(SCRIPTS))
 
+import wiki  # noqa: E402
+import wiki_admin  # noqa: E402
+from llm_wiki import repo as repo_module  # noqa: E402
+from llm_wiki.common import load_config, parse_time  # noqa: E402
+from llm_wiki.frontmatter import Doc  # noqa: E402
+from llm_wiki.repo import Repo, Tree  # noqa: E402
 
-def repo_rel(rel: str) -> str:
-    """テストに書いたパスを、vault のリポジトリのルートからのパスにする。"""
-    return f"{BUNDLE}/{rel}" if rel.split("/", 1)[0] in BUNDLE_NAMES else rel
-
-PAGE = textwrap.dedent("""\
-    ---
-    type: Finding
-    title: SDK のリンクに要るライブラリ
-    description: SDK 3.2 の静的リンクには foo.lib と bar.lib が要る。
-    tags: [build]
-    created: 2026-10-26
-    generated: { by: claude-code/claude-opus-5-5, at: 2026-10-26T14:30:00+09:00 }
-    verified:
-      - { by: claude-code/claude-opus-5-5, at: 2026-10-26T14:30:00+09:00 }
-    confidence: ◎
-    sources:
-      - { id: sdk-link, resource: /raw/2026-10-26-sdk-link.md }
-    status: stable
-    ---
-    # SDK のリンクに要るライブラリ
-
-    **要点**: SDK 3.2 の静的リンクには foo.lib と bar.lib が要る。[^sdk-link]
-
-    - 確かめた日と環境: 2026-10-26
-
-    [^sdk-link]: raw/2026-10-26-sdk-link.md
-    """)
-
-RAW = textwrap.dedent("""\
-    ---
-    type: Evidence
-    title: bar.lib 無しでリンクした出力
-    date: 2026-10-26
-    kind: command
-    ---
-    # bar.lib 無しでリンクした出力
-
-    ```text
-    error LNK2019
-    ```
-    """)
+NOW = "2026-12-22T10:00:00Z"
+MARK = "k3f9a1c2"
+BY = "claude-code/claude-opus-5-6"
 
 
-def run(*args: str, cwd: Path | None = None, stdin: str | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "GIT_CONFIG_NOSYSTEM": "1", **(env or {})}
-    return subprocess.run(list(args), cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", input=stdin, env=env)
+def git(*args: str, cwd: Path, data: bytes | None = None, check: bool = True) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True)
+    if check and done.returncode:
+        raise AssertionError(f"git {args}: {done.stderr.decode('utf-8', 'replace')}")
+    return done.stdout.decode("utf-8", "replace").strip()
 
 
-def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return run("git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
-               "-c", "core.autocrlf=false", *args, cwd=cwd)
+class _Input(io.StringIO):
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.buffer = io.BytesIO(text.encode("utf-8"))
+
+    def isatty(self) -> bool:
+        return False
 
 
-class VaultCase(unittest.TestCase):
-    """一時フォルダに vault を作るテストの土台。"""
+@contextmanager
+def swapped(**names: str | None):
+    """環境変数を一時的に変える。"""
+    old = {k: os.environ.get(k) for k in names}
+    try:
+        for k, v in names.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        yield
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+class Reply(str):
+    """コマンドの出力。"""
+
+    @property
+    def state(self) -> str:
+        m = re.match(r"state: (\S+)", self)
+        return m.group(1) if m else ""
+
+    @property
+    def id(self) -> str:
+        m = re.search(r"^id: (\S+)$", self, re.MULTILINE)
+        return m.group(1) if m else ""
+
+
+class Pc:
+    """1 人の 1 台の PC。"""
+
+    def __init__(self, world: "World", user: str) -> None:
+        self.world = world
+        self.user = user
+        self.home = world.dir / f"home-{user}-{len(world.pcs)}"
+        self.project = world.dir / f"project-{user}-{len(world.pcs)}"
+        self.home.mkdir()
+        (self.project / ".git").mkdir(parents=True)
+        self.now = NOW
+        self.fetch_interval = 0
+
+    def _run(self, main, args: tuple[str, ...], stdin: str | None) -> Reply:
+        out, old = io.StringIO(), (sys.stdin, sys.stdout, os.getcwd())
+        # 時間を置かずに続けて動かすので、少し前の取り込みを使い回さない
+        config = {**load_config(), "fetch_interval_seconds": self.fetch_interval}
+        with swapped(LLM_WIKI_HOME=str(self.home), LLM_WIKI_NOW=self.now), mock.patch("llm_wiki.session.load_config", return_value=config):
+            try:
+                sys.stdin, sys.stdout = _Input(stdin or ""), out
+                os.chdir(self.project)
+                self.code = main(list(args))
+            finally:
+                sys.stdin, sys.stdout = old[:2]
+                os.chdir(old[2])
+        return Reply(out.getvalue())
+
+    def wiki(self, *args: str, stdin: str | None = None) -> Reply:
+        return self._run(wiki.main, args, stdin)
+
+    def admin(self, *args: str) -> Reply:
+        return self._run(wiki_admin.main, args, None)
+
+    def set_up(self, scope: str | None = "render", submit: str = "auto") -> "Pc":
+        self.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": self.user, "email": f"{self.user}@users.noreply.github.com", "submit": submit, "wikis": [self.world.url]}), encoding="utf-8")
+        if scope:
+            self.project.joinpath(".llm-wiki.json").write_text(json.dumps({"wiki": self.world.url, "scope": scope}), encoding="utf-8")
+        return self
+
+    @property
+    def repo(self) -> Repo:
+        with swapped(LLM_WIKI_HOME=str(self.home)):
+            return Repo(self.world.url)
+
+    def outbox(self) -> list[Path]:
+        return sorted((self.repo.dir / "outbox").glob("*.json"))
+
+    def base(self, name: str) -> str:
+        """show が出す番号。"""
+        text = self.wiki("show", name)
+        m = re.search(r"^base: (\S+)$", text, re.MULTILINE)
+        if not m:
+            raise AssertionError(text)
+        return m.group(1)
+
+    def save(self, *sections: str, draft: str = "", args: tuple[str, ...] = (), end: str = "end") -> Reply:
+        text = "\n".join([f"===== {MARK} draft あ", *sections, f"===== {MARK} {end}", ""])
+        return self.wiki("save", *(["--id", draft] if draft else ["--by", BY]), *args, stdin=text)
+
+    def save_again(self, draft: str) -> Reply:
+        """何も渡さずに、受け取ってある下書きでやり直す。"""
+        return self.wiki("save", "--id", draft, stdin="")
+
+    def review(self, reply: Reply) -> str:
+        """審査する束を最後まで読んで、合い言葉を得る。ぶつかっていれば、空。"""
+        if reply.state != "review":
+            raise AssertionError(f"審査の前で止まった: {reply}")
+        text, part = "", 1
+        while True:
+            chunk = self.wiki("packet", reply.id, "--part", str(part))
+            text += chunk
+            if not re.search(rf"^\[{part}/\d+\] 続きは", chunk, re.MULTILINE):
+                break
+            part += 1
+        if Reply(text).state == "conflict":
+            return ""
+        token = re.search(r"`合格 ([0-9a-f]{8})`", text)
+        if not token:
+            raise AssertionError(text)
+        return token.group(1)
+
+    def approve(self, reply: Reply, token: str = "") -> Reply:
+        """別の AI が合格を返したことにして、公開まで進める。"""
+        token = token or self.review(reply)
+        if not token:
+            return self.wiki("save", "--id", reply.id)
+        return self.wiki("save", "--id", reply.id, "--review", token, "--reviewer", "claude-code/claude-sonnet-5-6")
+
+    def write(self, *sections: str, args: tuple[str, ...] = ()) -> Reply:
+        reply = self.approve(self.save(*sections, args=args))
+        if reply.state != "published":
+            raise AssertionError(reply)
+        return reply
+
+
+def evidence(name: str = "log", body: str = "> build\nerror LNK2019", title: str = "ビルドの出力", kind: str = "command", url: str = "") -> str:
+    return "\n".join([f"===== {MARK} evidence {name}", f"title: {title}", f"kind: {kind}", *([f"url: {url}"] if url else []), "---", body])
+
+
+def page(name: str = "common/build/foo", title: str = "foo のリンクが止まる", body: str | None = "**要点**: bar.lib が要る。[^log]", **fields: str) -> str:
+    head = {"type": "Finding", "title": title, "description": "foo には bar.lib が要る。", "tags": "build", "keywords": "LNK2019", "confidence": "◎"}
+    if "base" in fields:
+        head = {}
+        if title != "foo のリンクが止まる":
+            head["title"] = title
+    head.update(fields)
+    return "\n".join([f"===== {MARK} page {name}", *(f"{k}: {v}" for k, v in head.items()), *(["---", body] if body is not None else [])])
+
+
+def section(kind: str, name: str, **fields: str) -> str:
+    return "\n".join([f"===== {MARK} {kind} {name}", *(f"{k}: {v}" for k, v in fields.items())])
+
+
+class World:
+    # 最初の中身が入ったリモート。1 回だけ作り、テストごとに写して使う
+    _seeded: Path | None = None
+
+    def __init__(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="llm-wiki-test-"))
+        self.remote = self.dir / "team-wiki.git"
+        git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.dir)
+        git("config", "uploadpack.allowFilter", "true", cwd=self.remote)
+        git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=self.remote)
+        self.url = self.remote.as_uri()
+        self.pcs: list[Pc] = []
+
+    def pc(self, user: str, **kwargs) -> Pc:
+        pc = Pc(self, user)
+        self.pcs.append(pc)
+        return pc.set_up(**kwargs)
+
+    def seed(self, files: dict[str, str | None]) -> str:
+        """道具を通さずに、main に直接コミットする。"""
+        with swapped(LLM_WIKI_HOME=str(self.dir / "home-seed")):
+            repo = Repo(self.url)
+            repo.ensure_clone()
+            with repo.lock():
+                repo.sync()
+            tree = Tree(repo, repo.tip())
+            for path, text in files.items():
+                tree.remove(path) if text is None else tree.write(path, text)
+            tree.save("seed\n", ("someone", "someone@example.com"))
+            reason = repo.push(tree.commit)
+            if reason:
+                raise AssertionError(reason)
+            return tree.commit
+
+    def start(self) -> None:
+        """最初の中身と、scope を 2 つ置く。"""
+        if World._seeded:
+            shutil.rmtree(self.remote, onerror=repo_module._force_remove)
+            shutil.copytree(World._seeded, self.remote)
+            return
+        template = PLUGIN / "page-repo"
+        files = {p.relative_to(template).as_posix(): p.read_text(encoding="utf-8") for p in template.rglob("*") if p.is_file()}
+        self.seed({**files, "wiki/render/.gitkeep": "", "wiki/net/.gitkeep": ""})
+        keep = Path(tempfile.mkdtemp(prefix="llm-wiki-seed-"))
+        atexit.register(shutil.rmtree, keep, onerror=repo_module._force_remove)
+        World._seeded = keep / "team-wiki.git"
+        shutil.copytree(self.remote, World._seeded)
+
+    def files(self) -> list[str]:
+        return git("ls-tree", "-r", "--name-only", "main", cwd=self.remote).splitlines()
+
+    def read(self, name: str) -> str:
+        path = name if name.startswith("wiki/") else f"wiki/{name}.md"
+        return git("show", f"main:{path}", cwd=self.remote) + "\n"
+
+    def doc(self, name: str) -> Doc:
+        return Doc.parse(self.read(name))
+
+    def commits(self) -> int:
+        return int(git("rev-list", "--count", "main", cwd=self.remote))
+
+    def close(self) -> None:
+        shutil.rmtree(self.dir, onerror=repo_module._force_remove)
+
+
+class WikiTest(unittest.TestCase):
+    """main に最初の中身が入った wiki から始める。"""
+
+    started = True
 
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="llm-wiki-test-")).resolve()
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.vault = self.tmp / "my-wiki"
-        shutil.copytree(TEMPLATE, self.vault)
-        # 昇格の条件は専用のテストで確かめる。ほかのテストは 1 件の確認で stable にできる形で書いている
-        self.settings(promote={"min_verifications": 1})
-        # 雛形の plugin.json の repository は空(vault を作る人が書く)。テストでは書いたものとして扱う
-        self.plugin_manifest(repository="https://example.invalid/my-wiki.git")
-        self.home = self.tmp / "home"
-        self.home.mkdir()
+        self.world = World()
+        self.addCleanup(self.world.close)
+        self.config = load_config()
+        self.now = parse_time(NOW)
+        if self.started:
+            self.world.start()
 
-    def settings(self, root: Path | None = None, **changes) -> None:
-        """vault の llm-wiki.vault.json の一部を書き換える。"""
-        data = json.loads(self.read("llm-wiki.vault.json", root))
-        data.update(changes)
-        self.write("llm-wiki.vault.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n", root)
-
-    def plugin_manifest(self, root: Path | None = None, **changes) -> None:
-        """vault の plugin/.claude-plugin/plugin.json の一部を書き換える。"""
-        rel = "plugin/.claude-plugin/plugin.json"
-        data = json.loads(self.read(rel, root))
-        data.update(changes)
-        self.write(rel, json.dumps(data, ensure_ascii=False, indent=2) + "\n", root)
-
-    def write(self, rel: str, text: str, root: Path | None = None) -> Path:
-        path = (root or self.vault) / repo_rel(rel)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8", newline="\n") as f:  # write_text(newline=) は 3.10 以降
-            f.write(text)
-        return path
-
-    def read(self, rel: str, root: Path | None = None) -> str:
-        return ((root or self.vault) / repo_rel(rel)).read_text(encoding="utf-8")
-
-    def add_valid_page(self) -> None:
-        self.write("wiki/build/sdk-link.md", PAGE)
-        self.write("raw/2026-10-26-sdk-link.md", RAW)
-
-    def lint(self, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
-        vault = root or self.vault
-        return run(sys.executable, str(vault / SCRIPTS / "wiki_lint.py"), "--root", str(vault), "--now", NOW, *args)
-
-    def update(self, *args: str, root: Path | None = None) -> subprocess.CompletedProcess:
-        vault = root or self.vault
-        return run(sys.executable, str(vault / SCRIPTS / "wiki_update.py"), "--root", str(vault), "--now", NOW, *args)
-
-    def setup_script(self, *args: str, stdin: str | None = None, root: Path | None = None) -> subprocess.CompletedProcess:
-        # ~/.llm-wiki.json はテストの一時フォルダに置く。コミットの書き手も一時的に決める
-        env = {"LLM_WIKI_HOME": str(self.home), "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com",
-               "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com"}
-        return run(sys.executable, str((root or self.vault) / SCRIPTS / "setup.py"), *args, stdin=stdin, env=env)
-
-    def assertFinding(self, result: subprocess.CompletedProcess, level: str, fragment: str) -> None:
-        lines = [line for line in result.stdout.splitlines() if line.startswith(level) and fragment in line]
-        self.assertTrue(lines, f"{level} に「{fragment}」が無い:\n{result.stdout}{result.stderr}")
-
-    def assertClean(self, result: subprocess.CompletedProcess) -> None:
-        bad = [line for line in result.stdout.splitlines() if line.startswith(("ERROR", "WARN"))]
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(bad, [], result.stdout)
+    def assertState(self, reply: Reply, state: str) -> Reply:
+        self.assertEqual(reply.state, state, reply)
+        return reply

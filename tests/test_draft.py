@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import unittest
+
+from helpers import MARK, evidence, page, section
+from llm_wiki.common import WikiError
+from llm_wiki.draft import decode, merge, missing, parse, split_list
+
+
+def text(*parts: str, end: str = "end", first: str = f"===== {MARK} draft あ") -> str:
+    return "\n".join([first, *parts, f"===== {MARK} {end}", ""])
+
+
+class ParseTest(unittest.TestCase):
+    def test_reads_sections(self) -> None:
+        got = parse(text(evidence(), page(tags="[a, 'b']"), section("verify", "/common/x.md", base="1", evidence="log")))
+        self.assertEqual(got.problems, [])
+        self.assertEqual([s.key for s in got.sections], [("evidence", "log"), ("page", "wiki/common/build/foo.md"), ("verify", "wiki/common/x.md")])
+        self.assertEqual(got.sections[1].list("tags"), ["a", "b"])
+        self.assertEqual(got.sections[0].body, "> build\nerror LNK2019")
+
+    def test_text_that_looks_like_a_section_stays_text(self) -> None:
+        body = "===== retire common/a\n===== k3f9a1c3 page common/b\n=====\nEOF\n---\n===== test session starts ====="
+        got = parse(text(evidence(body=body)))
+        self.assertEqual(got.problems, [])
+        self.assertEqual((len(got.sections), got.sections[0].body), (1, body))
+
+    def test_a_typo_in_a_section_line_is_an_error(self) -> None:
+        for line in (f"===== {MARK} Page common/a", f"====== {MARK} page common/a", f"===== {MARK} page", f"===={MARK} end"):
+            with self.subTest(line=line):
+                self.assertTrue(parse(text(evidence(), line)).problems)
+
+    def test_a_cut_draft_is_an_error(self) -> None:
+        whole = text(evidence(), page())
+        self.assertTrue(any("途中で切れて" in p for p in parse(whole[:whole.rindex("=====")]).problems))
+
+    def test_broken_encoding_is_an_error(self) -> None:
+        self.assertTrue(any("$OutputEncoding" in p for p in parse(text(evidence(), first=f"===== {MARK} draft ?")).problems))
+        self.assertRaises(WikiError, decode, "あ".encode("cp932"))
+        self.assertEqual(decode("\ufeffa\r\nb".encode("utf-8")), "a\nb")
+
+    def test_a_file_that_is_not_a_draft_is_not_shown(self) -> None:
+        got = "".join(parse("machine example.com login bob").problems)
+        self.assertIn("1 行目", got)
+        self.assertNotIn("bob", got)
+        self.assertIn("=====k3f9", "".join(parse("=====k3f9a1c2 draft あ").problems))
+
+    def test_wrong_heads(self) -> None:
+        for bad in (section("page", "common/a", nope="1"), f"===== {MARK} page common/a\ntitle: a\ntitle: b", f"===== {MARK} page common/a\n本文を先に書いた", evidence("Bad_Name"),
+                    section("verify", "common/a") + "\n---\nx", section("seen", "common/a") + "\n" + section("seen", "common/a")):
+            with self.subTest(bad=bad):
+                self.assertTrue(parse(text(bad)).problems)
+        self.assertTrue(parse("").problems)
+        self.assertTrue(parse(text()).problems)
+
+    def test_missing_items(self) -> None:
+        got = parse(text(section("evidence", "log", title="a"), section("retire", "common/a", base="1")))
+        self.assertEqual(got.problems, [])
+        self.assertEqual(len(missing(got.sections[0])), 2)
+        self.assertEqual(len(missing(got.sections[1])), 1)
+
+    def test_lists(self) -> None:
+        self.assertEqual(split_list("a, b、c，a"), ["a", "b", "c"])
+        self.assertEqual(split_list(""), [])
+
+
+class MergeTest(unittest.TestCase):
+    def test_only_the_sent_sections_change(self) -> None:
+        old = parse(text(evidence(), page(), section("seen", "common/x", base="1"))).sections
+        new = parse(text(page(body=None, title="別の題"), f"===== {MARK} remove seen common/x", evidence("two")))
+        got = merge(old, new)
+        self.assertEqual([s.key for s in got], [("evidence", "log"), ("page", "wiki/common/build/foo.md"), ("evidence", "two")])
+        self.assertEqual((got[1].head["title"], got[1].body), ("別の題", old[1].body))
+
+    def test_more(self) -> None:
+        self.assertTrue(parse(text(evidence(), end="more")).more)
+
+
+if __name__ == "__main__":
+    unittest.main()

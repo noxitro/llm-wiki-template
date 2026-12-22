@@ -1,0 +1,345 @@
+"""ページの中身の扱い: 状態の決め方、本文の整形、脚注、リンク。"""
+from __future__ import annotations
+
+import posixpath
+import re
+from datetime import datetime
+from typing import Callable
+from urllib.parse import quote as url_quote, unquote
+
+from .common import (BUNDLE, MAX_LINE, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_READ, X_SEEN, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
+                     one_line, parse_time, path_of_resource, resource_of)
+from .frontmatter import Doc, dicts_of, strings_of, text_of
+
+PAGE_ORDER = ("type", "title", "description", "tags", "status", "stale_after", "superseded_by", "generated", "verified", "sources",
+              X_CREATED, X_CONFIDENCE, X_KEYWORDS, X_VALID_DAYS, X_UNUSED, X_SEEN)
+EVIDENCE_RESOURCE_RE = re.compile(r"^/raw/\d{4}/\d{2}/\d{2}/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+PAGE_RESOURCE_RE = re.compile(r"^/(?!raw/)[a-z0-9-]+(?:/[a-z0-9-]+)+\.md$")
+CONTRADICTION_RE = re.compile(r"^\s*>\s*⚠️?\s*矛盾", re.MULTILINE)
+LINK_RE = re.compile(r"(!?)\[((?:[^\[\]\\]|\\.|\[[^\[\]]*\])*)\]\((<[^>]*>|[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)((?:\s+(?:\"[^\"]*\"|'[^']*'))?)\)")
+REFERENCE_LINK_RE = re.compile(r"\[(?!\^)[^\]\[]+\]\[(?!\^)[^\]\[]*\]|^ {0,3}\[(?!\^)[^\]]+\]:\s", re.MULTILINE)
+WIKILINK_RE = re.compile(r"\[\[[^\]]+\]\]")
+FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
+FOOTNOTE_DEF_RE = re.compile(r"^ {0,3}\[\^([^\]\s]+)\]:.*$")
+FENCE_RE = re.compile(r"^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$")
+# 始まりの囲みは、箇条書きの印と同じ行にも書ける(`- ```text`)
+FENCE_START_RE = re.compile(r"^\s*(?:(?:>|[-*+]\s|\d{1,9}[.)]\s)\s*)*(`{3,}|~{3,})(.*)$")
+SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+# ---------------------------------------------------------------------------
+# コードの外だけを扱う
+# ---------------------------------------------------------------------------
+
+def _scan_code(text: str) -> tuple[list[tuple[bool, str]], bool]:
+    """行ごとに (コードブロックの中か, 行) と、最後まで閉じなかったか。"""
+    out: list[tuple[bool, str]] = []
+    fence = ""
+    for line in text.split("\n"):
+        m = (FENCE_RE if fence else FENCE_START_RE).match(line)
+        if fence:
+            out.append((True, line))
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = ""
+        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+            out.append((True, line))
+        else:
+            out.append((False, line))
+    return out, bool(fence)
+
+
+def mark_code(text: str) -> list[tuple[bool, str]]:
+    """行ごとに (コードブロックの中か, 行)。囲みの行も中とみなす。"""
+    return _scan_code(text)[0]
+
+
+def fence_open(text: str) -> bool:
+    """コードブロックが閉じないまま終わっているか。"""
+    return _scan_code(text)[1]
+
+
+_INLINE_CODE_RE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def map_prose(text: str, fn: Callable[[str], str]) -> str:
+    """コード(ブロックと行の中の両方)を除いた部分にだけ fn をかける。"""
+    out = []
+    for in_code, line in mark_code(text):
+        if in_code or len(line) > MAX_LINE:
+            out.append(line)
+            continue
+        parts, pos = [], 0
+        for m in _INLINE_CODE_RE.finditer(line):
+            parts += [fn(line[pos:m.start()]), m.group(0)]
+            pos = m.end()
+        out.append("".join([*parts, fn(line[pos:])]))
+    return "\n".join(out)
+
+
+def prose(text: str) -> str:
+    """コードを空白にした本文(点検用。行の数は変わらない)。"""
+    out = []
+    for in_code, line in mark_code(text):
+        out.append("" if in_code or len(line) > MAX_LINE else _INLINE_CODE_RE.sub("", line))
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# 本文の形をそろえる
+# ---------------------------------------------------------------------------
+
+_OPEN, _CLOSE = "「『（(【[", "」』）)】]"
+_AFTER_RE = re.compile(r"^(?:\[\^[^\]\s]+\])*[」』）)】\]\"'”’*_]*")
+
+
+def _split_sentences(line: str) -> list[str]:
+    """1 行を「。」の後で分ける。括弧と引用と行内コードの中では分けない。"""
+    pieces, depth, start, i = [], 0, 0, 0
+    while i < len(line):
+        code = _INLINE_CODE_RE.match(line, i)
+        if code:
+            i = code.end()
+            continue
+        ch = line[i]
+        i += 1
+        if ch in _OPEN:
+            depth += 1
+        elif ch in _CLOSE:
+            depth = max(0, depth - 1)
+        elif ch in "。！？" and not depth:
+            i += _AFTER_RE.match(line[i:]).end()  # 脚注と閉じ括弧は前の文に付ける
+            if line[i:].strip():
+                pieces.append(line[start:i])
+                start = i
+    pieces.append(line[start:])
+    return pieces
+
+
+def one_sentence_per_line(text: str) -> str:
+    """文ごとに行を分ける。2 人が別の文を直したときに、差分がぶつからないようにするため。"""
+    out: list[str] = []
+    for in_code, line in mark_code(text):
+        m = re.match(r"^(\s{0,3}(?:>\s?)*)((?:\s*(?:[-*+]|\d+[.)])\s+)?)(.*)$", line)
+        if in_code or len(line) > MAX_LINE or not m or re.match(r"^\s*(#|\||\[\^[^\]]+\]:|\s{4})", line):
+            out.append(line)
+            continue
+        lead, bullet, rest = m.groups()
+        pieces = _split_sentences(rest)
+        out.append(lead + bullet + pieces[0].rstrip() if len(pieces) > 1 else line)
+        out += [lead + " " * len(bullet) + p.strip() for p in pieces[1:]]
+    return "\n".join(out)
+
+
+def clean_text(text: str, title: str) -> str:
+    """下書きや保存済みの本文から、スクリプトが付ける部分(見出しと脚注の定義)を外す。"""
+    lines = mark_code(text.replace("\r\n", "\n").replace("\r", "\n"))
+    body = "\n".join(line if in_code else "" if FOOTNOTE_DEF_RE.match(line) else line.rstrip() for in_code, line in lines).strip("\n")
+    first, _, rest = body.partition("\n")
+    if first.strip() == f"# {title}".strip():
+        body = rest
+    # 定義を外した跡の空行をまとめる(コードの中は触らない)
+    out: list[str] = []
+    for in_code, line in mark_code(body):
+        if not in_code and not line and (not out or not out[-1]):
+            continue
+        out.append(line)
+    return "\n".join(out).strip("\n")
+
+
+def cited_ids(text: str) -> list[str]:
+    """本文が引用している根拠の名前(脚注の定義の行は数えない)。"""
+    return list(dict.fromkeys(i for line in prose(text).split("\n") if not FOOTNOTE_DEF_RE.match(line) for i in FOOTNOTE_REF_RE.findall(line)))
+
+
+def build_body(title: str, text: str, sources: list[dict]) -> str:
+    """見出しと、使われている脚注の定義を付けた、ファイルに書く本文。"""
+    labels = {text_of(s.get("id")): text_of(s.get("title")) or text_of(s.get("resource")) for s in sources}
+    notes = [f"[^{i}]: {_plain_line(labels[i])}" for i in cited_ids(text) if i in labels]
+    return "\n\n".join(p for p in (f"# {title}", text.strip("\n"), "\n".join(notes)) if p)
+
+
+def _plain_line(text: str) -> str:
+    return re.sub(r"([\\`*_\[\]<>])", r"\\\1", " ".join(text.split()))
+
+
+# ---------------------------------------------------------------------------
+# リンク
+# ---------------------------------------------------------------------------
+
+def resolve(source: str, target: str) -> str | None:
+    """リンクの先を、リポジトリのパスにする。外(URL)なら None、バンドルの外なら空文字。"""
+    target = target.strip()
+    if target.startswith("<") and target.endswith(">"):
+        target = target[1:-1]
+    if not target or target.startswith("#") or SCHEME_RE.match(target) or target.startswith("//"):
+        return None
+    path = unquote(re.split(r"[#?]", target, maxsplit=1)[0])
+    base = BUNDLE if path.startswith("/") else posixpath.dirname(source)
+    joined = posixpath.normpath(posixpath.join(base, path.lstrip("/"))).replace("\\", "/")
+    return joined if joined == BUNDLE or joined.startswith(BUNDLE + "/") else ""
+
+
+def links_in(text: str) -> list[str]:
+    """本文のリンクの先(画像を含む)。コードの中は見ない。"""
+    return [m.group(3) for m in LINK_RE.finditer(prose(text))]
+
+
+def relative_link(source: str, target: str) -> str:
+    """source のページから target のページへの、相対リンク。"""
+    return url_quote(posixpath.relpath(target, posixpath.dirname(source)), safe="/")
+
+
+def rewrite_links(text: str, source: str, exists: Callable[[str], bool], old_source: str | None = None,
+                  follow: Callable[[str], str] | None = None) -> str:
+    """バンドルの中へのリンクを、source からの相対の形にそろえる。
+
+    old_source: 本文が前に置かれていた場所(ページを移すとき)。follow: 廃止のページを、代わりのページに読み替える。
+    """
+    def one(target: str) -> str:
+        path = resolve(old_source or source, target)
+        if not path:
+            return target
+        if not path.endswith(".md") and exists(path + ".md"):
+            path += ".md"
+        if follow and exists(path):
+            path = follow(path)
+        raw = target.strip("<>")
+        return relative_link(source, path) + raw[len(re.split(r"[#?]", raw, maxsplit=1)[0]):]
+
+    out = []
+    for in_code, line in mark_code(text):
+        if not in_code and len(line) <= MAX_LINE:
+            # リンクの文字の中にコードがあってもよいように、コードを同じ長さの印に替えた行で探す
+            masked = _INLINE_CODE_RE.sub(lambda m: "\0" * len(m.group(0)), line)
+            for m in reversed(list(LINK_RE.finditer(masked))):
+                if "\0" not in m.group(3):
+                    line = line[:m.start(3)] + one(line[m.start(3):m.end(3)]) + line[m.end(3):]
+        out.append(line)
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# 状態(下書き・確定・要再確認)
+# ---------------------------------------------------------------------------
+
+def generated_of(doc: Doc) -> tuple[datetime | None, str]:
+    """今の文章が書かれた日時と、最後に書いた人。"""
+    info = doc.get("generated")
+    info = info if isinstance(info, dict) else {}
+    return parse_time(info.get("at")), one_line(text_of(info.get(X_USER)))
+
+
+def authors_of(doc: Doc) -> set[str]:
+    """今の文章にかかわった全員(小文字)。この人たちの確認は数えない。"""
+    info = doc.get("generated")
+    info = info if isinstance(info, dict) else {}
+    return {name.lower() for name in [text_of(info.get(X_USER)), *strings_of(info.get(X_WITH))] if name}
+
+
+def counted(doc: Doc) -> list[datetime]:
+    """今の文章への、書いた人とは別の人の「確かめた」記録(人ごとに最新の 1 件)の日時。新しい順。"""
+    written, author = generated_of(doc)
+    if not written or not author:
+        return []
+    authors, latest = authors_of(doc), {}
+    for event in dicts_of(doc.get("verified")):
+        at, user = parse_time(event.get("at")), text_of(event.get(X_USER)).lower()
+        if not at or not user or user in authors or not text_of(event.get("by")):
+            continue
+        # どの版を確かめたかが書いてあれば、それで決める(PC の時計がずれていても取り違えない)
+        if (parse_time(event.get(X_READ)) == written) if event.get(X_READ) else (at >= written):
+            latest[user] = max(at, latest.get(user, at))
+    return sorted(latest.values(), reverse=True)
+
+
+def valid_days(doc: Doc, config: dict) -> int:
+    value = doc.get(X_VALID_DAYS)
+    return min(value, config["valid_days"]) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else config["valid_days"]
+
+
+def expected_status(doc: Doc, config: dict) -> tuple[str, str | None]:
+    """記録から決まる (status, stale_after)。"""
+    if text_of(doc.get("status")) == "deprecated":
+        return "deprecated", None
+    times, needed = counted(doc), config["min_verifications"]
+    if len(times) >= needed:
+        try:
+            return "stable", format_time(times[needed - 1] + days(valid_days(doc, config)))
+        except OverflowError:  # 日付として表せない先の記録は、確かめたことにしない
+            pass
+    return "draft", None
+
+
+def is_recorded(doc: Doc) -> bool:
+    """だれがいつ何を根拠に書いたかが残っているか。残っていないページは、点検を通らずに入ったもの。"""
+    return all(generated_of(doc)) and bool(dicts_of(doc.get("sources")))
+
+
+def settle(doc: Doc, config: dict) -> None:
+    """status と stale_after を、記録から決め直す。だれかが書いた値は使わない。"""
+    status, stale_after = expected_status(doc, config)
+    doc.set("status", status)
+    doc.set("stale_after", stale_after)
+
+
+def is_stale(doc_or_value, now: datetime) -> bool:
+    """stale_after を過ぎているか。読めない値は、期限内とみなさない(OKF §5.5)。"""
+    value = doc_or_value.get("stale_after") if isinstance(doc_or_value, Doc) else doc_or_value
+    if value is None or value == "":
+        return False
+    limit = parse_time(value, date_ok=True)
+    return limit is None or now >= limit
+
+
+def label(status: str, stale: bool) -> str:
+    """人と AI に見せる、状態の呼び名。"""
+    if status == "stable":
+        return "要再確認" if stale else "確定"
+    return {"draft": "下書き", "deprecated": "廃止"}.get(status, "未点検")
+
+
+def state_of(doc: Doc, config: dict) -> tuple[str, str]:
+    """見せるための (状態, 期限)。ファイルの status は信用せず、記録から決める。"""
+    status, stale_after = expected_status(doc, config)
+    return (status if status == "deprecated" or is_recorded(doc) else "unchecked"), stale_after or ""
+
+
+# ---------------------------------------------------------------------------
+# 根拠と sources
+# ---------------------------------------------------------------------------
+
+def source_ids(doc: Doc) -> list[str]:
+    return [text_of(s.get("id")) for s in dicts_of(doc.get("sources")) if text_of(s.get("id"))]
+
+
+def used_ids(doc: Doc) -> list[str]:
+    """本文か、確かめた記録が指している根拠の id。"""
+    events = [i for event in dicts_of(doc.get("verified")) for i in strings_of(event.get(X_EVIDENCE))]
+    return list(dict.fromkeys([*cited_ids(doc.body), *events]))
+
+
+def stem_of(path: str) -> str:
+    """根拠の id は、いつもファイルの名前(拡張子なし)。"""
+    return path.rsplit("/", 1)[-1][:-3]
+
+
+def successor(path: str, read: Callable[[str], Doc | None], limit: int = 10) -> str:
+    """廃止のページなら、`superseded_by` を辿った先。辿れなければ path のまま。"""
+    current, seen = path, {path}
+    for _ in range(limit):
+        doc = read(current)
+        if doc is None or text_of(doc.get("status")) != "deprecated":
+            return current
+        target = text_of(doc.get("superseded_by"))
+        if not PAGE_RESOURCE_RE.match(target):
+            return path
+        current = path_of_resource(target)
+        if current in seen:
+            return path
+        seen.add(current)
+    return path
+
+
+def source_entry(path: str, title: str) -> dict:
+    return {"id": stem_of(path), "resource": resource_of(path), "title": title}
