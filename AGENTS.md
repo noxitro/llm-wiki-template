@@ -9,7 +9,7 @@
 | `plugin/rules/` | 決まり 5 つ。`schema.md`(ページの形と下書きの渡し方)・`query.md`(探す)・`ingest.md`(書いてよい条件と手順)・`review.md`(審査の観点)・`maintain.md`(見直し) |
 | `plugin/skills/`・`plugin/agents/` | スキル 5 本と、審査するサブエージェント |
 | `plugin/scripts/wiki.py` | ふだんの入口(探す・読む・書く・点検)。スキルの許可はこれだけ |
-| `plugin/scripts/wiki_admin.py` | 設定と管理の入口。`--yes` を付けるまで何も変えない |
+| `plugin/scripts/wiki_admin.py` | 設定と管理の入口。`--yes` を付けるまで、何をするかを見せるだけ |
 | `plugin/scripts/llm_wiki/` | 中身。`repo.py`(git)・`frontmatter.py`・`pages.py`(ページの形と状態)・`check.py`(点検)・`search.py`・`draft.py`(下書きの読み取り)・`apply.py`(変更を当てる・合わせる)・`publish.py`(公開と送り直し)・`save.py`(書く流れ)・`report.py`(読む・一覧・見直しの候補)・`session.py`・`setup.py`・`output.py`・`common.py` |
 | `plugin/wiki.config.json` | 種類の一覧、上限、日数 |
 | `plugin/page-repo/` | ページのリポジトリの最初の中身 |

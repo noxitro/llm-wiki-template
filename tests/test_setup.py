@@ -197,12 +197,12 @@ class SetupTest(WikiTest):
     def test_a_broken_project_setting_can_be_made_again(self) -> None:
         a = self.world.pc("alice")
         file = a.project / ".llm-wiki.json"
-        for bad in ('<<<<<<< HEAD\n{"scope": "net"}\n', "[]", '{"wiki": 123}', '{"wiki": ["x"]}', '{"wiki": "https://example.com:x/y"}'):
+        for bad in ('<<<<<<< HEAD\n{"scope": "net"}\n', "[]", "{}", '{"scope": "net"}', '{"places": {"x": "D:/x"}}', '{"wiki": 123}', '{"wiki": ["x"]}', '{"wiki": "https://example.com:x/y"}'):
             with self.subTest(bad=bad):
                 file.write_text(bad, encoding="utf-8")
                 self.assertRegex(a.wiki("search", "x"), "作り直す|bad_url")
                 told = a.admin("setup-project", "--scope", "render", "--wiki", self.world.url, "--yes")
-                self.assertRegex(told, r"- \.llm-wiki\.json: (今の中身を読めないので、作り直す|wiki と scope を書き換える)")
+                self.assertRegex(told, r"- \.llm-wiki\.json: (今の中身は使えないので、作り直す|wiki と scope を書き換える)")
                 self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {"wiki": self.world.url, "scope": "render"})
 
     def test_setting_up_a_project_again_keeps_or_tells(self) -> None:

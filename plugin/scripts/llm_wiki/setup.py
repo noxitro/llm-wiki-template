@@ -117,14 +117,23 @@ def _project_folder(start: Path) -> Path | None:
     return None
 
 
+def _unusable(path: Path) -> str:
+    """プロジェクトの設定が使えなければ、その理由。"""
+    problem = broken(path)
+    if problem or not path.exists() or read_json(path).get("wiki"):
+        return problem
+    return f"{path} に wiki(ページのリポジトリの URL)が無い"  # 既定の wiki に落とすと、頼まれていない所へ書き始めてしまう
+
+
 def find_project(start: Path) -> tuple[Path | None, dict]:
     """作業フォルダから上へ、git のルートまで .llm-wiki.json を探す。"""
     folder = _project_folder(start)
     if folder is None:
         return None, {}
-    problem = broken(folder / PROJECT_FILE)
+    problem = _unusable(folder / PROJECT_FILE)
     if problem:
-        raise WikiError(f"{problem}。このファイルを直す(git の合流の途中なら、片付ける)。直せなければ、人に頼んで、`setup-project` に --wiki と --scope を渡して作り直す")
+        raise WikiError(f"{problem}。このファイルを直す(git の合流の途中なら、片付ける)。直せなければ、人に頼んで、`setup-project` に --wiki と --scope を渡して作り直す"
+                        "(scope の一覧は、`scopes` に --wiki を付けて見る)")
     return folder, read_json(folder / PROJECT_FILE)
 
 
@@ -151,7 +160,7 @@ def set_up_project(folder: Path, url: str, scope: str, scopes: list[str], dry_ru
     url = check_url(url, trusted=True)
     if scope not in scopes:
         raise WikiError(f"scope「{scope}」は wiki に無い(今あるのは {', '.join(scopes)})。新しく要るなら、先に add-scope で足す")
-    problem = broken(folder / PROJECT_FILE)
+    problem = _unusable(folder / PROJECT_FILE)
     before = {} if problem else read_json(folder / PROJECT_FILE) or {}
     project = {**before, "wiki": url, "scope": scope}
     guide = GUIDE.format(scope=scope)
@@ -170,7 +179,7 @@ def set_up_project(folder: Path, url: str, scope: str, scopes: list[str], dry_ru
         elif rel != PROJECT_FILE:
             how = "今の中身と違うので、上書きする(手で直した所は消える)"
         else:
-            how = f"今の中身を読めないので、作り直す({problem})" if problem else "wiki と scope を書き換える(ほかの項目は残す)"
+            how = f"今の中身は使えないので、作り直す({problem})" if problem else "wiki と scope を書き換える(ほかの項目は残す)"
         changed.append(f"{rel}: {how}")
         if not dry_run:
             write_text(path, text)
