@@ -172,6 +172,20 @@ class PurgeTest(WikiTest):
         self.assertEqual(m.outbox(), [])
         self.assertNotIn("wiki/common/build/foo.md", self.world.files())
 
+    def test_the_first_push_did_not_go_through(self) -> None:
+        self.world.seed({path: None for path in self.world.files()})
+        a = self.world.pc("alice")
+        with mock.patch.object(Repo, "push", return_value="error: failed to push some refs"):
+            self.assertIn("push が通らなかった", a.admin("init-wiki", "--yes"))
+            self.assertIn("まだ公開できていない", a.admin("init-wiki", "--yes"))
+            # 上に重ねた分も、一緒に待つ
+            self.assertIn("push が通らなかった", a.admin("add-scope", "gpu", "--description", "計算", "--yes"))
+            self.assertIn("もうある。ただし、まだ公開できていない", a.admin("add-scope", "gpu", "--description", "計算", "--yes"))
+        a.repo.update_state(retry_after=0)
+        self.assertEqual(a.admin("scopes").split()[-2:], ["common", "gpu"])
+        self.assertEqual(self.world.files(), ["README.md", "wiki/common/.gitkeep", "wiki/gpu/.gitkeep", "wiki/index.md"])
+        self.assertEqual(a.outbox(), [])
+
     def test_the_place_an_unpublished_page_moved_to(self) -> None:
         a, m = self.world.pc("alice"), self.world.pc("mia", submit="manual")
         a.write(evidence(), page())

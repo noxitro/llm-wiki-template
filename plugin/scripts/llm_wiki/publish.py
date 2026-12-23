@@ -23,6 +23,8 @@ from .repo import Busy, Repo, Tree, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
 RETRY_SECONDS = 120
+# 先を越されたときの返事。GitHub は、少しの差で負けると [remote rejected] (cannot lock ref …) と返す(実測)
+_RACE_RE = re.compile(r"\[rejected\]|cannot lock ref|failed to update ref|failed to lock|incorrect old value|reference already exists")
 # 手元だけのコミットに書く、ページごとの、重なっている未公開の書き込み
 LAYERS = "Wiki-Layers"
 # show が出す番号。公開済みの文章なら git の番号だけ、未公開の書き込みが重なっていれば `u<番号>+<重なっている変更>…`
@@ -165,14 +167,20 @@ class Result:
                 + (f"wiki-ingest スキルで `save --id {c['draft']['id']}` を動かして、続きを直す" if c.get("draft") else "")
                 for c, reason in self.put_back if c["id"] != skip]
         rows = [(c, reason, "下書きに戻した") for c, reason in self.refused] + [(c, reason, "この PC に残してある") for c, reason in self.stuck]
-        return back + [f"サーバーが受け取らない書き込みがあり、{what}: {names_of(c)}(理由: {one_line(reason)})。{refused_hint(c)}" for c, reason, what in rows if c["id"] != skip]
+        same: dict[tuple[str, str], list[dict]] = {}
+        for change, reason, what in rows:
+            if change["id"] != skip:
+                same.setdefault((one_line(reason), what), []).append(change)
+        # 権限が無いときなどは、たまった分が全部同じ理由になる。1 行にまとめる
+        return back + [f"push が通らない書き込みがあり、{what}: {names_of(found[0])}{f' など {len(found)} 件' if len(found) > 1 else ''}(理由: {reason})。"
+                       + (refused_hint(found[0]) if len(found) == 1 else "人に伝える。どれのことかは `status` に出る") for (reason, what), found in same.items()]
 
 
 def refused_hint(change: dict) -> str:
     draft_id = (change.get("draft") or {}).get("id")
     if not draft_id:
         return "人に伝える"
-    return f"理由に鍵や secret とあれば、`save --id {draft_id}` で直した区切りを渡し直す(要らなければ `discard {draft_id}`)。権限なら、人に伝える"
+    return f"理由が中身(鍵や、使えない言葉など)なら、`save --id {draft_id}` で直した区切りを渡し直す(要らなければ `discard {draft_id}`)。権限や設定なら、人に伝える"
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +302,7 @@ def publish(repo: Repo, config: dict, now: datetime, own: dict | None = None, he
 def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: dict | None, held: bool, outbox: Outbox, result: Result) -> None:
     refused: dict[str, str] = {}
     lost = dict(repo.state().get("lost") or {})
-    one_by_one, pushed, races = False, False, 0
+    one_by_one, pushed, races, doubted = False, False, 0, False
 
     def finish(change: dict, outcome: Outcome) -> None:
         queue.remove(change)
@@ -356,7 +364,11 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
                 if problem:
                     result.pending = problem
                     break
-                if repo.tip() != tip:  # 先を越された。取り込んで、当て直す
+                # サーバーが別の理由を付けて断ったのに、その間にほかの人が書いただけで「先を越された」と取り違えない。
+                # 知らない言い方の「先を越された」かもしれないので、1 回だけは当て直す
+                unsure = repo.tip() != tip and "[remote rejected]" in reason and not doubted
+                if _RACE_RE.search(reason) or unsure:  # 先を越された。取り込んで、当て直す
+                    doubted = doubted or not _RACE_RE.search(reason)
                     races += 1
                     if races >= config["push_attempts"]:
                         result.pending = "同時に書いている人が多く、順番が来なかった"
@@ -383,7 +395,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
                 result.refused.append((later, reason))
         else:
             result.stuck.append((change, reason))
-            result.pending = f"サーバーが受け取らなかった: {reason}"
+            result.pending = f"push が通らなかった: {reason}"
 
 
 def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, reason: str = "公開する前に取り消した") -> list[dict] | None:

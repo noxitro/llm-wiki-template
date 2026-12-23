@@ -546,8 +546,11 @@ class Repo:
     def push(self, commit: str) -> str | None:
         """既定ブランチへ出す。出せなければ理由。先を越されたのか断られたのかは、呼んだ側が先端を見て決める。"""
         branch = self.branch
+        # PC の push 前の検査(フック)には、作業フォルダがある前提で書かれたものがある。検査が動くように、空のフォルダを渡す
+        desk = self.dir / "worktree"
+        desk.mkdir(exist_ok=True)
         try:
-            done = self.git("push", "--porcelain", "origin", f"{commit}:refs/heads/{branch}", timeout=120, check=False)
+            done = run_git([f"--git-dir={self.git_dir}", f"--work-tree={desk}", "push", "--porcelain", "origin", f"{commit}:refs/heads/{branch}"], cwd=desk, timeout=120, check=False)
         except GitError as e:
             return e.stderr or "終わらなかった"
         if not done.code:
@@ -555,7 +558,7 @@ class Repo:
             self.update_state(fetched=time.time())
             return None
         lines = [ln.strip() for ln in (done.stdout + b"\n" + done.stderr).decode("utf-8", "replace").splitlines()]
-        return "\n".join(ln for ln in lines if ln and not ln.startswith(("To ", "Done", "hint:")))[-800:] or "出せなかった"
+        return "\n".join(ln for ln in lines if ln.strip("-=*#") and not ln.startswith(("To ", "Done", "hint:")))[-800:] or "出せなかった"
 
 
 def _tail(text: str) -> str:

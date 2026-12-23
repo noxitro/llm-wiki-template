@@ -4,8 +4,10 @@ import os
 import socket
 import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from helpers import WikiTest, git, swapped
+from helpers import WikiTest, evidence, git, page, repo_module, swapped
 from llm_wiki.common import WikiError
 from llm_wiki.repo import Busy, GitError, Repo, Tree, check_url, file_lock, run_git, wiki_key
 
@@ -139,6 +141,24 @@ class RepoTest(WikiTest):
         repo = self.repo()
         with swapped(GIT_DIR=str(self.world.dir), GIT_INDEX_FILE=os.devnull):
             self.assertTrue(repo.tip())
+
+
+class PushTest(WikiTest):
+    def test_checks_before_a_push_have_a_folder_to_work_in(self) -> None:
+        """PC の push 前の検査が `git rev-parse --show-toplevel` を使っても、動く。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        real, seen = repo_module.run_git, []
+
+        def run_git(args, cwd=None, **kwargs):
+            if "push" in args:
+                seen.append(real([*args[:args.index("push")], "rev-parse", "--show-toplevel"], cwd=cwd).text())
+            return real(args, cwd=cwd, **kwargs)
+
+        with mock.patch.object(repo_module, "run_git", run_git):
+            a.write(evidence("two"), page("common/two", title="別の話", keywords="two", body="**要点**: 別。[^two]"))
+        self.assertEqual([Path(p).resolve() for p in seen], [(a.repo.dir / "worktree").resolve()])
+        self.assertEqual(list((a.repo.dir / "worktree").iterdir()), [])
 
 
 if __name__ == "__main__":

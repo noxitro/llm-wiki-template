@@ -775,14 +775,57 @@ class RefusedTest(PublishCase):
         self.assertEqual(self.world.doc("common/bar").get("status"), "deprecated")
         self.assertIn("wiki/common/q.md", self.world.files())
 
+    def test_a_refusal_while_others_keep_writing_is_not_a_race(self) -> None:
+        a = self.world.pc("alice")
+        bad = a.save(evidence(body="NGWORD"), page("common/bad", title="だめな方", keywords="bad"))
+        good = a.save(evidence(), page("common/good", title="よい方の話", keywords="good"))
+        real, tried = Repo.push, []
+
+        def push(repo: Repo, commit: str) -> str | None:
+            if "NGWORD" not in repo.git("log", "-p", f"{repo.tip()}..{commit}").text():
+                return real(repo, commit)
+            tried.append(commit)
+            self.world.seed({f"wiki/net/other{len(tried)}.md": None, f"note{len(tried)}.txt": "x"})  # 断られている間に、ほかの人が書く
+            return "!\tx:refs/heads/main\t[remote rejected] (push declined due to repository rule violations)"
+
+        with mock.patch.object(Repo, "push", push):
+            self.assertIn("push が通らなかった", self.assertState(a.approve(bad), "pending"))
+            self.assertEqual(len(tried), 2)
+            self.retry_now(a)
+            self.assertState(a.approve(good), "published")
+        self.assertLessEqual(len(tried), 7)  # 前は、先を越されたと取り違えて、毎回 push_attempts の回数まで出し直していた
+        self.assertIn(f"{bad.id}(errors): common/bad — サーバーが受け取らなかった", a.wiki("status"))
+
+    def test_losing_by_a_moment_is_a_race(self) -> None:
+        """GitHub は、少しの差で負けた push を [remote rejected] (cannot lock ref …) と返す。取り込んでも先端が同じに見えることがある。"""
+        a = self.world.pc("alice")
+        first = a.save(evidence(), page("common/one", title="一つ目の話", keywords="one"))
+        second = a.save(evidence(), page("common/two", title="別の二つ目", keywords="two", description="別の話。"))
+        real, lost = Repo.push, []
+
+        def push(repo: Repo, commit: str) -> str | None:
+            if len(lost) < 2:
+                lost.append(commit)
+                return "!\tx:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/main': is at 1111 but expected 2222)"
+            return real(repo, commit)
+
+        with mock.patch.object(Repo, "push", push), mock.patch.object(publish_module.time, "sleep"):
+            self.assertState(a.approve(first), "published")
+            self.assertState(a.approve(second), "published")
+        self.assertEqual((len(lost), a.outbox()), (2, []))
+
     def test_no_permission_loses_nothing(self) -> None:
         a = self.world.pc("alice")
         replies = [a.save(evidence(), page(f"common/p{i}", title=f"題 {i}{i}{i}", keywords=f"k{i}")) for i in range(2)]
         with self.refuse("Wiki-Change"):  # どのコミットも断る
             for reply in replies:
-                self.assertState(a.approve(reply), "pending")
+                told = self.assertState(a.approve(reply), "pending")
+            self.assertEqual(told.count("push が通らない書き込みがあり"), 1)
+            self.retry_now(a)
+            told = a.wiki("search", "x")  # 同じ理由は、1 行にまとめる
+            self.assertEqual(told.count("push が通らない書き込みがあり"), 1)
+            self.assertIn("など 2 件", told)
         self.assertEqual(len(a.outbox()), 2)
-
 
     def test_a_passing_failure_is_not_the_fault_of_the_change(self) -> None:
         a = self.world.pc("alice")

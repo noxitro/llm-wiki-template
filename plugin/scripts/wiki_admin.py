@@ -17,7 +17,7 @@ from llm_wiki import pages, setup  # noqa: E402
 from llm_wiki.common import BUNDLE, PAGE_REPO_DIR, WikiError, format_time, is_evidence, load_config, now, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
 from llm_wiki.frontmatter import Doc, YamlError, text_of  # noqa: E402
 from llm_wiki.output import emit, setup_streams  # noqa: E402
-from llm_wiki.publish import Outbox, back_notes, names_of, on_top_of, paths_of, publish, refresh, sources_of, why_returned, withdraw  # noqa: E402
+from llm_wiki.publish import Outbox, back_notes, layers_of, names_of, on_top_of, paths_of, publish, refresh, sources_of, why_returned, withdraw  # noqa: E402
 from llm_wiki.repo import Repo, Tree, check_url, run_git, wiki_key  # noqa: E402
 
 DRY = "まだ何も変えていない。人に見せて、よければ同じコマンドに `--yes` を付けて動かす。"
@@ -46,6 +46,11 @@ def _open(url: str, notes: list[str]) -> tuple[Repo, Tree]:
     repo = Repo(url)
     notes += refresh(repo, load_config(), now())
     return repo, Tree(repo, repo.view())
+
+
+def _unsent(repo: Repo, path: str) -> str:
+    tip = repo.tip()
+    return "" if tip and path in Tree(repo, tip) else "。ただし、まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
 
 
 def _publish(repo: Repo, person: dict, *ops: dict) -> str:
@@ -186,7 +191,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
     repo, tree = _open(url, notes)
     if args.command == "init-wiki":
         if f"{BUNDLE}/index.md" in tree:
-            return "最初の中身は、もうある"
+            return "最初の中身は、もうある" + _unsent(repo, f"{BUNDLE}/index.md")
         files = {p.relative_to(PAGE_REPO_DIR).as_posix(): p.read_text(encoding="utf-8") for p in sorted(PAGE_REPO_DIR.rglob("*")) if p.is_file()}
         new = [f for f in files if f not in tree]
         if not args.yes:
@@ -195,11 +200,11 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
     if args.command == "add-scope":
         setup.check_scope_name(args.name, load_config()["max_name_length"])
         if args.name in tree.scopes():
-            return f"scope {args.name} は、もうある"
+            return f"scope {args.name} は、もうある" + _unsent(repo, f"{BUNDLE}/{args.name}/.gitkeep")
         description = " ".join(args.description.split())
         if not args.yes:
             return "\n".join([f"{url} に scope `{args.name}`({description})を足す。この名前は、wiki を読める人全員に見える。", "", DRY])
-        return _publish(repo, person, {"op": "scope", "path": f"{BUNDLE}/{args.name}/.gitkeep", "name": args.name, "description": description})
+        return _publish(repo, person, {"op": "scope", "path": f"{BUNDLE}/{args.name}/.gitkeep", "name": args.name, "description": description, "needs": layers_of(tree).get(f"{BUNDLE}/index.md", [])})
     path = next((p for p in tree.paths() if visible(p) in (args.path, name)), page_path(name))
     if path not in tree:
         raise WikiError(f"{args.path} が無い")

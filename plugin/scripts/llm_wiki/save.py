@@ -517,7 +517,7 @@ def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Rep
             return Reply("published", ["公開した。", *_summary(change, outcome)])
     for stuck, reason in result.stuck:
         if stuck["id"] == change["id"]:
-            return Reply("pending", [f"サーバーが受け取らなかったので、この PC に残した。{refused_hint(change)}。", "", f"受け取らなかった理由: {reason}"], draft)
+            return Reply("pending", [f"push が通らなかったので、この PC に残した。{refused_hint(change)}。", "", f"通らなかった理由: {reason}"], draft)
     return Reply("pending", ["この PC に残した。次に wiki を探すか書くときに、自動でもう一度出す。いま待つ必要は無い。", "", f"出せなかった理由: {result.pending}"], draft)
 
 
