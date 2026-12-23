@@ -7,7 +7,7 @@ import unittest
 
 from helpers import WikiTest, evidence, page, swapped
 from llm_wiki.repo import Tree
-from llm_wiki.search import Index, alike, index_tokens, query_tokens, similarity, topic_tokens
+from llm_wiki.search import Index, alike, index_tokens, query_tokens, similarity, tokenize, topic_tokens
 
 
 class SearchTest(WikiTest):
@@ -60,6 +60,12 @@ class SearchTest(WikiTest):
         for word in ("鍵", "消す"):
             with self.subTest(word=word):
                 self.assertEqual(self.found(word), ["common/key"])
+
+    def test_only_letters_become_words(self) -> None:
+        """端末の飾り文字(U+E0B0 など)を、隣の語とつなげない。"""
+        for text, words in (("山﨑", ["山﨑"]), ("\ue0b0ビルド\ue0b0", ["ビル", "ルド"]), ("빌드가", ["빌드", "드가"])):
+            with self.subTest(text=text):
+                self.assertEqual(tokenize(text), words)
 
     def test_a_question_in_a_sentence(self) -> None:
         """漢字 1 字の名詞や動詞で決まる質問でも、その語を題名に持つページが上に来る。"""

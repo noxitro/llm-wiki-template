@@ -20,7 +20,7 @@ from .repo import Repo, Tree
 
 T = TypeVar("T")
 # 語の分け方や表の形を変えたら上げる(古い索引は作り直す)
-INDEX_VERSION = "3"
+INDEX_VERSION = "4"
 # 列の重さ(題名 / keywords とタグ / description / 本文)
 WEIGHTS = {"title": 10.0, "terms": 8.0, "description": 4.0, "body": 1.0}
 COLUMNS = tuple(WEIGHTS)
@@ -29,12 +29,14 @@ MAX_QUERY_TOKENS = 200
 # 話題の近さを比べるのに使う語の数
 MAX_TOPIC_TOKENS = 64
 
-_CJK_RANGES = "ぁ-ヿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ々"
+# 1 字でも語になる文字(漢字・々・ハングル)と、かな。見た目が同じ別の文字と取り違えないように、番号で書く
+_KANJI_RANGES = r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3005\uac00-\ud7a3"
+_CJK_RANGES = _KANJI_RANGES + r"\u3041-\u30ff\uff66-\uff9f"
 _RUN_RE = re.compile(r"[A-Za-z0-9_]+|[" + _CJK_RANGES + r"]+|[^\W_]+")
 _CJK_RE = re.compile("[" + _CJK_RANGES + "]")
 _HIRAGANA_RE = re.compile("[ぁ-ゟ]")
 _KANA_RE = re.compile("[ぁ-ゟー]{1,2}")
-_KANJI_RE = re.compile("[㐀-䶿一-鿿豈-﫿々]")
+_KANJI_RE = re.compile("[" + _KANJI_RANGES + "]")
 _IDENT_PART_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 STOPWORDS = {"a", "an", "and", "are", "for", "how", "in", "is", "of", "on", "or", "the", "to", "what", "when", "where", "why", "with"}
 

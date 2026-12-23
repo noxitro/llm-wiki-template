@@ -227,7 +227,7 @@ def visible(path: str) -> str:
 
 # 画面を書き換える制御文字(タブと改行は除く)、文字の向きを変える文字、目に見えない tag 文字。人に見える文章と、AI が読む文章を食い違わせる。
 # 絵文字や人名の漢字に使う、ほかの見えない文字(U+200D・U+FE0F・U+E0100〜)は、ここに入れない
-HIDDEN_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
+HIDDEN_RE = re.compile("(?![\t\n])[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
 
 
 def reveal(text: str) -> str:
