@@ -4,6 +4,7 @@ description: LLM Wiki の全体を点検し、古くなったページ・重な�
 disable-model-invocation: true
 allowed-tools:
   - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
   - PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
@@ -26,6 +27,8 @@ LLM Wiki を点検し、見直す。コードの lint とは関係が無い。
 
 ## 下書きの渡し方
 
+例の `k3f9a1c2` は見本。`guide` か前の `save` が出した合い言葉に、終わりの印も含めて、全部を置き換える(見本のままでは受け取らない)。
+
 **基本**: ハーネスが用意した一時ファイル用のフォルダ(スクラッチパッドなど)に、ファイルを書くツールで下書きを置き、そのパスを渡す。プロジェクトの中や `~/.llm-wiki/` には置かない。
 
 ```bash
@@ -42,7 +45,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" save --maintain --by <ハーネ�
 WIKI_k3f9a1c2
 ```
 
-PowerShell なら(本文の行頭に `'@` があれば、前に空白を 1 つ足す):
+PowerShell なら(本文の行頭に `'@` があれば、前に空白を 1 つ足す。Claude Code では、この形は許可してあっても確認が出るので、`--file` か Bash を使う):
 
 ```powershell
 @'

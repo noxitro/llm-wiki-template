@@ -4,7 +4,7 @@ from __future__ import annotations
 import posixpath
 import re
 from datetime import datetime
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import quote as url_quote, unquote
 
 from .common import (BUNDLE, MAX_LINE, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_READ, X_SEEN, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
@@ -15,10 +15,11 @@ PAGE_ORDER = ("type", "title", "description", "tags", "status", "stale_after", "
               X_CREATED, X_CONFIDENCE, X_KEYWORDS, X_VALID_DAYS, X_UNUSED, X_SEEN)
 EVIDENCE_RESOURCE_RE = re.compile(r"^/raw/\d{4}/\d{2}/\d{2}/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 PAGE_RESOURCE_RE = re.compile(r"^/(?!raw/)[a-z0-9-]+(?:/[a-z0-9-]+)+\.md$")
-CONTRADICTION_RE = re.compile(r"^\s*>\s*⚠️?\s*矛盾", re.MULTILINE)
-LINK_RE = re.compile(r"(!?)\[((?:[^\[\]\\]|\\.|\[[^\[\]]*\])*)\]\((<[^>]*>|[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)((?:\s+(?:\"[^\"]*\"|'[^']*'))?)\)")
-REFERENCE_LINK_RE = re.compile(r"\[(?!\^)[^\]\[]+\]\[(?!\^)[^\]\[]*\]|^ {0,3}\[(?!\^)[^\]]+\]:\s", re.MULTILINE)
-WIKILINK_RE = re.compile(r"\[\[[^\]]+\]\]")
+# どれも、行や括弧をまたいで探し続けない形にする(長いページ 1 件で、全員の検索と点検を待たせない)
+CONTRADICTION_RE = re.compile(r"^[^\S\n]*>[^\S\n]*⚠️?[^\S\n]*矛盾", re.MULTILINE)
+LINK_RE = re.compile(r"(!?)\[((?:[^\[\]\\]|\\.|\[[^\[\]]*\]){0,1000})\]\((<[^>]*>|[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)((?:\s+(?:\"[^\"]*\"|'[^']*'))?)\)")
+REFERENCE_LINK_RE = re.compile(r"\[(?!\^)[^\]\[]+\]\[(?!\^)[^\]\[]*\]|^ {0,3}\[(?!\^)[^\]\[]+\]:\s", re.MULTILINE)
+WIKILINK_RE = re.compile(r"\[\[[^\]\[]+\]\]")
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
 FOOTNOTE_DEF_RE = re.compile(r"^ {0,3}\[\^([^\]\s]+)\]:.*$")
 FENCE_RE = re.compile(r"^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$")
@@ -59,7 +60,7 @@ def fence_open(text: str) -> bool:
     return _scan_code(text)[1]
 
 
-_INLINE_CODE_RE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 
 
 def map_prose(text: str, fn: Callable[[str], str]) -> str:
@@ -283,9 +284,8 @@ def settle(doc: Doc, config: dict) -> None:
     doc.set("stale_after", stale_after)
 
 
-def is_stale(doc_or_value, now: datetime) -> bool:
+def is_stale(value: Any, now: datetime) -> bool:
     """stale_after を過ぎているか。読めない値は、期限内とみなさない(OKF §5.5)。"""
-    value = doc_or_value.get("stale_after") if isinstance(doc_or_value, Doc) else doc_or_value
     if value is None or value == "":
         return False
     limit = parse_time(value, date_ok=True)

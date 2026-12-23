@@ -36,7 +36,11 @@ def read_stdin(optional: bool = False) -> bytes:
 
 
 def stdin_lines() -> list[str]:
-    return [ln.strip() for ln in draft.decode(read_stdin()).split("\n") if ln.strip()]
+    lines = [ln.strip() for ln in draft.decode(read_stdin()).split("\n") if ln.strip()]
+    # Windows PowerShell 5.1 は、既定では、ASCII に無い字を 1 字ずつ `?` に替えて渡す
+    if all(map(str.isascii, lines)) and any(re.search(r"\?{3}|^[? ]+$", ln) for ln in lines):
+        raise WikiError(f"{draft.GARBLED}。`?` だけの語を探すつもりだったなら、除いて渡す(記号だけでは探せない)", state="errors")
+    return lines
 
 
 def open_session(command: str) -> Session:
@@ -50,7 +54,7 @@ def run(session: Session, args: argparse.Namespace) -> str:
         words = report.clean_words(stdin_lines() if args.words == ["-"] else args.words)
         with session.index() as index:
             hits, total = search.find(index, words, session.scope, session.config, session.now, args.top)
-        return report.with_heading(session, search.render(hits, total) + report.forgotten(session), listed=bool(hits))
+        return report.with_heading(session, search.render(hits, total, words) + report.forgotten(session), listed=bool(hits))
     if args.command == "show":
         return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages)
     if args.command == "guide":
@@ -58,6 +62,8 @@ def run(session: Session, args: argparse.Namespace) -> str:
     if args.command == "status":
         return report.status(session)
     if args.command == "save":
+        if args.review and args.file:  # 黙って無視すると、直しも公開したつもりになる
+            raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
         text = None if args.review else draft.decode(read_file(args.file) if args.file else read_stdin(optional=bool(args.id)))
         reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer)
         # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む

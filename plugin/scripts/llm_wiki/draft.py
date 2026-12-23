@@ -15,7 +15,7 @@ YAML ではなく、1 行に 1 項目の生の文字で書く(引用符もエス
     **要点**: ...[^link-error]
     ===== k3f9a1c2 end
 
-区切りの行は、毎回変わる合い言葉(k3f9a1c2)を持つ。根拠に写したログや文書の中に区切りに似た行があっても、
+区切りの行は、毎回変わる合い言葉(ここでは k3f9a1c2)を持つ。根拠に写したログや文書の中に区切りに似た行があっても、
 合い言葉までは一致しないので、本文のまま扱える。最後の end が無ければ、途中で切れている。
 """
 from __future__ import annotations
@@ -26,7 +26,11 @@ import secrets
 from .common import SLUG_RE, WikiError, page_path
 
 MARK_RE = re.compile(r"^={5}[ \t]+([a-z0-9]{8})[ \t]+draft[ \t]+(\S+)[ \t]*$")
+# new_mark が出す形。見本の合い言葉はだれでも読めるので、わざとこの形から外してある
+ISSUED_RE = re.compile(r"[0-9a-f]{8}")
+SAMPLE_MARK = "k3f9a1c2"
 ENCODING_CHECK = "あ"
+GARBLED = "日本語が化けて届いた。PowerShell なら、コマンドの先頭に `$OutputEncoding = [Text.UTF8Encoding]::new($false);` を付けて渡し直す"
 KEYS = {
     "evidence": ("title", "kind", "from", "url"),
     "page": ("base", "type", "title", "description", "tags", "keywords", "confidence", "valid_days", "different_from"),
@@ -104,10 +108,13 @@ def parse(text: str) -> Parsed:
         out.problems.append(f"下書きの 1 行目は `===== <8 文字> draft {ENCODING_CHECK}` にする(8 文字は `guide ingest` が出す){got}")
         return out
     mark = m.group(1)
-    if m.group(2) != ENCODING_CHECK:
-        out.problems.append("日本語が化けて届いた。PowerShell なら、コマンドの先頭に `$OutputEncoding = [Text.UTF8Encoding]::new($false);` を付けて渡し直す")
+    if not ISSUED_RE.fullmatch(mark):  # 貼った文書の側が、同じ合い言葉の区切りを持てる
+        out.problems.append(f"合い言葉 {mark} は、見本か、自分で作ったもの。`guide ingest` か `save` が出した合い言葉に、全部の区切りを替えて渡し直す")
         return out
-    section_re = re.compile(rf"^={{5}}[ \t]+{mark}[ \t]+(?:(remove)[ \t]+)?({KIND_LIST})[ \t]+(\S+)[ \t]*$")
+    if m.group(2) != ENCODING_CHECK:
+        out.problems.append(GARBLED)
+        return out
+    section_re = re.compile(rf"^={{5}}[ \t]+{mark}[ \t]+(?:(remove)[ \t]+)?({KIND_LIST})[ \t]+(\S.*?)[ \t]*$")
     end_re = re.compile(rf"^={{5}}[ \t]+{mark}[ \t]+(end|more)[ \t]*$")
     current: Section | None = None
     in_head, body, ended = False, [], ""

@@ -17,17 +17,23 @@ from llm_wiki import pages, setup  # noqa: E402
 from llm_wiki.common import BUNDLE, PAGE_REPO_DIR, WikiError, format_time, is_evidence, load_config, now, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
 from llm_wiki.frontmatter import Doc, YamlError, text_of  # noqa: E402
 from llm_wiki.output import emit, setup_streams  # noqa: E402
-from llm_wiki.publish import Outbox, back_notes, layers_of, names_of, on_top_of, paths_of, publish, refresh, sources_of, why_returned, withdraw  # noqa: E402
-from llm_wiki.repo import Repo, Tree, check_url, run_git, wiki_key  # noqa: E402
+from llm_wiki.publish import Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, refresh, sources_of, why_returned, withdraw  # noqa: E402
+from llm_wiki.repo import Repo, Tree, check_url, run_git, ssh_env, wiki_key  # noqa: E402
+from llm_wiki.save import drafts_with  # noqa: E402
+from llm_wiki.session import NOT_FETCHED  # noqa: E402
 
 DRY = "まだ何も変えていない。人に見せて、よければ同じコマンドに `--yes` を付けて動かす。"
 
 
 def _url(args: argparse.Namespace, person: dict) -> str:
-    wikis = person.get("wikis") or []
-    # 2 つ以上を登録している人では、今いるプロジェクトの wiki を先に見る
+    """操作する wiki。--wiki、今いるプロジェクトの wiki、既定の順に決める。"""
+    if args.wiki:
+        return check_url(args.wiki, trusted=True)
     _, project = setup.find_project(Path(getattr(args, "dir", ".")).resolve())
-    url = args.wiki or setup.registered(person, project.get("wiki") or "") or (wikis[0] if wikis else "")
+    wanted = project.get("wiki") or ""
+    url = setup.registered(person, wanted) if wanted else next(iter(person.get("wikis") or []), "")
+    if url is None:  # 既定に落とすと、読んでいるのとは別の wiki を変えてしまう
+        raise WikiError(f"このプロジェクトの wiki({wiki_key(wanted)})は、この人が登録していない。使ってよいかを人に確かめ、よければ先に `setup-user --wiki <URL>` で登録する。別の wiki のことなら、--wiki で渡す")
     if not url:
         raise WikiError("--wiki に、ページのリポジトリの URL を書く")
     return check_url(url, trusted=True)
@@ -35,17 +41,26 @@ def _url(args: argparse.Namespace, person: dict) -> str:
 
 def _reach(url: str) -> bool:
     """つながるかを確かめ、空のリポジトリなら True。"""
-    done = run_git(["ls-remote", "--", url, "HEAD"], timeout=30, check=False)
+    done = run_git(["ls-remote", "--", url, "HEAD"], env=ssh_env(url), timeout=30, check=False)
     if done.code:
         raise WikiError(f"{url} につながらない: {' '.join(done.error().split())[-300:]}\n\nURL が合っているかと、読む権限があるかを確かめる。GitHub なら、人に `gh auth login` と `gh auth setup-git` を頼む。設定はまだ書いていない")
     return not done.text()
 
 
-def _open(url: str, notes: list[str]) -> tuple[Repo, Tree]:
+def _open(url: str, person: dict, notes: list[str]) -> tuple[Repo, Tree]:
     """notes には、ついでに送り直した書き込みがどうなったかを足す。"""
     repo = Repo(url)
-    notes += refresh(repo, load_config(), now())
+    notes += refresh(repo, load_config(), now(), send=setup.registered(person, url) is not None)
     return repo, Tree(repo, repo.view())
+
+
+def _started(repo: Repo, tree: Tree) -> Tree:
+    """scope を選ぶのも足すのも、最初の中身(init-wiki)の後にする。"""
+    if f"{BUNDLE}/index.md" not in tree:
+        if repo.unfetched():
+            raise WikiError(NOT_FETCHED, state="git_error")
+        raise WikiError("wiki のリポジトリに、最初の中身がまだ無い。先に init-wiki で入れる", state="not_set_up")
+    return tree
 
 
 def _unsent(repo: Repo, path: str) -> str:
@@ -53,7 +68,7 @@ def _unsent(repo: Repo, path: str) -> str:
     return "" if tip and path in Tree(repo, tip) else "。ただし、まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
 
 
-def _publish(repo: Repo, person: dict, *ops: dict) -> str:
+def _publish(repo: Repo, person: dict, *ops: dict, done: str = "公開した") -> str:
     if not person.get("user") or setup.registered(person, repo.url) is None:
         raise WikiError("先に setup-user で、この wiki を登録する")
     moment = now()
@@ -67,15 +82,15 @@ def _publish(repo: Repo, person: dict, *ops: dict) -> str:
     if not result.has(change):
         raise WikiError(f"まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す。理由: {result.pending}")
     notes = [n for c, o in result.published if c["id"] == change["id"] for n in o.notes]
-    return "\n".join(["公開した", *notes, *(f"- {n}" for n in result.notes(skip=change["id"]))])
+    return "\n".join([f"{done}({repo.url})", *notes, *(f"- {n}" for n in result.notes(skip=change["id"]))])
 
 
-def _switched(wikis: list[str], manual: bool, yes: bool) -> list[str]:
-    """出すときの設定を変えると、まだ出していない書き込みがどうなるか。「頼んだとき」に変えたなら、頼まれるまで出さない印を付ける。"""
+def _switched(wikis: list[str], added: list[str], manual: bool, yes: bool) -> list[str]:
+    """出すときの設定を変えるか、外していた wiki を登録し直す(added)と、まだ出していない書き込みがどうなるか。「頼んだとき」に変えたなら、頼まれるまで出さない印を付ける。"""
     out = []
     for url in wikis:
         repo, outbox = Repo(url), Outbox(Repo(url))
-        found = [c for c in outbox.load() if c.get("draft") and bool(c.get("held")) != manual]
+        found = [c for c in outbox.load() if c.get("draft") and (url in added or bool(c.get("held")) != manual)]
         if found:
             out.append(f"まだ出していない書き込み {len(found)} 件({' / '.join(map(names_of, found))})は、{'頼まれるまで出さない' if manual else '次に wiki を使うときに公開する'}")
         if found and manual and yes:
@@ -128,7 +143,7 @@ def _purge_unpublished(url: str, name: str, yes: bool, notes: list[str]) -> str 
                   + (f"下書きに戻した。wiki-ingest スキルで `save --id {c['draft']['id']}` を動かして、残すページの分を渡し直す" if c in kept and c.get("draft") else "取り消した") for c in out]
         notes += back
         return None
-    return "\n".join([f"取り消した({names})。" + ("" if left else "どこにも公開していない"), *left, *back])
+    return "\n".join([f"取り消した({names})。" + ("" if left else "どこにも公開していない"), left_on_pc(repo), *left, *back])
 
 
 def _pointing(tree: Tree, target: str) -> tuple[list[str], list[str]]:
@@ -150,48 +165,58 @@ def _pointing(tree: Tree, target: str) -> tuple[list[str], list[str]]:
 
 
 def run(args: argparse.Namespace, notes: list[str]) -> str:
-    person = setup.load_person()
+    person = setup.load_person(repair=args.command == "setup-user")
     if args.command == "setup-user":
+        problem = setup.broken(setup.person_file())
         guess = {} if args.user and args.email else setup.guess_user()
         user = args.user or guess.get("user") or person.get("user") or ""
         email = args.email or (guess.get("email") if guess.get("user") == user else "") or ""
         if not user:
             raise WikiError("GitHub のユーザー名が分からない。--user で渡す")
-        url = _url(args, person)
-        empty = _reach(url)
-        before = [wiki_key(u) for u in person.get("wikis") or []]
-        after = setup.set_up_person(user, url, args.submit or person.get("submit") or "auto", email, dry_run=not args.yes)
-        lines = [f"書く場所: {setup.person_file()}", f"wiki: {url}", f"残す名前: {after['user']} <{after['email']}>",
-                 f"出すとき: {'頼んだとき' if after['submit'] == 'manual' else '書き終わるたび'}"]
-        if before and wiki_key(url) not in before:
-            lines.append(f"注意: これまで登録していた wiki({', '.join(before)})とは別の場所。これからは、この URL へも、作業で得た記録(コマンドの出力など)を送るようになる")
-        else:
+        before = person.get("wikis") or []
+        if not args.wiki and (args.default or not before):
+            raise WikiError((f"{problem}。作り直すので、" if problem else "") + "--wiki に、ページのリポジトリの URL を書く")
+        url = check_url(args.wiki, trusted=True) if args.wiki else ""
+        empty = _reach(url) if url else False
+        after = setup.set_up_person(user, url, args.submit or person.get("submit") or "auto", email, args.default, dry_run=not args.yes)
+        first, *others = after["wikis"]
+        lines = [f"書く場所: {setup.person_file()}", *([f"今の設定は読めない({problem})。元の中身を {setup.person_backup().name} に残して、作り直す。ほかの wiki も登録していたなら、後でもう一度登録する"] if problem else []),
+                 f"wiki: {first}" + ("(既定。プロジェクトの設定が無い所では、これを使う)" if others else ""), *(f"wiki: {u}" for u in others),
+                 f"残す名前: {after['user']} <{after['email']}>", f"出すとき: {'頼んだとき' if after['submit'] == 'manual' else '書き終わるたび'}"]
+        if before and wiki_key(before[0]) != wiki_key(first):
+            lines.append(f"注意: プロジェクトの設定が無い所で使う wiki が、{before[0]} から {first} に替わる")
+        if before and url and wiki_key(url) not in map(wiki_key, before):
+            lines.append(f"注意: {url} は、これまで登録していた wiki とは別の場所。これからは、この URL へも、作業で得た記録(コマンドの出力など)を送るようになる"
+                         + ("" if args.default else "。プロジェクトの設定が無い所でもこちらを使うなら、`--default` を付ける"))
+        elif url:
             lines.append("これから、この URL へ、作業で得た記録(コマンドの出力など)を送るようになる")
-        lines += _switched(after["wikis"], after["submit"] == "manual", args.yes)
+        lines += _switched(after["wikis"], [u for u in after["wikis"] if wiki_key(u) not in map(wiki_key, before)], after["submit"] == "manual", args.yes)
         if empty:
-            lines.append("このリポジトリはまだ空。設定した後に init-wiki で最初の中身を入れる")
+            lines.append(f"このリポジトリはまだ空。設定した後に `init-wiki --wiki {url}` で最初の中身を入れる")
         return "\n".join([*lines, "", "設定した。" if args.yes else DRY])
     if args.command == "setup-project":
         url = _url(args, person)
-        _, tree = _open(url, notes)
+        tree = _started(*_open(url, person, notes))
         folder = Path(args.dir).resolve()
         if args.scope not in tree.scopes():
             raise WikiError(f"scope「{args.scope}」は無い。今あるのは: {', '.join(tree.scopes()) or 'なし'}")
         changed = setup.set_up_project(folder, url, args.scope, tree.scopes(), dry_run=not args.yes)
-        return "\n".join([f"wiki: {url}", f"scope: {args.scope}", "書くファイル:", *(f"- {c}" for c in changed or ["(変わらない)"]), "",
+        return "\n".join([f"wiki: {url}", f"scope: {args.scope}", f"書く場所: {folder}", *setup.placement(folder), "書くファイル:", *(f"- {c}" for c in changed or ["(変わらない)"]), "",
                           "書いた。3 つともコミットして、プロジェクトの全員で共有する。" if args.yes else DRY])
-    if args.command == "scopes":
-        _, tree = _open(_url(args, person), notes)
-        return "\n".join(tree.scopes()) or "まだ無い"
     url = _url(args, person)
+    if args.command == "scopes":
+        tree = _started(*_open(url, person, notes))
+        return "\n".join([f"wiki: {url}", "", *(tree.scopes() or ["まだ無い"])])
     name = unmangle(args.path).replace("\\", "/") if args.command == "purge" else ""
+    if name:  # 先に見る(この後で下書きに戻した分は、返事に出る)
+        notes += drafts_with(Repo(url), page_path(name))
     done = _purge_unpublished(url, name, args.yes, notes) if name else None
     if done:
-        return done
-    repo, tree = _open(url, notes)
+        return f"wiki: {url}\n{done}"
+    repo, tree = _open(url, person, notes)
     if args.command == "init-wiki":
         if f"{BUNDLE}/index.md" in tree:
-            return "最初の中身は、もうある" + _unsent(repo, f"{BUNDLE}/index.md")
+            return f"wiki: {url}\n最初の中身は、もうある" + _unsent(repo, f"{BUNDLE}/index.md")
         files = {p.relative_to(PAGE_REPO_DIR).as_posix(): p.read_text(encoding="utf-8") for p in sorted(PAGE_REPO_DIR.rglob("*")) if p.is_file()}
         new = [f for f in files if f not in tree]
         if not args.yes:
@@ -199,8 +224,8 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         return _publish(repo, person, {"op": "init", "path": BUNDLE, "files": files})
     if args.command == "add-scope":
         setup.check_scope_name(args.name, load_config()["max_name_length"])
-        if args.name in tree.scopes():
-            return f"scope {args.name} は、もうある" + _unsent(repo, f"{BUNDLE}/{args.name}/.gitkeep")
+        if args.name in _started(repo, tree).scopes():
+            return f"wiki: {url}\nscope {args.name} は、もうある" + _unsent(repo, f"{BUNDLE}/{args.name}/.gitkeep")
         description = " ".join(args.description.split())
         if not args.yes:
             return "\n".join([f"{url} に scope `{args.name}`({description})を足す。この名前は、wiki を読める人全員に見える。", "", DRY])
@@ -212,9 +237,9 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
     kept = "公開済みなので、履歴には残る。鍵が入っていたなら、その鍵を無効にする。履歴からも消すには、リポジトリの管理者が履歴を書き直す。"
     if not args.yes:
         what = "中身を消す(ファイルは残し、消したことだけを書く)" if is_evidence(path) else "ファイルを消す"
-        return "\n".join([f"{visible(path)}: {what}", *([f"このページへの案内だけのページも、一緒に消す: {', '.join(map(short, guides))}"] if guides else []),
+        return "\n".join([f"wiki: {url}", f"{visible(path)}: {what}", *([f"このページへの案内だけのページも、一緒に消す: {', '.join(map(short, guides))}"] if guides else []),
                           *([f"リンクが切れるページ: {', '.join(map(short, linking))}(消した後に、wiki-ingest スキルでリンクを直す)"] if linking else []), kept, "", DRY])
-    return _publish(repo, person, *({"op": "purge", "path": p} for p in (path, *guides))) + "\n" + kept
+    return _publish(repo, person, *({"op": "purge", "path": p} for p in (path, *guides)), done="消した") + "\n" + kept
 
 
 def parser() -> argparse.ArgumentParser:
@@ -223,7 +248,7 @@ def parser() -> argparse.ArgumentParser:
 
     def add(name: str, text: str) -> argparse.ArgumentParser:
         sub = subs.add_parser(name, help=text, description=text)
-        sub.add_argument("--wiki", default="", help="ページのリポジトリの URL(省くと、登録済みの既定)")
+        sub.add_argument("--wiki", default="", help="ページのリポジトリの URL(省くと、今いるプロジェクトの wiki。プロジェクトの設定が無ければ、既定の wiki)")
         sub.add_argument("--yes", action="store_true", help="実際に行う(付けなければ、見せるだけ)")
         return sub
 
@@ -231,6 +256,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--user", default="", help="GitHub のユーザー名(省くと gh から読む)")
     p.add_argument("--email", default="", help="GitHub の noreply のアドレス")
     p.add_argument("--submit", default="", choices=["", *setup.SUBMITS], help="auto: 書き終わるたびに出す / manual: 頼んだときに出す")
+    p.add_argument("--default", action="store_true", help="--wiki の wiki を、プロジェクトの設定が無い所で使う(既定にする)")
     p = add("setup-project", "プロジェクトごとの設定(.llm-wiki.json と案内)")
     p.add_argument("--scope", required=True)
     p.add_argument("--dir", default=".")

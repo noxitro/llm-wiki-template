@@ -10,6 +10,6 @@ AI が作業の中で確かめた知見を溜め、次の作業で AI が読む�
 | --- | --- |
 | `wiki/common/` | だれにでも当てはまる知見 |
 | `wiki/<scope>/` | その scope の中でだけ成り立つ知見 |
-| `wiki/raw/<年>/<月>/<日>/` | 根拠(コマンドの出力、ファイルの抜粋、文書の要点)。後から変えない |
+| `wiki/raw/<年>/<月>/<日>/` | 根拠(コマンドの出力、ファイルと文書の抜粋)。後から変えない |
 
 ページは [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) v0.3 の形です。

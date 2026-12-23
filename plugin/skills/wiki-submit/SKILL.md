@@ -1,12 +1,13 @@
 ---
 name: wiki-submit
-description: 「wiki を出して」「wiki を submit して」と頼まれたときだけ使う。この PC にためてある、LLM Wiki への書き込みを公開する。
+description: 「wiki を出して」「wiki を submit して」「wiki への書き込みを取り消して」と頼まれたときだけ使う。この PC にためてある、LLM Wiki への書き込みを公開する・取り消す。
 allowed-tools:
   - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
   - PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
-ためてある書き込みを公開する。
+ためてある書き込みを公開する。取り消すよう頼まれたときは、公開せずに、下の「取り消すとき」だけを行う。
 
 以下の `<wiki>` は `python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py"`。このパスが `$` で始まる名前のまま見えているハーネスでは、この SKILL.md のフォルダから 2 つ上の `scripts/wiki.py` を絶対パスで使う。引用符の付け方と順番を変えず、1 回に 1 コマンドだけ動かす(`cd` や `&&` を足すと、許可の確認が出る)。
 
@@ -24,9 +25,13 @@ allowed-tools:
    2. 挙がったページを `<wiki> show` で読み直し、直した区切りを `<wiki> save --id <番号>` に渡す。
 4. 全部を直して `state: queued` が返っていたら、もう一度 `<wiki> submit` を動かす(直した分は、まだこの PC にある)。
 
-出さずに取り消すよう頼まれたら、`<wiki> status` で番号を見て、`<wiki> discard <id>` で 1 件ずつ取り消す。その上に重ねて書いた分があれば、下書きに戻ったことが出力に出るので、直して出すか、一緒に消すかを人に聞く。
+## 取り消すとき
+
+`<wiki> status` で番号を見て、`<wiki> discard <id>` で 1 件ずつ取り消す。その上に重ねて書いた分があれば、下書きに戻ったことが出力に出るので、直して出すか、一緒に消すかを人に聞く。
 
 ## 下書きの渡し方
+
+例の `k3f9a1c2` は見本。`guide` か前の `save` が出した合い言葉に、終わりの印も含めて、全部を置き換える(見本のままでは受け取らない)。
 
 **基本**: ハーネスが用意した一時ファイル用のフォルダ(スクラッチパッドなど)に、ファイルを書くツールで下書きを置き、そのパスを渡す。プロジェクトの中や `~/.llm-wiki/` には置かない。
 
@@ -44,7 +49,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" save --by <ハーネス>/<モデ�
 WIKI_k3f9a1c2
 ```
 
-PowerShell なら(本文の行頭に `'@` があれば、前に空白を 1 つ足す):
+PowerShell なら(本文の行頭に `'@` があれば、前に空白を 1 つ足す。Claude Code では、この形は許可してあっても確認が出るので、`--file` か Bash を使う):
 
 ```powershell
 @'

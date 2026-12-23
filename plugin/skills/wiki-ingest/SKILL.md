@@ -3,6 +3,7 @@ name: wiki-ingest
 description: 作業の中で確かめた知見を、チームの LLM Wiki に書く・直す・確かめた記録を足す。プロジェクトに .llm-wiki.json があるときは、作業の区切りで、コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、頼まれなくても使う。「wiki に書いて」「wiki を直して」「格納する知見はある?」と頼まれたときも使う。.llm-wiki.json が無いプロジェクトで、頼まれてもいないときは使わない。
 allowed-tools:
   - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
   - PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
@@ -23,6 +24,8 @@ LLM Wiki に書く。人の承認は待たず、機械の点検と別の AI の�
 
 ## 下書きの渡し方
 
+例の `k3f9a1c2` は見本。`guide` か前の `save` が出した合い言葉に、終わりの印も含めて、全部を置き換える(見本のままでは受け取らない)。
+
 **基本**: ハーネスが用意した一時ファイル用のフォルダ(スクラッチパッドなど)に、ファイルを書くツールで下書きを置き、そのパスを渡す。プロジェクトの中や `~/.llm-wiki/` には置かない。
 
 ```bash
@@ -39,7 +42,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" save --by <ハーネス>/<モデ�
 WIKI_k3f9a1c2
 ```
 
-PowerShell なら(本文の行頭に `'@` があれば、前に空白を 1 つ足す):
+PowerShell なら(本文の行頭に `'@` があれば、前に空白を 1 つ足す。Claude Code では、この形は許可してあっても確認が出るので、`--file` か Bash を使う):
 
 ```powershell
 @'

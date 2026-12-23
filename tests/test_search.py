@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import random
 import re
+import time
 import unittest
 
 from helpers import WikiTest, evidence, page, swapped
 from llm_wiki.repo import Tree
-from llm_wiki.search import Index, alike, query_tokens, similarity, topic_tokens
+from llm_wiki.search import Index, alike, index_tokens, query_tokens, similarity, topic_tokens
 
 
 class SearchTest(WikiTest):
@@ -25,6 +26,12 @@ class SearchTest(WikiTest):
 
     def found(self, *words: str) -> list[str]:
         return re.findall(r"^\d+\. .* — (\S+?)\(", self.a.wiki("search", *words), re.MULTILINE)
+
+    def test_a_long_run_of_one_letter_does_not_hold_up_everyone(self) -> None:
+        started = time.perf_counter()
+        for word in ("a" * 3900, "acgt" * 975, "ed" * 1950, "ing" * 1300):
+            index_tokens(word)
+        self.assertLess(time.perf_counter() - started, 2)
 
     def test_finds_by_any_form(self) -> None:
         for words, expected in ((("LNK2019",), "common/build/link"), (("lnk2019",), "common/build/link"), (("静的リンク",), "common/build/link"), (("リンク",), "common/build/link"),
@@ -123,7 +130,7 @@ class SearchTest(WikiTest):
         self.write_pages(("common/long", "ほかの話", "本文に LNK2019 が " + "LNK2019 " * 30, "misc"))
         with swapped(LLM_WIKI_HOME=str(self.a.home)):
             tree = Tree(repo, repo.tip())
-            for words in (["LNK2019"], ["時計のずれ"], ["証明書", "timeout"]):
+            for words in (["LNK2019"], ["時計のずれ"], ["証明書", "timeout"], ["timeouts"]):
                 with self.subTest(words=words):
                     tops = []
                     for fts in (True, False):
@@ -148,6 +155,36 @@ class SearchTest(WikiTest):
 
     def test_words_from_stdin(self) -> None:
         self.assertIn("net/timeout", self.a.wiki("search", "-", stdin="ミリ秒\n/usr/lib\n"))
+
+    def test_words_that_were_garbled_on_the_way(self) -> None:
+        """Windows PowerShell 5.1 は、既定では日本語を `?` にして渡す。残った語だけで探すと、無いように見える。"""
+        for stdin in ("?????????\n", "?????????\nLNK2019\n", "??\nLNK2019\n", "C:\\???\\bin\n"):
+            with self.subTest(stdin=stdin):
+                got = self.a.wiki("search", "-", stdin=stdin)
+                self.assertState(got, "errors")
+                self.assertIn("$OutputEncoding", got)
+        for stdin in ("LNK2019\na ?? b\nwhy?.txt\n", "LNK2019 ???\nミリ秒\n"):
+            with self.subTest(stdin=stdin):
+                self.assertIn("common/build/link", self.a.wiki("search", "-", stdin=stdin))
+
+    def test_a_code_after_long_phrases(self) -> None:
+        """日本語の文は 2 文字ずつの組になって、語の数がすぐに増える。最後に並べたエラーコードも使う。"""
+        phrases = ["起動した直後に背景の画像が表示されず真っ白なまま固まる", "設定を保存した後で古い内容へ巻き戻ってしまう", "音声の再生速度が途中から二倍になって聞き取れない", "夜間の集計処理だけが権限不足で失敗して残る"]
+        got = self.a.wiki("search", *phrases, "LNK2019")
+        self.assertIn("common/build/link", got)
+        self.assertNotIn("先の方だけを使った", got)
+        # どんなに長くても、どの語も少しは使う
+        got = self.a.wiki("search", "".join(chr(0x4E00 + i) for i in range(400)), "LNK2019")
+        self.assertIn("common/build/link", got)
+        self.assertIn("先の方だけを使った", got)
+
+    def test_english_word_forms(self) -> None:
+        self.write_pages(("common/editor", "Editor crashes on startup", "Two libraries are cached.", "crashes, libraries"), ("common/dialog", "The crash dialog", "It stays open.", "dialog"))
+        for word in ("crash", "crashed", "crashing", "library", "cache", "caching"):
+            with self.subTest(word=word):
+                self.assertIn("common/editor", self.found(word))
+        # 同じ形の語があるページが上に来る
+        self.assertEqual([self.found("crash")[0], self.found("crashes")[0]], ["common/dialog", "common/editor"])
 
     def test_the_index_follows_every_change(self) -> None:
         self.assertEqual(self.found("うつぼ"), [])

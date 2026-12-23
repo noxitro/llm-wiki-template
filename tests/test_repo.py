@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import socket
+import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from helpers import WikiTest, evidence, git, page, repo_module, swapped
-from llm_wiki.common import WikiError
-from llm_wiki.repo import Busy, GitError, Repo, Tree, check_url, file_lock, run_git, wiki_key
+from llm_wiki.common import WikiError, write_json
+from llm_wiki.repo import VIEW, Busy, Done, GitError, Repo, Tree, check_url, file_lock, run_git, ssh_env, wiki_key
 
 ME = ("alice", "alice@example.com")
 
@@ -23,10 +26,36 @@ class UrlTest(unittest.TestCase):
     def test_urls_from_a_project_are_limited(self) -> None:
         for url in ("https://github.com/a/b", "git@github.com:a/b.git", "ssh://git@host/a/b"):
             self.assertEqual(check_url(url), url)
-        for url in ("", "-oProxyCommand=x", "ext::sh -c x", "file:///tmp/x", "http://h/a", "C:/x/y", "/tmp/x", "https://user:pw@h/a", "https://h/a b", "https://-x/a"):
+        for url in ("", "-oProxyCommand=x", "ext::sh -c x", "file:///tmp/x", "http://h/a", "C:/x/y", "/tmp/x", "https://user:pw@h/a", "https://h/a b", "https://-x/a",
+                    "https://[::1/a", "https://h:99999999/a", "ssh://h:-oProxyCommand=x/a", "https://h/a\nb", "https://h/\ud800"):
             with self.subTest(url=url):
                 self.assertRaises(WikiError, check_url, url)
         self.assertEqual(check_url("file:///tmp/x", trusted=True), "file:///tmp/x")
+
+
+class PlaceTest(unittest.TestCase):
+    # 印の先頭の 8 桁が同じになる、別々の wiki
+    MINE, OTHER = "https://example.com/a36439/team-wiki", "https://example.org/b13923/team-wiki"
+
+    def setUp(self) -> None:
+        self.home = Path(tempfile.mkdtemp(prefix="llm-wiki-test-"))
+        self.addCleanup(shutil.rmtree, self.home)
+
+    def place(self, url: str) -> Path:
+        with swapped(LLM_WIKI_HOME=str(self.home)):
+            return Repo(url).dir
+
+    def test_two_wikis_never_share_a_copy(self) -> None:
+        self.assertNotEqual(self.place(self.MINE), self.place(self.OTHER))
+        self.assertEqual(self.place(self.MINE), self.place("git@example.com:a36439/team-wiki.git"))
+        write_json(self.place(self.MINE) / "state.json", {"url": self.OTHER})
+        self.assertRaises(WikiError, self.place, self.MINE)
+
+    def test_a_state_in_an_unknown_shape_does_not_stop_the_wiki(self) -> None:
+        place = self.place(self.MINE)
+        for data in ({"url": 5}, {}, []):
+            write_json(place / "state.json", data)
+            self.assertEqual(self.place(self.MINE), place)
 
 
 class RepoTest(WikiTest):
@@ -72,6 +101,16 @@ class RepoTest(WikiTest):
         self.assertIsNone(repo.push(self.put(repo, {"why?.md": None}).commit))
         self.assertNotIn("why?.md", self.world.files())
 
+    def test_folders_whose_names_have_a_newline(self) -> None:
+        """名前を 1 行に 1 つずつ git に渡すと、ずれて、別のフォルダの中身を取り違える。"""
+        odd = {"wiki/common/two\nlines/x.md": "x", "wiki/common/two\nlines/y.md": "y", "wiki/common/two\nlines/deep/z.md": "z", "wiki/a\n\nb/v.md": "v"}
+        self.world.seed(odd)
+        repo = self.repo()
+        before = Tree(repo, repo.tip()).paths()
+        gone = {"wiki/common/two\nlines/x.md", "wiki/a\n\nb/v.md"}
+        self.assertIsNone(repo.push(self.put(repo, {**dict.fromkeys(gone), "wiki/common/two\nlines/new.md": "new", "wiki/net/ok.md": "ok"}).commit))
+        self.assertEqual(set(Tree(repo, repo.tip()).paths()), set(before) - gone | {"wiki/common/two\nlines/new.md", "wiki/net/ok.md"})
+
     def test_a_file_and_a_folder_with_one_name(self) -> None:
         self.world.seed({"wiki/common/x": "file"})
         repo = self.repo()
@@ -112,6 +151,115 @@ class RepoTest(WikiTest):
         (repo.git_dir / "refs/llm-wiki/main.lock").write_text("")
         self.assertIsNone(repo.sync())
         self.assertIn("wiki/common/new.md", Tree(repo, repo.tip()))
+
+    def test_the_copy_stays_when_a_new_one_cannot_be_made(self) -> None:
+        """取り込みも作り直しも途中で切れる回線で、手元にある分まで失わない。"""
+        repo, real = self.repo(), repo_module.run_git
+        self.world.seed({"wiki/common/new.md": "n"})
+        before = repo.tip()
+
+        def cut(args, *rest, **kwargs):
+            args = list(args)
+            if "clone" in args:
+                raise GitError(("clone",), 128, "fatal: early EOF")
+            return Done(128, b"", b"error: RPC failed\nfatal: early EOF") if "fetch" in args else real(args, *rest, **kwargs)
+
+        with mock.patch.object(repo_module, "run_git", cut):
+            self.assertIn("early EOF", repo.sync())
+        self.assertEqual((repo.tip(), list(repo.dir.glob("clone-*"))), (before, []))
+        self.assertIsNone(repo.sync())
+        self.assertIn("wiki/common/new.md", Tree(repo, repo.tip()))
+        # 写しとみなせないほど壊れたものも、作り直せる
+        (repo.git_dir / "HEAD").unlink()
+        repo.ensure_clone()
+        self.assertIn("wiki/common/new.md", Tree(repo, repo.tip()))
+
+    def test_a_lock_file_left_by_a_stopped_git(self) -> None:
+        repo = self.repo()
+        tree = self.put(repo, {"wiki/common/a.md": "a"})
+        repo.outbox.mkdir()
+        waiting = repo.outbox / "x.json"
+        waiting.write_text("{}")
+        left = repo.git_dir / f"{VIEW}.lock"
+        left.write_text("")
+        self.assertRaises(GitError, repo.set_view, tree.commit)  # 今、ほかの git が使っているのかもしれない
+        os.utime(left, (time.time() - 60,) * 2)
+        repo.set_view(tree.commit)
+        self.assertEqual(repo.view(), tree.commit)
+        # 読む位置を消せなくても、重ねる分が無くなれば main を読む
+        left.write_text("")
+        repo.set_view(None)
+        waiting.unlink()
+        self.assertEqual(repo.view(), repo.tip())
+        # 公開した後に、手元の main を進められないまま止まらない
+        main = repo.git_dir / "refs/llm-wiki/main.lock"
+        main.write_text("")
+        os.utime(main, (time.time() - 60,) * 2)
+        self.assertIsNone(repo.push(tree.commit))
+        self.assertEqual(repo.tip(), tree.commit)
+
+    def person(self, settings: str) -> dict[str, str | None]:
+        """その人の git の設定が settings だけになる環境変数。"""
+        home = self.world.dir / "person"
+        home.mkdir(exist_ok=True)
+        (home / ".gitconfig").write_text(settings, encoding="utf-8")
+        ssh_env.cache_clear()
+        self.addCleanup(ssh_env.cache_clear)
+        return {"HOME": str(home), "XDG_CONFIG_HOME": None, "GIT_CONFIG_GLOBAL": None, "GIT_CONFIG_NOSYSTEM": "1", "GIT_SSH": None, "GIT_SSH_COMMAND": None}
+
+    def test_the_settings_of_the_person_do_not_matter(self) -> None:
+        with swapped(**self.person("[clone]\n\tdefaultRemoteName = upstream\n[i18n]\n\tcommitEncoding = cp932\n\tlogOutputEncoding = cp932\n")):
+            repo = self.repo()
+            self.world.seed({"wiki/common/new.md": "n"})
+            self.assertIsNone(repo.sync())
+            tree = Tree(repo, repo.tip())
+            tree.write("wiki/common/a.md", "a")
+            tree.save("日本語の題", ME)
+            self.assertIsNone(repo.push(tree.commit))
+            self.assertEqual(repo.log("-1", "--format=%s", tree.commit).strip(), "日本語の題")
+        self.assertNotRegex(git("cat-file", "-p", "main", cwd=self.world.remote), r"(?m)^encoding ")
+
+    def test_uses_the_ssh_the_person_uses(self) -> None:
+        ours, batch = "[core]\n\tsshCommand = ssh -i work\n", " -oBatchMode=yes"
+
+        def used(settings: str = "", url: str = "git@github.com:acme/wiki.git", **env: str) -> str:
+            with swapped(**{**self.person(settings), **env}):
+                return ssh_env(url).get("GIT_SSH_COMMAND", "")
+
+        self.assertEqual(used(), "")
+        self.assertEqual(used(ours), "ssh -i work" + batch)
+        self.assertEqual(used(GIT_SSH="C:/Program Files/OpenSSH/ssh.exe"), "'C:/Program Files/OpenSSH/ssh.exe'" + batch)
+        self.assertEqual(used(GIT_SSH="C:/PuTTY/plink.exe"), "C:/PuTTY/plink.exe")
+        self.assertEqual(used(ours, GIT_SSH_COMMAND="ssh -v"), "")  # この環境変数は、そのまま git に渡る
+        if [int(n) for n in re.findall(r"\d+", git("--version", cwd=self.world.dir))[:2]] >= [2, 36]:
+            (self.world.dir / "acme").write_text(ours, encoding="utf-8")
+            by_url = f'[includeIf "hasconfig:remote.*.url:git@github.com:acme/**"]\n\tpath = {(self.world.dir / "acme").as_posix()}\n'
+            self.assertEqual((used(by_url), used(by_url, "git@github.com:other/wiki.git")), ("ssh -i work" + batch, ""))
+        # 外とつなぐどの操作にも渡る
+        real, given = repo_module.run_git, {}
+
+        def run_git(args, *rest, **kwargs):
+            args = list(args)
+            given.update({a: (kwargs.get("env") or {}).get("GIT_SSH_COMMAND") for a in args if a in ("clone", "ls-remote", "fetch", "push")})
+            return real(args, *rest, **kwargs)
+
+        with swapped(**self.person(ours)), mock.patch.object(repo_module, "run_git", run_git):
+            repo = self.repo("ssh")
+            self.world.seed({"wiki/common/new.md": "n"})
+            self.assertIsNone(repo.sync())
+            self.assertIsNone(repo.push(self.put(repo, {"wiki/common/a.md": "a"}).commit))
+        self.assertEqual(given, dict.fromkeys(("clone", "ls-remote", "fetch", "push"), "ssh -i work" + batch))
+
+    def test_the_reason_is_not_the_closing_words_of_git(self) -> None:
+        said = "git@github.com: Permission denied (publickey).\r\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n"
+        self.assertEqual(str(GitError(("--git-dir=x", "-c", "a.b=c", "fetch", "origin"), 128, said)), "git fetch が失敗した: git@github.com: Permission denied (publickey).")
+        locked = "fatal: Unable to create 'x.lock': File exists."
+        advice = "\n\nAnother git process seems to be running in this repository, e.g.\nan editor opened by 'git commit'. Please make sure all processes\nare terminated then try again.\n"
+        for given, shown in ((locked + advice, locked), ("a\nb\nerror: c\nfatal: d\n", "b\nerror: c\nfatal: d"), ("a\nb\nc\nd\n", "b\nc\nd"), ("", "128")):
+            self.assertEqual(str(GitError(("fetch",), 128, given)), f"git fetch が失敗した: {shown}")
+        repo = self.repo()
+        with mock.patch.object(repo_module, "run_git", return_value=Done(128, b"", said.encode())):
+            self.assertEqual(repo.sync(), "git@github.com: Permission denied (publickey).")
 
     def test_an_unreachable_remote_gives_a_reason(self) -> None:
         repo = self.repo()

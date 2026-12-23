@@ -1,8 +1,9 @@
 ---
 name: wiki-query
-description: チームの LLM Wiki(作業の中で確かめた知見)を探して読む。プロジェクトに .llm-wiki.json があるときは、調査・設計・不具合の対応・ビルドや環境の問題に取りかかる前に、頼まれなくても使う。「wiki に聞いて」「wiki で調べて」「wiki の一覧」「だれが書いたか」と頼まれたときも使う。.llm-wiki.json が無いプロジェクトで、頼まれてもいないときは使わない。
+description: チームの LLM Wiki(作業の中で確かめた知見)を探して読む。プロジェクトに .llm-wiki.json があるときは、調査・設計・不具合の対応・ビルドや環境の問題に取りかかる前に、頼まれなくても使う。「wiki に聞いて」「wiki で調べて」「wiki の一覧」「だれが書いたか」「wiki の設定と、出していない書き込みを見せて」と頼まれたときも使う。.llm-wiki.json が無いプロジェクトで、頼まれてもいないときは使わない。
 allowed-tools:
   - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
   - PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
@@ -18,7 +19,7 @@ LLM Wiki を探して読む。
 ## 手順
 
 1. この会話でまだ読んでいなければ、`<wiki> guide query` で決まりを読む。
-2. `<wiki> search <語> <語> ...` で探す。語が `/` や `C:\` で始まるときは、`<wiki> search -` にして、標準入力から 1 行に 1 語で渡す。
+2. `<wiki> search <語> <語> ...` で探す。語が `/` や `C:\` で始まるときは、`<wiki> search -` にして、標準入力から 1 行に 1 語で渡す(Claude Code では、Bash のヒアドキュメントで渡せば確認が出ない)。
 3. 関係のあるページだけを `<wiki> show <パス> ...` で読む。根拠まで見るなら、出てきた `raw/...` も同じように読む。
 4. 決まりのとおりに使う・答える。
 

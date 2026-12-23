@@ -28,7 +28,7 @@ from llm_wiki.frontmatter import Doc  # noqa: E402
 from llm_wiki.repo import Repo, Tree  # noqa: E402
 
 NOW = "2026-12-22T10:00:00Z"
-MARK = "k3f9a1c2"
+MARK = "7c2e90b4"
 BY = "claude-code/claude-opus-5-6"
 
 

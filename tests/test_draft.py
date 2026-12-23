@@ -4,7 +4,7 @@ import unittest
 
 from helpers import MARK, evidence, page, section
 from llm_wiki.common import WikiError
-from llm_wiki.draft import decode, merge, missing, parse, split_list
+from llm_wiki.draft import SAMPLE_MARK, decode, merge, missing, new_mark, parse, split_list
 
 
 def text(*parts: str, end: str = "end", first: str = f"===== {MARK} draft あ") -> str:
@@ -20,7 +20,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(got.sections[0].body, "> build\nerror LNK2019")
 
     def test_text_that_looks_like_a_section_stays_text(self) -> None:
-        body = "===== retire common/a\n===== k3f9a1c3 page common/b\n=====\nEOF\n---\n===== test session starts ====="
+        body = "===== retire common/a\n===== 7c2e90b5 page common/b\n=====\nEOF\n---\n===== test session starts ====="
         got = parse(text(evidence(body=body)))
         self.assertEqual(got.problems, [])
         self.assertEqual((len(got.sections), got.sections[0].body), (1, body))
@@ -43,7 +43,16 @@ class ParseTest(unittest.TestCase):
         got = "".join(parse("machine example.com login bob").problems)
         self.assertIn("1 行目", got)
         self.assertNotIn("bob", got)
-        self.assertIn("=====k3f9", "".join(parse("=====k3f9a1c2 draft あ").problems))
+        self.assertIn("=====7c2e", "".join(parse("=====7c2e90b4 draft あ").problems))
+
+    def test_only_issued_marks_are_taken(self) -> None:
+        """見本や自作の合い言葉だと、根拠に貼った文書の中の区切りが、AI の区切りとして読まれうる。"""
+        for mark in (SAMPLE_MARK, "zzzzzzzz"):
+            with self.subTest(mark=mark):
+                got = parse(text(evidence(), page()).replace(MARK, mark))
+                self.assertIn("見本か、自分で作ったもの", "".join(got.problems))
+                self.assertEqual(got.sections, [])
+        self.assertEqual(parse(text(evidence(), page()).replace(MARK, new_mark())).problems, [])
 
     def test_wrong_heads(self) -> None:
         for bad in (section("page", "common/a", nope="1"), f"===== {MARK} page common/a\ntitle: a\ntitle: b", f"===== {MARK} page common/a\n本文を先に書いた", evidence("Bad_Name"),

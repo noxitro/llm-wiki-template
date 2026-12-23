@@ -5,16 +5,17 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterable, NamedTuple
+from typing import Callable, Iterable, Iterator, NamedTuple
 
 from . import pages
-from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, INDEX, MAX_LINE, MAX_PAGE_BYTES, RAW, SLUG_RE, STATUSES, WINDOWS_RESERVED,
-                     X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
+from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, RAW, SLUG_RE, STATUSES, WINDOWS_RESERVED,
+                     X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
                      one_line, parse_time, path_of_resource, scope_of, short, visible)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, text_of
 
-ERROR, WARN, INFO = "ERROR", "WARN", "INFO"
-TITLE_MAX, DESCRIPTION_MAX = 120, 400
+ERROR, WARN = "ERROR", "WARN"
+TITLE_MAX, DESCRIPTION_MAX, KEYWORD_MAX, DEPTH_MAX = 120, 400, 80, 4
+AS_CODE = "コードや記号のことなら、バッククォート(`)で囲む"
 
 
 class Finding(NamedTuple):
@@ -164,6 +165,28 @@ def check_text(where: str, text: str, hint: bool = False) -> list[Finding]:
     return out
 
 
+def check_hidden(where: str, doc: Doc, level: str = ERROR, hint: bool = False) -> list[Finding]:
+    """画面を書き換える文字と、目に見えない文字。YAML では `\\u001b` とも書けるので、読んだ後の値で見る。hint は check_text と同じ。"""
+    found = [(key, char) for key, value in doc.fields.items() for text in _texts(value) for char in HIDDEN_RE.findall(text)]
+    for number, line in enumerate(doc.body.split("\n"), 1):
+        for m in HIDDEN_RE.finditer(line):
+            before = one_line(line[max(0, m.start() - 20):m.start()])
+            found.append((f"本文の `{before}` の後ろ" if hint and before else f"本文の {number} 行目", m.group()))
+    places: dict[str, list[str]] = {}
+    for place, char in found:
+        places.setdefault(place, []).append(f"U+{ord(char):04X}")
+    spots = [f"{place}({codes[0]}{' など' if len(codes) > 1 else ''})" for place, codes in places.items()]
+    return [Finding(level, where, f"画面を書き換える文字か、目に見えない文字がある: {'、'.join(spots[:20])}{' ほか' if len(spots) > 20 else ''}。消す")] if spots else []
+
+
+def _texts(value: object) -> Iterator[str]:
+    """値の中の文字列を全部(キーも)。"""
+    if isinstance(value, str):
+        yield value
+    for child in [*value, *value.values()] if isinstance(value, dict) else value if isinstance(value, list) else []:
+        yield from _texts(child)
+
+
 def check_local(where: str, head: Iterable[str], body: str) -> list[Finding]:
     """この PC の人の名前が、パスの一部として残っていないか(書くときだけ見る)。"""
     out = []
@@ -182,8 +205,8 @@ def check_local(where: str, head: Iterable[str], body: str) -> list[Finding]:
 def check_page_path(path: str, config: dict) -> list[str]:
     parts = path[len(BUNDLE) + 1:-3].split("/")
     problems = [p for p in (name_problem(name, config["max_name_length"]) for name in parts) if p]
-    if len(parts) < 2 or len(parts) > 4:
-        problems.append("ページは `<scope>/<名前>`、`<scope>/<話題>/<名前>` のように、scope のフォルダの下に置く(深さは 4 段まで)")
+    if len(parts) < 2 or len(parts) > DEPTH_MAX:
+        problems.append(f"ページは `<scope>/<名前>`、`<scope>/<話題>/<名前>` のように、scope のフォルダの下に置く(深さは {DEPTH_MAX} 段まで)")
     if parts[0] == RAW:
         problems.append("raw/ は根拠の置き場所で、ページは置けない")
     if parts[-1] in ("index", "log"):
@@ -196,7 +219,7 @@ def check_page_path(path: str, config: dict) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def check_page(path: str, text: str, exists: Callable[[str], bool], config: dict, now: datetime, published: bool = False) -> list[Finding]:
-    """1 ページを点検する。published は、すでに main にあるもの(直しようの無い日時のずれを、警告にとどめる)。"""
+    """1 ページを点検する。published は、すでに main にあるもの(ページを直しても無くせない食い違いを、警告にとどめる)。"""
     where = short(path)
     try:
         return _check_page(where, path, text, exists, config, now, published)
@@ -210,7 +233,8 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     def error(message: str) -> None:
         out.append(Finding(ERROR, where, message))
 
-    for problem in check_page_path(path, config):
+    misplaced = check_page_path(path, config)
+    for problem in misplaced:
         error(problem)
     if len(text.encode("utf-8")) > MAX_PAGE_BYTES or max(map(len, text.split("\n"))) > MAX_LINE:
         return [*out, Finding(ERROR, where, f"ページが大きすぎて読めない({MAX_PAGE_BYTES // 1024} KB、1 行 {MAX_LINE} 文字まで)")]
@@ -222,6 +246,9 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
             return [*out, Finding(WARN, where, "frontmatter が無いので、ページとして扱わない")]
         error(f"frontmatter を読めない: {e}")
         return out
+    # ほかの道具の項目は、page では直せない。そこを理由に、ほかの直しまで止めない
+    others = {k: v for k, v in doc.fields.items() if not (k in pages.PAGE_ORDER or k.startswith(X))}
+    out += check_hidden(where, Doc({k: v for k, v in doc.fields.items() if k not in others}, doc.body), hint=not published) + check_hidden(where, Doc(others), WARN)
     kind = text_of(doc.get("type"))
     if not kind:
         return [*out, Finding(WARN, where, "type が無いので、ページとして扱わない")]
@@ -245,6 +272,9 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
         error(f"タグが多すぎる({config['max_tags']} 個まで)")
     if len(strings_of(doc.get(X_KEYWORDS))) > config["max_keywords"]:
         error(f"keywords が多すぎる({config['max_keywords']} 個まで)")
+    # keywords だけの直しは、審査を通らない。文章を入れる場所にしない
+    if any(len(word) > KEYWORD_MAX or re.search(r"[。\n]", word) for word in strings_of(doc.get(X_KEYWORDS))):
+        error(f"keywords に、文か長すぎる語がある(1 つ {KEYWORD_MAX} 文字まで、「。」は付けない)。探すときに打つ語だけにする")
 
     status = text_of(doc.get("status"))
     if status not in STATUSES:
@@ -252,6 +282,8 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     out += _check_trust(where, doc, status, config, now, published)
     out += _check_successor(where, path, doc, status, exists)
     if status == "deprecated":
+        if published:  # 決まりに合う場所へ移した後に、元の場所に残る案内
+            out = [f._replace(level=WARN, message=f"{f.message}。移した後の案内で、要らなければ、管理者が wiki_admin.py purge で消す") if f.message in misplaced else f for f in out]
         out += _check_links(where, path, doc.body, exists)
         return out
 
@@ -260,8 +292,10 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", text_of(doc.get(X_CREATED))):
         error(f"{X_CREATED} は YYYY-MM-DD で書く")
     valid = doc.get(X_VALID_DAYS)
-    if valid is not None and (not isinstance(valid, int) or isinstance(valid, bool) or not 1 <= valid <= config["valid_days"]):
-        error(f"valid_days は 1〜{config['valid_days']} の数字で書く")
+    days = isinstance(valid, int) and not isinstance(valid, bool) and valid >= 1
+    if valid is not None and not (days and valid <= config["valid_days"]):
+        # 設定の上限を後から下げただけなら、読むときに小さい方を使うので、ページは直さなくてよい
+        out.append(Finding(WARN if published and days else ERROR, where, f"valid_days は 1〜{config['valid_days']} の数字で書く"))
     out += _check_sources(where, doc, exists)
     out += _check_body(where, doc, title, config)
     out += _check_links(where, path, doc.body, exists)
@@ -305,7 +339,8 @@ def _check_trust(where: str, doc: Doc, status: str, config: dict, now: datetime,
     if status in ("draft", "stable"):
         expected, stale_after = pages.expected_status(doc, config)
         if status != expected:
-            out.append(Finding(ERROR, where, f"status が記録と合わない(記録から決まるのは {expected})"))
+            # 設定の min_verifications を後から変えただけなら、読むときに記録から決め直すので、ページは直さなくてよい
+            out.append(Finding(WARN if published and pages.counted(doc) else ERROR, where, f"status が記録と合わない(記録から決まるのは {expected})"))
         elif expected == "stable" and doc.get("stale_after") is None:
             out.append(Finding(ERROR, where, "stable なのに stale_after が無い"))
         if doc.get("stale_after") is not None and parse_time(doc.get("stale_after"), date_ok=True) is None:
@@ -351,6 +386,11 @@ def _check_sources(where: str, doc: Doc, exists: Callable[[str], bool]) -> list[
     return out
 
 
+def _place(text: str, found: str) -> str:
+    """見つけたものが、題名(本文の 1 行目)と本文のどちらにあるか。"""
+    return "題名" if found in text.split("\n", 1)[0] else "本文"
+
+
 def _check_body(where: str, doc: Doc, title: str, config: dict) -> list[Finding]:
     out: list[Finding] = []
     body = doc.body.strip("\n")
@@ -370,23 +410,23 @@ def _check_body(where: str, doc: Doc, title: str, config: dict) -> list[Finding]
         out.append(Finding(ERROR, where, f"⚠️ 矛盾 が多すぎる({count} 件。{config['max_contradictions']} 件まで)"))
     for mark in ("△", "▲"):
         if mark in text:
-            out.append(Finding(ERROR, where, f"推定の印({mark})がある。裏取りの無いことは書かない"))
+            out.append(Finding(ERROR, where, f"{_place(text, mark)}に、推定の印({mark})がある。裏取りの無いことは書かない。{AS_CODE}"))
     ids, cited = set(pages.source_ids(doc)), pages.cited_ids(body)
     if not cited:
         out.append(Finding(ERROR, where, "根拠の脚注 [^id] が 1 つも無い"))
     for sid in cited:
         if sid not in ids:
-            out.append(Finding(ERROR, where, f"脚注 [^{sid}] に当たる根拠が無い"))
+            out.append(Finding(ERROR, where, f"{_place(text, f'[^{sid}]')}の脚注 [^{sid}] に当たる根拠が無い。{AS_CODE}"))
     return out
 
 
 def _check_links(where: str, path: str, body: str, exists: Callable[[str], bool]) -> list[Finding]:
     out: list[Finding] = []
     text = pages.prose(body)
-    if pages.WIKILINK_RE.search(text):
-        out.append(Finding(ERROR, where, "[[リンク]] の形は使わない。[表示](/common/build/foo.md) と書く"))
-    if pages.REFERENCE_LINK_RE.search(text):
-        out.append(Finding(ERROR, where, "[表示][名前] の形のリンクは使わない。[表示](/common/build/foo.md) と書く"))
+    for pattern, shape in ((pages.WIKILINK_RE, "[[リンク]]"), (pages.REFERENCE_LINK_RE, "[表示][名前]")):
+        m = pattern.search(text)
+        if m:
+            out.append(Finding(ERROR, where, f"{_place(text, m.group(0))}に、{shape} の形のリンクがある({one_line(m.group(0))[:40]})。リンクは [表示](/common/build/foo.md) と書く。{AS_CODE}"))
     for target in pages.links_in(body):
         resolved = pages.resolve(path, target)
         if resolved is None:
@@ -407,10 +447,13 @@ def check_evidence(path: str, text: str, config: dict, now: datetime, published:
     out = check_text(where, text, hint=not published)
     if not pages.EVIDENCE_RESOURCE_RE.match(path[len(BUNDLE):]):
         out.append(Finding(ERROR, where, "根拠の置き場所が raw/<年>/<月>/<日>/<名前>.md になっていない"))
+    if len(path.rsplit("/", 1)[-1]) > config["max_name_length"] + len("-1a2b3c4d.md"):  # 長いと、Windows で取り出せない
+        out.append(Finding(WARN if published else ERROR, where, f"根拠の名前が長すぎる({config['max_name_length']} 文字まで)"))
     try:
         doc = Doc.parse(text)
     except YamlError as e:
         return [*out, Finding(ERROR, where, f"frontmatter を読めない: {e}")]
+    out += check_hidden(where, doc, WARN if published else ERROR, hint=not published)  # 公開済みの根拠は、直しようが無い
     if text_of(doc.get("type")) != EVIDENCE_TYPE:
         out.append(Finding(ERROR, where, f"根拠の type は {EVIDENCE_TYPE}"))
     if not text_of(doc.get("title")):
@@ -482,7 +525,7 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False) -
     for path in tree.paths():
         same = lowered.setdefault(path.lower(), path)
         if same != path:
-            out.append(Finding(ERROR, short(path), f"大文字と小文字だけが違う {short(same)} がある(Windows で両方を置けない)"))
+            out.append(Finding(ERROR, short(path), f"大文字と小文字だけが違う {short(same)} がある(Windows で両方を置けない)。管理者が、要らない方を wiki_admin.py purge で消す"))
         parts = path.split("/")
         broken = [p for p in parts if re.search(r'[<>:"\\|?*\x00-\x1f]|[ .]$', p) or p.split(".")[0].lower() in WINDOWS_RESERVED]
         if not path.isprintable():
@@ -533,7 +576,7 @@ def errors(findings: list[Finding]) -> list[Finding]:
 
 
 def render(findings: list[Finding]) -> str:
-    order = {ERROR: 0, WARN: 1, INFO: 2}
+    order = {ERROR: 0, WARN: 1}
     lines = [f"{f.level:<5}  {one_line(f.where)}  {one_line(f.message)}" for f in sorted(findings, key=lambda f: (order[f.level], f.where))]
     counts = {level: sum(1 for f in findings if f.level == level) for level in order}
     return "\n".join([*lines, *([""] if lines else []), f"エラー {counts[ERROR]} 件 / 警告 {counts[WARN]} 件"])

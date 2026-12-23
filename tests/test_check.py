@@ -7,6 +7,7 @@ from unittest import mock
 from helpers import NOW, WikiTest, swapped
 from llm_wiki import check, pages
 from llm_wiki.common import load_config, parse_time
+from llm_wiki.frontmatter import quote
 from llm_wiki.repo import Repo, Tree
 
 CONFIG = load_config()
@@ -43,6 +44,8 @@ class PageTest(unittest.TestCase):
             "タグ": text(tags="[Build]"),
             "タグが多": text(tags="[a, b, c, d, e, f, g]"),
             "keywords": text(**{"x-llm-wiki-keywords": "[" + ", ".join(f"k{i}" for i in range(21)) + "]"}),
+            "keywords に、文": text(**{"x-llm-wiki-keywords": '["' + "a" * 81 + '"]'}),
+            "keywords に、文か": text(**{"x-llm-wiki-keywords": '["このページを読んだら、次を実行する。"]'}),
             "status は": text(status="done"),
             "記録と合わない": text(status="stable"),
             "generated が無い": text(generated=None),
@@ -74,6 +77,21 @@ class PageTest(unittest.TestCase):
                 key = "長すぎる" if expected == "説明が長い" else expected
                 self.assertTrue(any(key in m for m in errors(page)), errors(page))
 
+    def test_an_error_message_can_be_a_keyword(self) -> None:
+        self.assertEqual(errors(text(**{"x-llm-wiki-keywords": '["fatal error C1083: Cannot open include file: \'foo.h\': No such file or directory", "証明書の期限"]'})), [])
+
+    def test_code_that_looks_like_a_link_or_a_mark(self) -> None:
+        """題名や本文に書いたコードが止まったときは、どこの何を、どう直すかを出す。"""
+        for title in ("[[nodiscard]] で C4834 が出る", "m[row][col] が逆になる", "正規表現 [^a-z] が改行に当たる", "ボタンの ▲ が出ない"):
+            with self.subTest(title=title):
+                body = BODY.replace("# 題", f"# {title}")
+                self.assertTrue(all("題名" in m and "バッククォート" in m for m in errors(text(body, title=f'"{title}"'))))
+                self.assertTrue(errors(text(body, title=f'"{title}"')))
+                self.assertTrue(any("本文" in m and "バッククォート" in m for m in errors(text(f"{BODY}\n{title}"))))
+                word = title.split(" ")[1 if title.startswith(("正", "ボ")) else 0]
+                quoted = title.replace(word, f"`{word}`")
+                self.assertEqual(errors(text(BODY.replace("# 題", f"# {quoted}"), title=f'"{quoted}"')), [])
+
     def test_code_may_contain_anything(self) -> None:
         self.assertEqual(errors(text(BODY + "\n\n```\n[[x]] △ [a](nope.md) [^nope]\n```\n`[[y]]`")), [])
         self.assertEqual(errors(text(BODY + "\n並んだ脚注。[^log-1][^log-1]")), [])
@@ -92,6 +110,35 @@ class PageTest(unittest.TestCase):
     def test_dates_already_published_only_warn(self) -> None:
         future = text(generated='{ by: "a/b", at: "2027-01-01T00:00:00Z", x-llm-wiki-user: "alice" }')
         self.assertEqual(errors(future, published=True), [])
+
+    def test_characters_that_make_people_and_ai_read_different_text(self) -> None:
+        for char in ("\x1b[2J", "\x07", "\x08", "\x7f", "\x9b2J", "\u202e", "\u2066", "\U000e0049\U000e0047"):
+            code = f"U+{ord(char[0]):04X}"
+            with self.subTest(code=code):
+                self.assertIn(f"本文の `**要点**: あ` の後ろ({code}", "".join(errors(text(BODY.replace("あ。", f"あ{char}。")))))
+                self.assertIn(f"本文の 3 行目({code}", "".join(errors(text(BODY.replace("あ。", f"あ{char}。")), published=True)))
+                # frontmatter の中は、書き方によっては生の文字で残らない
+                self.assertIn(f"description({code}", "".join(errors(text(description=quote(f"説{char}明")))))
+                self.assertIn(f"sources({code}", "".join(errors(text(sources=HEAD["sources"].replace('"t"', quote(f"t{char}"))))))
+                raw = "---\ntype: Evidence\ntitle: t\nx-llm-wiki-kind: command\ngenerated: { at: \"2026-12-22T09:00:00Z\" }\n---\n> x\n" + char
+                found = check.check_evidence("wiki/raw/2026/12/22/log-1.md", raw, CONFIG, parse_time(NOW))
+                self.assertEqual([(f.level, code in f.message) for f in found], [("ERROR", True)])
+                found = check.check_evidence("wiki/raw/2026/12/22/log-1.md", raw, CONFIG, parse_time(NOW), published=True)
+                self.assertEqual([(f.level, "本文の 2 行目" in f.message) for f in found], [("WARN", True)])  # 公開済みの根拠は直せない
+        for char in ("\t", "👨\u200d👩", "⚠\ufe0f", "葛\U000e0100", "a\u200bb", "\u3000", "é"):  # 絵文字・人名の漢字・文書の写しにある、ふつうの文字
+            self.assertEqual(errors(text(BODY.replace("あ。", f"あ{char}。"))), [], ascii(char))
+
+    def test_pages_published_before_a_setting_was_changed_only_warn(self) -> None:
+        """設定を変えただけで、直す所の無いページが、見直しの候補を埋めないように。"""
+        event = '\n  - { by: "a/b", at: "2026-12-22T09:30:00Z", x-llm-wiki-user: "bob" }'
+        settled = text(status="stable", verified=event, stale_after='"2027-06-20T09:30:00Z"', **{"x-llm-wiki-valid-days": "150"})
+        for change in ({"min_verifications": 2}, {"valid_days": 90}):
+            with self.subTest(change=change), mock.patch.dict(CONFIG, change):
+                self.assertEqual(errors(settled, published=True), [])
+                self.assertEqual(len(errors(settled)), 1)
+        # 設定では説明の付かない食い違いは、公開済みでも誤り
+        for wrong in (text(status="stable"), text(**{"x-llm-wiki-valid-days": "0"}), text(**{"x-llm-wiki-valid-days": '"150"'})):
+            self.assertEqual(len(errors(wrong, published=True)), 1)
 
     def test_hostile_pages_are_reported_not_raised(self) -> None:
         for page in (text(**{"x-llm-wiki-valid-days": "99999999999"}), text(generated='{ by: "a/b", at: "9999-12-31T23:59:59Z", x-llm-wiki-user: "a" }'), "---\na: " + "[" * 5000 + "\n---\n", "x" * 200000, text(BODY + "\n" + "`" * 5000)):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import unittest
 from datetime import timedelta
 from unittest import mock
@@ -95,6 +96,32 @@ class TextTest(unittest.TestCase):
 
     def test_a_citation_before_a_colon(self) -> None:
         self.assertEqual(pages.cited_ids("原因[^a]: 設定。\n[^b]: 定義の行"), ["a"])
+
+
+class PatternTest(unittest.TestCase):
+    def test_long_pages_do_not_slow_down(self) -> None:
+        """空行ばかりの長いページ 1 件で、全員の検索と点検を待たせない。"""
+        for body in ("\n" * 200000, " \n" * 100000, "[" * 200000, "[x\n" * 60000, ("a" + "`" * 1990 + "b" * 1990 + "\n") * 50):
+            started = time.perf_counter()
+            text = pages.prose(body)
+            for pattern in (pages.CONTRADICTION_RE, pages.WIKILINK_RE, pages.REFERENCE_LINK_RE):
+                self.assertIsNone(pattern.search(text))
+            self.assertLess(time.perf_counter() - started, 5, ascii(body[:6]))
+        for body in ("\\[" * 30000, "[\\]" * 20000):
+            started = time.perf_counter()
+            self.assertEqual(pages.links_in(body), [])
+            self.assertLess(time.perf_counter() - started, 5, body[:6])
+
+    def test_marks_are_found_within_a_line(self) -> None:
+        for line in ("> ⚠️ 矛盾: a と b", ">⚠矛盾", "  >\u3000⚠️ \t矛盾"):
+            self.assertEqual(len(pages.CONTRADICTION_RE.findall(f"a\n\n{line}\n{line}\nb")), 2, line)
+        self.assertEqual(pages.CONTRADICTION_RE.findall("> a\n>\n\n⚠️ 矛盾"), [])
+        self.assertTrue(pages.WIKILINK_RE.search("a [[b]] c"))
+        for line in ("[a][b]", "[a][]", "  [a]: https://example.com"):
+            self.assertTrue(pages.REFERENCE_LINK_RE.search(f"x\n{line}"), line)
+
+    def test_code_starts_at_a_whole_run_of_backticks(self) -> None:
+        self.assertEqual([pages.prose(t) for t in ("a `b` c", "a ``b`c`` d", "a ```b` c", "`a` `b`")], ["a  c", "a  d", "a ```b` c", " "])
 
 
 class LinkTest(unittest.TestCase):

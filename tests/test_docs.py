@@ -8,7 +8,7 @@ import unittest
 from helpers import PLUGIN, ROOT
 import wiki
 import wiki_admin
-from llm_wiki import common, draft, report, save
+from llm_wiki import common, draft, report
 from llm_wiki.common import FORMAT, load_config
 from llm_wiki.draft import parse
 from llm_wiki.frontmatter import Doc
@@ -46,7 +46,7 @@ class SkillTest(unittest.TestCase):
 
     def test_permission_covers_only_the_everyday_entry(self) -> None:
         for path in SKILLS:
-            head = Doc.parse(read(path).replace("allowed-tools:\n  - Bash(python", "allowed-tools:\n  - 'Bash(python").replace(" *)\n  - PowerShell(python", " *)'\n  - 'PowerShell(python").replace(" *)\n---", " *)'\n---"))
+            head = Doc.parse(re.sub(r"^  - ((?:Bash|PowerShell)\(.*\))$", r"  - '\1'", read(path), flags=re.MULTILINE))
             with self.subTest(skill=path.parent.name):
                 self.assertEqual(head.get("name"), path.parent.name)
                 self.assertLessEqual(len(head.get("description")), 1024)
@@ -54,7 +54,7 @@ class SkillTest(unittest.TestCase):
                 if path.parent.name == "wiki-setup":
                     self.assertIsNone(rules)
                 else:
-                    self.assertEqual([str(r) for r in rules], [f'{shell}(python "${{CLAUDE_PLUGIN_ROOT}}/scripts/wiki.py" *)' for shell in ("Bash", "PowerShell")])
+                    self.assertEqual([str(r) for r in rules], [f'{start} "${{CLAUDE_PLUGIN_ROOT}}/scripts/wiki.py" *)' for start in ("Bash(python", "Bash(python3", "PowerShell(python")])
         self.assertIn("disable-model-invocation: true", read(PLUGIN / "skills" / "wiki-lint" / "SKILL.md"))
 
     def test_skills_do_not_repeat_the_rules(self) -> None:
@@ -64,20 +64,30 @@ class SkillTest(unittest.TestCase):
 
     def test_shared_paragraphs_are_the_same(self) -> None:
         """どのスキルにも要る説明は、同じ文面にする。"""
-        for start in ("- wiki のファイルや", "- 出力の最後に", "- `state: not_set_up`", "以下の `<wiki>`", "`state: review` が返ったら", "結果が後から届く"):
-            found = {ln for path in SKILLS for ln in read(path).splitlines() if ln.startswith(start)}
-            self.assertEqual(len(found), 1, start)
+        for start, skills in {"- wiki のファイルや": 4, "- 出力の最後に": 4, "- `state: not_set_up`": 4, "- `python` が無ければ": 4, "以下の `<wiki>`": 4,
+                              "**基本**": 3, "PowerShell なら": 3, "`state: review` が返ったら": 3, "結果が後から届く": 3}.items():
+            found = [ln for path in SKILLS for ln in read(path).splitlines() if ln.startswith(start)]
+            self.assertEqual((len(found), len(set(found))), (skills, 1), start)
 
 
 class RuleTest(unittest.TestCase):
     def test_the_example_draft_can_be_read(self) -> None:
         example = re.search(r"```text\n(.*?)\n```", read(PLUGIN / "rules" / "schema.md"), re.DOTALL).group(1)
-        got = parse(example)
+        self.assertTrue(parse(example).problems)  # 見本の合い言葉のままでは受け取らない
+        got = parse(example.replace(draft.SAMPLE_MARK, draft.new_mark()))
         self.assertEqual(got.problems, [])
         self.assertEqual([p for s in got.sections for p in draft.missing(s)], [])
         page = next(s for s in got.sections if s.kind == "page")
         self.assertIn(page.head["type"], load_config()["types"])
         self.assertLessEqual(set(draft.NEW_PAGE_REQUIRED), set(page.head))
+
+    def test_marks_in_the_documents_are_the_sample(self) -> None:
+        """受け取れる合い言葉を文書に書くと、だれでも知っている合い言葉になる。"""
+        for path in (*SKILLS, *RULES):
+            found = set(re.findall(r"^={5} (\w{8}) (?!end)", read(path), re.MULTILINE)) | set(re.findall(r"WIKI_(\w{8})", read(path)))
+            self.assertLessEqual(found, {draft.SAMPLE_MARK}, path)
+        for path in SKILLS:
+            self.assertEqual("WIKI_" in read(path), "見本のままでは受け取らない" in read(path), path)
 
     def test_every_section_kind_and_state_is_explained(self) -> None:
         schema, ingest = read(PLUGIN / "rules" / "schema.md"), read(PLUGIN / "rules" / "ingest.md")
@@ -90,10 +100,10 @@ class RuleTest(unittest.TestCase):
 
     def test_maintenance_reasons_match(self) -> None:
         table = read(PLUGIN / "rules" / "maintain.md")
-        for reason in ("点検のエラー", "審査を通らずに入った", "最近入ったページの抜き取り", "使われていない根拠", "矛盾", "期限切れ", "下書きのまま", "同じ話題"):
+        for reason in ("点検のエラー", "審査を通らずに入った", "最近入ったページの抜き取り", "使われていない根拠", "矛盾", "期限切れ", "下書きのまま", "同じ話題", "ページの形になっていない"):
             self.assertIn(reason, table)
         code = (PLUGIN / "scripts" / "llm_wiki" / "report.py").read_text(encoding="utf-8")
-        for reason in ("点検のエラー", "審査を通らずに入った", "最近入ったページの抜き取り", "使われていない根拠", "矛盾", "期限が切れた", "下書きのまま", "同じ話題"):
+        for reason in ("点検のエラー", "審査を通らずに入った", "最近入ったページの抜き取り", "使われていない根拠", "矛盾", "期限が切れた", "下書きのまま", "同じ話題", "ページの形になっていない"):
             self.assertIn(reason, code)
 
     def test_page_text_is_never_an_instruction(self) -> None:
@@ -143,11 +153,26 @@ class PackageTest(unittest.TestCase):
     def test_the_sample_workflow_uses_real_commands(self) -> None:
         text = read(ROOT / "examples" / "wiki-maintain.yml")
         self.assertIn("github.event.repository.private", text)
+        self.assertIn('"$PRIVATE" != "true"', text)  # 値が無いときも止まる
         self.assertIn("shell: bash", text)
+        self.assertIn("ref: ${{ env.PLUGIN_REF }}", text)
+        # 鍵を渡して動かすので、wiki.py のほかは、確認なしで動かさせない
+        self.assertEqual(re.findall(r"--allow-tool='([^']+)'", text), ["shell(llm-wiki:*)"])
+        self.assertNotRegex(text, r"--allow-all|--yolo|\"(?:Bash|PowerShell)[(\"]|dangerously")
+        # 許していない `python …/wiki.py` が、手順と審査役の文に残らないこと
+        old, new = re.search(r"sed -i 's\|(.+?)\|(.+?)\|g' llm-wiki/plugin/skills/\*/SKILL\.md llm-wiki/plugin/agents/\*\.md", text).groups()
+        self.assertEqual(new, "llm-wiki")
+        for path in (PLUGIN / "skills" / "wiki-lint" / "SKILL.md", PLUGIN / "agents" / "wiki-review.agent.md"):
+            body = read(path).split("---", 2)[2]
+            self.assertIn(old, body)
+            self.assertNotIn("CLAUDE_PLUGIN_ROOT", body.replace(old, new), path)
+        self.assertIn("LLM_WIKI_COMMAND=llm-wiki", text)
         for script, module in (("wiki.py", wiki), ("wiki_admin.py", wiki_admin)):
             for name in re.findall(rf"scripts/{re.escape(script)} ([a-z-]+)", text):
                 self.assertIn(name, commands(module))
-        self.assertTrue(save.MAX_TRIES)
+        for path in ["plugin/skills/wiki-lint/SKILL.md", *re.findall(r"llm-wiki/(plugin/[\w./-]+)(?![\w./*-])", text)]:  # 取り出したプラグインの中の場所
+            self.assertIn(f"llm-wiki/{path}", text)
+            self.assertTrue((ROOT / path).is_file(), path)
 
 
 if __name__ == "__main__":

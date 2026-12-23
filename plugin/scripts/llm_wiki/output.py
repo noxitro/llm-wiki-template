@@ -7,7 +7,7 @@ import secrets
 import sys
 from typing import Iterable
 
-from .common import home, one_line, read_json, write_json
+from .common import home, one_line, read_json, reveal, write_json
 
 # Copilot CLI は 20,480 バイト、Claude Code は約 30,000 文字を超えると、そのまま見せない
 PART_BYTES = 16000
@@ -50,7 +50,8 @@ def emit(text: str, part: int = 1, again: str = "", notes: Iterable[str] = ()) -
     notes は、ほかの書き込みがどうなったかなど、このとき 1 回しか出ない知らせ。text に混ぜると、
     次に続きを読むときに切れ目がずれて、間の行がどこにも出ない。分けずに、頼まれた部に付ける。
     """
-    parts = split_parts(text.strip("\n"))
+    # 点検を通らずに入ったページもあるので、出すときにも、画面を書き換える文字と目に見えない文字を、見える形に替える
+    parts = split_parts(reveal(text.strip("\n")))
     part = min(max(part, 1), len(parts))
     told = _told(notes)
     # 返事は 1 行目の state で決まるので、後ろに付ける

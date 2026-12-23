@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import ContextManager, Iterable
 
 from .apply import TEXT_OPS, Applier, Outcome, Unreadable
-from .check import check_evidence, check_page, errors
+from .check import ERROR, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, FORMAT, INDEX, X_FORMAT, WikiError, one_line, read_json, remove_file, short, write_json
 from .frontmatter import Doc, YamlError
 from .repo import Busy, Repo, Tree, file_lock, is_page
@@ -45,7 +45,7 @@ def wiki_format(tree: Tree) -> int:
 class Outbox:
     def __init__(self, repo: Repo) -> None:
         self.repo = repo
-        self.dir = repo.dir / "outbox"
+        self.dir = repo.outbox
 
     def load(self) -> list[dict]:
         """入れた順。読めないファイルと、取り消しの途中で止まって消せずに残ったものは飛ばす。"""
@@ -133,7 +133,7 @@ def remember_lost(repo: Repo, change: dict) -> None:
 
 
 def names_of(change: dict) -> str:
-    return ", ".join(short(op["path"]) for op in change["ops"])
+    return ", ".join(dict.fromkeys(short(op["path"]) for op in change["ops"]))
 
 
 class Result:
@@ -158,7 +158,8 @@ class Result:
         out: list[str] = []
         for change, outcome in self.published:
             if change["id"] != skip:
-                out += [] if outcome.dropped else [f"前に出せなかった分を出した: {names_of(change)}"]
+                went = [op for op in change["ops"] if op not in outcome.dropped]
+                out += [f"前に出せなかった分を出した: {names_of({'ops': went})}"] if went else []
                 out += outcome.notes
         return out + self.troubles(skip)
 
@@ -190,7 +191,12 @@ def refused_hint(change: dict) -> str:
 def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: datetime) -> dict[str, list]:
     """変えたページと足した根拠の、点検のエラー。パスごと。"""
     out: dict[str, list] = {}
+    before_lower = {p.lower(): p for p in before.paths()} if outcome.created else {}
     for path in outcome.touched:
+        twin = before_lower.get(path.lower(), path) if path in outcome.created else path
+        if twin != path:  # 移しても、元の場所に案内が残るので、Windows で両方を置けなくなる
+            out[path] = [Finding(ERROR, short(path), f"大文字と小文字だけが違う {short(twin)} がある。大文字と小文字のほかも違う、別の名前にする")]
+            continue
         text = after.read(path)
         # 使えない名前のページは、is_page に当たらない。新しく書いたものは、それでも点検に通す
         if text is None or not (is_page(path) or path in outcome.rewritten or path in outcome.created):
@@ -228,7 +234,7 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
         give_up = more
 
 
-VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "init": "始める", "purge": "中身を消す"}
+VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "init": "始める", "purge": "消す"}
 
 
 def message(change: dict, outcome: Outcome) -> str:
@@ -238,7 +244,7 @@ def message(change: dict, outcome: Outcome) -> str:
     if len(ops) > 1:
         lines += [*(f"- {VERBS[op['op']]}: {short(op['path'])}" for op in ops), ""]
     if outcome.dropped:
-        lines += [f"記録は足さず、根拠だけを残した: {', '.join(map(short, outcome.dropped))}", ""]
+        lines += [f"今のページに合わず、入れなかった操作: {', '.join(VERBS[op['op']] + ' ' + short(op['path']) for op in outcome.dropped)}", ""]
     reviewed = "not-needed" if not outcome.needs_review else f"pass {change['reviewer']}" if change.get("reviewer") else "none"
     return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"Wiki-Review: {reviewed}"]) + "\n"
 
@@ -433,6 +439,11 @@ def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, 
     return back
 
 
+def left_on_pc(repo: Repo) -> str:
+    """取り消した分の中身は、どこからも辿れない形で、手元の git に残る。今ほかのセッションが読んでいるページもその形なので、消さずに伝える。"""
+    return f"中身の写しは、この PC の `~/.llm-wiki/{repo.dir.name}/` に残る。鍵などで、それも消したいなら、書きかけも出していない書き込みも無いことを `status` で確かめて、人がこのフォルダを消す(次に使うときに作り直す)"
+
+
 def back_notes(back: list[dict]) -> list[str]:
     """取り消した書き込みの上に重ねてあった分が、どうなったか。"""
     return [f"この上に重ねて書いた {c['draft']['id']}({names_of(c)})は、公開せずに下書きに戻した。wiki-ingest スキルで `save --id {c['draft']['id']}` を動かして直すか、`discard {c['draft']['id']}` で消す"
@@ -513,14 +524,15 @@ def is_published(repo: Repo, number: str) -> bool:
                 and repo.log("-n1", "--format=%H", "--extended-regexp", f"--grep=^Wiki-Change: ([0-9]+-)?{number}$", tip).strip())
 
 
-def refresh(repo: Repo, config: dict, now: datetime, latest: bool = False) -> list[str]:
+def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = False) -> list[str]:
     """探す・読む前に、最新を取り込み、出せていなかった分を出す。待たせないよう、だめなら手元の分で続ける。
 
+    send は、その人が登録している wiki か。登録を外した後なら、残っている分があっても出さず、取り込むだけにする。
     latest なら、少し前に取り込んだばかりでも、もう一度取り込む。
     """
     repo.ensure_clone()
     state = repo.state()
-    waiting = any(not c.get("held") for c in Outbox(repo).load())
+    waiting = send and any(not c.get("held") for c in Outbox(repo).load())
     # 時計が戻った PC で、いつまでも待ち続けない
     if 0 < float(state.get("retry_after") or 0) - time.time() <= RETRY_SECONDS or (not latest and repo.fresh(config["fetch_interval_seconds"]) and not waiting):
         return []

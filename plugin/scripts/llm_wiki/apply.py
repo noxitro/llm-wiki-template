@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Iterable
 
 from . import pages
-from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_SEEN, X_UNUSED,
+from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_SEEN, X_UNUSED,
                      X_USER, X_VALID_DAYS, X_WITH, WikiError, format_time, is_evidence, parse_time, resource_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, run_git
@@ -45,6 +45,7 @@ class Conflict(Exception):
         self.path = path
         self.target = target or path
         self.kind = ""  # ぶつかった操作の種類
+        self.done = False  # 移す・まとめる先が同じで、ほかの人がもう済ませていた
 
     def describe(self) -> str:
         return f"{short(self.path)}: {REASONS[self.reason]}" + (f"(今の場所: {short(self.target)})" if self.target != self.path else "")
@@ -66,7 +67,7 @@ class Outcome:
         self.evidence: list[str] = []
         self.conflicts: list[Conflict] = []
         # 送り直しで外した操作(確かめた記録と、見直した印)
-        self.dropped: list[str] = []
+        self.dropped: list[dict] = []
         # 送り直しで、文章が入らなかった。片方のページだけを入れると、ページの間で移した事実が消えるので、変更の全部を入れない
         self.unfit = False
         self.notes: list[str] = []
@@ -122,6 +123,8 @@ class Applier:
         self.lost = lost or {}
         self.outcome = Outcome()
         self.evidence = {pages.stem_of(e["path"]): e for e in change.get("evidence", [])}
+        # この変更の page が直す前の、文章の指紋
+        self.before: dict[str, str] = {}
         # まとめるために廃止するページの根拠は、残す方のページから引用できる
         self.borrowed: dict[str, dict] = {}
         for op in change["ops"]:
@@ -140,6 +143,7 @@ class Applier:
                 getattr(self, "_" + op["op"])(op)
             except Conflict as c:
                 c.kind = op["op"]
+                c.done = c.reason == "moved" and bool(op.get("to")) and self._live(op["to"]) == c.target
                 if self.deferred and op["op"] not in TEXT_OPS:
                     self._leave(op, c)
                     continue
@@ -185,7 +189,9 @@ class Applier:
         if text_of(doc.get("status")) == "deprecated":
             target = self._live(path)
             raise Conflict("moved" if target != path else "gone", path, target)
-        if op.get("read") is not None and op["read"] != text_mark(doc):
+        # 同じ変更の page が先に当たっていれば、確かめた・見直したのは、その前の文章
+        now = self.before.get(path) if op["op"] in ("verify", "seen") else None
+        if op.get("read") is not None and op["read"] != (now or text_mark(doc)):
             raise Conflict("text", path)
         return doc
 
@@ -237,6 +243,8 @@ class Applier:
     def _finish(self, path: str, doc: Doc, base: dict | None = None) -> None:
         """使っている根拠・状態・脚注を、本文と記録から作り直して書く。"""
         entries = [e for e in (self._entry(i, doc, base) for i in pages.used_ids(doc)) if e]
+        # 点検を通らずに入った根拠の題名に、目に見えない文字があることがある(新しい根拠なら、根拠の点検で止まる)
+        entries = [{k: HIDDEN_RE.sub(" ", v) if k == "title" and isinstance(v, str) else v for k, v in e.items()} for e in entries]
         doc.set("sources", entries or None)
         used = {text_of(e.get("resource")) for e in entries}
         doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in used] or None)
@@ -247,7 +255,7 @@ class Applier:
 
     def _leave(self, op: dict, conflict: Conflict) -> None:
         """確かめた記録は諦め、根拠だけを、今あるページに置いておく。見直しの作業が拾う。"""
-        self.outcome.dropped.append(op["path"])
+        self.outcome.dropped.append(op)
         stems = [i for i in op.get("evidence") or [] if i in self.evidence]
         placed = ""
         # 移すのを取りやめたページなら、移す前の場所に置く。移した先には、別の話のページがあるかもしれない
@@ -258,7 +266,8 @@ class Applier:
                 self._write(target, doc)
                 placed = f"、根拠だけを {short(target)} に置いた"
                 break
-        self.outcome.notes.append(f"{short(op['path'])}: 今のページに合わせられなかったので、この分は入れず{placed or 'に終えた'}")
+        what = {"verify": "確かめた記録", "seen": "見直した印"}.get(op["op"], "この分")
+        self.outcome.notes.append(f"{short(op['path'])}: 今のページに合わせられなかったので、{what}は入れず{placed or 'に終えた'}")
 
     def _keep_unused(self, doc: Doc, resources: Iterable[str]) -> None:
         """まだ文章に使われていない根拠として、ページに付ける。"""
@@ -275,6 +284,7 @@ class Applier:
         doc = self._open(op)
         if base is None:
             raise Conflict("exists", path)
+        self.before[path] = text_mark(doc)
         current = snapshot(doc, path, self.tree)
         text = pages.one_sentence_per_line(pages.rewrite_links(op["text"], path, self.tree.__contains__, follow=self._live)) if op.get("text") is not None else base["text"]
         mine = {**base, **op["fields"], "text": text}
@@ -348,8 +358,13 @@ class Applier:
         if op.get("to_read") is not None and op["to_read"] != text_mark(new):
             raise Conflict("text", target)
         unused = strings_of(doc.get(X_UNUSED))
+        # 残す方に書き足した文章には、廃止する方の文章が入っている。まだ確かめられていない文章なら、それを書いた人の確認も数えない
+        inherits = target in self.outcome.rewritten and pages.expected_status(doc, self.config)[0] != "stable"
+        if inherits:
+            new.set("generated", self._signed(new, pages.generated_of(new)[0] or self.now, pages.authors_of(new) | pages.authors_of(doc)))
         if unused:
             self._keep_unused(new, unused)
+        if unused or inherits:
             self._write(target, new)
         self._guide(path, doc, target, text_of(new.get("title")))
         self.outcome.retired.append(path)
@@ -369,7 +384,8 @@ class Applier:
 
     def _seen(self, op: dict) -> None:
         doc = self._open(op)
-        doc.set(X_SEEN, format_time(self.now))
+        if op["path"] not in self.outcome.rewritten:  # 同じ変更で文章を直したなら、新しい文章は、まだ見直していない
+            doc.set(X_SEEN, format_time(self.now))
         # 外すのは、読んだ時に付いていた分だけ。その後に付いた根拠は、まだだれも見ていない
         doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
         self._write(op["path"], doc)

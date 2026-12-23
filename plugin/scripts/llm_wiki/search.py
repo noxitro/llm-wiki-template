@@ -8,6 +8,8 @@ import sqlite3
 import unicodedata
 from collections import Counter
 from datetime import datetime
+from functools import lru_cache
+from itertools import zip_longest
 from pathlib import Path
 from typing import Callable, Iterable, TypeVar
 
@@ -18,11 +20,14 @@ from .repo import Repo, Tree
 
 T = TypeVar("T")
 # 語の分け方や表の形を変えたら上げる(古い索引は作り直す)
-INDEX_VERSION = "2"
+INDEX_VERSION = "3"
 # 列の重さ(題名 / keywords とタグ / description / 本文)
 WEIGHTS = {"title": 10.0, "terms": 8.0, "description": 4.0, "body": 1.0}
 COLUMNS = tuple(WEIGHTS)
-MAX_QUERY_TOKENS = 64
+# 探すのに使う語の数。日本語の文は 2 文字ずつの組になるので、言い換えを 10 個並べても収まるようにしておく
+MAX_QUERY_TOKENS = 200
+# 話題の近さを比べるのに使う語の数
+MAX_TOPIC_TOKENS = 64
 
 _CJK_RANGES = "ぁ-ヿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ々"
 _RUN_RE = re.compile(r"[A-Za-z0-9_]+|[" + _CJK_RANGES + r"]+|[^\W_]+")
@@ -62,9 +67,37 @@ def tokenize(text: str) -> list[str]:
     return out
 
 
+@lru_cache(maxsize=100_000)
+def _stem(word: str) -> str:
+    """英語の語の、複数形や活用の語尾を落とした形。crash・crashes・crashed・crashing は、どれも crash になる。
+
+    語尾の s・ed・ing・e を落とし、y は i に、重なった字は 1 つにするのを、変わらなくなるまでくり返す。英語の語でなくてもよい(同じ語からは、同じ形ができる)。
+    """
+    while not word.endswith("ss"):
+        if word.endswith("s"):
+            new = word[:-1]
+        elif (m := re.search(r"(?:ed|ing)\Z", word[-3:])) and any(c in "aeiouy" for c in word[:-len(m[0])]):
+            new = word[:-len(m[0])]
+        elif word.endswith("e") or word[-1] == word[-2]:
+            new = word[:-1]
+        elif word.endswith("y") and word[-2] not in "aeiou":
+            new = word[:-1] + "i"
+        else:
+            break
+        if len(new) < 3 or new == word:
+            break
+        word = new
+    return word
+
+
+def _with_stems(tokens: list[str]) -> list[str]:
+    """英語の語には、語尾を落とした形(`crash_`)も足す。元の語も残すので、同じ形の語があるページが上に来る。"""
+    return [t for token in tokens for t in ((token, f"{_stem(token)}_") if len(token) > 2 and token.isascii() and token.isalpha() and token not in STOPWORDS else (token,))]
+
+
 def index_tokens(text: str) -> list[str]:
     """索引に入れる語。「鍵」「型」のような 1 字の語でも探せるように、漢字は 1 字ずつも足す。"""
-    return tokenize(text) + [c for run in _RUN_RE.findall(text) if len(run) > 1 for c in _KANJI_RE.findall(run)]
+    return _with_stems(tokenize(text)) + [c for run in _RUN_RE.findall(text) if len(run) > 1 for c in _KANJI_RE.findall(run)]
 
 
 def query_tokens(words: Iterable[str]) -> list[str]:
@@ -73,13 +106,15 @@ def query_tokens(words: Iterable[str]) -> list[str]:
     落とすのは、英語のよくある語と、かなだけの 1〜2 字(助詞や語尾が多く、どこにでも当たる)。「影が」「動か」のような漢字の入った組は残す。
     漢字の熟語も英数字の語も無い「消す」のような質問では、活用が違っても当たるように、漢字 1 字も足す。
     かなだけの質問は、ほかに語が無いので、落とさずに探す。
+    渡された語から 1 つずつ順に取って並べる。上限で切っても、最後に渡されたエラーコードなどが落ちないように。
     """
     words = list(words)
-    every = [t for word in words for t in tokenize(word) if t not in STOPWORDS]
-    kept = [t for t in every if not _KANA_RE.fullmatch(t)]
-    if not any(len(t) > 1 and not _HIRAGANA_RE.search(t) for t in kept):
-        kept += [c for word in words for c in _KANJI_RE.findall(word)]
-    return list(dict.fromkeys(kept or every or [t for word in words for t in tokenize(word)]))[:MAX_QUERY_TOKENS]
+    every = [[t for t in tokenize(word) if t not in STOPWORDS] for word in words]
+    kept = [[t for t in tokens if not _KANA_RE.fullmatch(t)] for tokens in every]
+    if not any(len(t) > 1 and not _HIRAGANA_RE.search(t) for tokens in kept for t in tokens):
+        kept += [_KANJI_RE.findall(word) for word in words]
+    found = next((groups for groups in (kept, every) if any(groups)), [tokenize(word) for word in words])
+    return list(dict.fromkeys(t for row in zip_longest(*map(_with_stems, found)) for t in row if t))
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +265,10 @@ class Index:
     def all(self) -> dict[str, dict]:
         return self._read(lambda: {path: json.loads(meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta != "{}"})
 
+    def unreadable(self) -> list[str]:
+        """ページとして読めないもの(frontmatter か type が無い、壊れている)。検索には出ない。"""
+        return self._read(lambda: [path for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta == "{}"])
+
     def query(self, tokens: list[str], limit: int = -1) -> list[tuple[float, str, dict]]:
         """当たったページを、よく当たった順に(点数, パス, 項目)で返す。limit が負なら全部。"""
         return self._read(lambda: self._query(tokens, limit)) if tokens else []
@@ -276,10 +315,6 @@ class Hit:
         self.label = pages.label(meta["status"], pages.is_stale(meta["stale_after"], now))
         self.via = via
 
-    def as_dict(self) -> dict:
-        out = {"page": short(self.path), "scope": self.scope, "state": self.label, **{k: self.meta[k] for k in ("type", "title", "description", "confidence", "tags")}}
-        return {**out, "found_as": self.via} if self.via else out
-
 
 def _follow(path: str, metas: dict[str, dict]) -> str | None:
     """廃止のページから、代わりのページを辿る。"""
@@ -295,7 +330,7 @@ def _follow(path: str, metas: dict[str, dict]) -> str | None:
 
 def find(index: Index, words: list[str], scope: str | None, config: dict, now: datetime, top: int | None = None) -> tuple[list[Hit], int]:
     """(出すページ, 当たった件数)。common と自分の scope を上に、ほかの scope を下に並べる。"""
-    tokens = query_tokens(words)
+    tokens = query_tokens(words)[:MAX_QUERY_TOKENS]
     if not tokens:
         raise WikiError("探す語が無い(記号だけでは探せない)", state="errors")
     metas = index.all()
@@ -317,8 +352,9 @@ def find(index: Index, words: list[str], scope: str | None, config: dict, now: d
     return kept + far[:limit - len(kept)], len(hits)
 
 
-def render(hits: list[Hit], total: int) -> str:
-    lines = [f"当たり {total} 件" + (f"(上から {len(hits)} 件)" if len(hits) < total else "")]
+def render(hits: list[Hit], total: int, words: Iterable[str] = ()) -> str:
+    lines = ["探す語が長いので、それぞれの先の方だけを使った。短く言い換えると、よく当たる", ""] if len(query_tokens(words)) > MAX_QUERY_TOKENS else []
+    lines += [f"当たり {total} 件" + (f"(上から {len(hits)} 件)" if len(hits) < total else "")]
     for i, h in enumerate(hits, 1):
         parts = [h.label, h.meta["type"], h.meta["confidence"], *(f"#{t}" for t in h.meta["tags"])]
         lines.append(f"{i}. {h.meta['title']} — {short(h.path)}({' / '.join(p for p in parts if p)})")
@@ -344,7 +380,7 @@ def topic_tokens(title: str, keywords: list[str]) -> set[str]:
         tokens = tokenize(word)
         kept = [t for t in tokens if t not in STOPWORDS and not (len(t) == 2 and _HIRAGANA_RE.search(t))]
         seen.update(dict.fromkeys(kept or _KANJI_RE.findall(word) or tokens))
-    return set(list(seen)[:MAX_QUERY_TOKENS])
+    return set(list(seen)[:MAX_TOPIC_TOKENS])
 
 
 def similarity(a: set[str], b: set[str]) -> float:
@@ -357,7 +393,7 @@ def similar(index: Index, title: str, keywords: list[str], config: dict, skip: I
     mine = topic_tokens(title, keywords)
     skipped = set(skip)
     out = []
-    for _, path, meta in index.query(sorted(mine)[:MAX_QUERY_TOKENS], limit=30):
+    for _, path, meta in index.query(sorted(mine), limit=30):
         if path in skipped or meta["status"] == "deprecated":
             continue
         score = similarity(mine, topic_tokens(meta["title"], meta["keywords"]))

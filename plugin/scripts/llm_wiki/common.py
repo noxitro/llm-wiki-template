@@ -54,9 +54,10 @@ MAX_LINE = 4000
 # 時計のずれとして許す、未来の日時
 CLOCK_SKEW = timedelta(hours=1)
 
-SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-ACTOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:-]*$")
-USER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,98}[A-Za-z0-9_])?$")
+# 終わりは \Z で見る($ は、最後の改行の前でも当たる)
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+ACTOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:-]*\Z")
+USER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,98}[A-Za-z0-9_])?\Z")
 # Windows で作れないファイル名
 WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"{n}{i}" for n in ("com", "lpt") for i in range(1, 10))}
 
@@ -64,10 +65,9 @@ WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"{n}{i}" for n in ("com", "lp
 class WikiError(Exception):
     """人か AI に、そのまま見せてよい失敗。"""
 
-    def __init__(self, message: str, state: str = "error", **extra: Any) -> None:
+    def __init__(self, message: str, state: str = "error") -> None:
         super().__init__(message)
         self.state = state
-        self.extra = extra
 
 
 @contextmanager
@@ -223,6 +223,16 @@ def one_line(text: str) -> str:
 def visible(path: str) -> str:
     """表示できない文字を、`\\n` や `\\u200b` の形で見せたパス。"""
     return "".join(c if c.isprintable() else c.encode("unicode_escape", "surrogatepass").decode("ascii") for c in path)
+
+
+# 画面を書き換える制御文字(タブと改行は除く)、文字の向きを変える文字、目に見えない tag 文字。人に見える文章と、AI が読む文章を食い違わせる。
+# 絵文字や人名の漢字に使う、ほかの見えない文字(U+200D・U+FE0F・U+E0100〜)は、ここに入れない
+HIDDEN_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
+
+
+def reveal(text: str) -> str:
+    """HIDDEN_RE の文字を、`\\x1b` の形で見せる。"""
+    return HIDDEN_RE.sub(lambda m: visible(m.group()), text)
 
 
 def resource_of(path: str) -> str:
