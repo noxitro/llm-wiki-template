@@ -90,27 +90,42 @@ def prose(text: str) -> str:
 # 本文の形をそろえる
 # ---------------------------------------------------------------------------
 
-_OPEN, _CLOSE = "「『（(【[", "」』）)】]"
-_AFTER_RE = re.compile(r"^(?:\[\^[^\]\s]+\])*[」』）)】\]\"'”’*_]*")
+# 太字・斜体・取り消し線・引用符の印。始まりと終わりが同じ形なので、開いているものを覚えて見分ける
+_MARK = r"\*+|_+|~~+|\"+|'+"
+# 文を分けるために見る所。名前の無い枝は、印として数えないもの(行内コード、打ち消し、`snake_case` の _、`it's` の ')
+_TOKEN_RE = re.compile(r"(?<!`)(?P<code>`+)(?!`).+?(?<!`)(?P=code)(?!`)|\\[*_~\"']|(?<=[^\W_])_+(?=[^\W_])|(?<=[A-Za-z0-9])'(?=[A-Za-z])"
+                       r"|(?P<mark>" + _MARK + r")|(?P<open>[「『（(【\[])|(?P<close>[」』）)】\]])|(?P<end>[。！？])")
+# 「。」の後ろにあれば、前の文に付けるもの(脚注は、間に空白があっても)。すぐ後ろに文字がある _ は、次の文の名前(`_WIN32`、`__main__`)とみなす
+_AFTER_RE = re.compile(r"\s*\[\^[^\]\s]+\]|[」』）)】\]”’。！？]+|(?!_+[^\W_])(?P<mark>" + _MARK + ")")
+# 行の頭に来ると、箇条書き・見出し・引用・コード・HTML・脚注の定義・区切り線に化けるもの
+_BLOCK_RE = re.compile(r"\s*(?:(?:[-+*]|\d{1,9}[.)]|#{1,6})(?:\s|$)|[><]|`{3}|~{3}|\[\^|[-=]+\s*$|(?:[-*_]\s*){3,}$)")
 
 
-def _split_sentences(line: str) -> list[str]:
-    """1 行を「。」の後で分ける。括弧と引用と行内コードの中では分けない。"""
+def _split_sentences(line: str, marks: set[str]) -> list[str]:
+    """1 行を「。」の後で分ける。括弧と行内コードの中では分けない。marks は、段落の中で開いたままの印(書き換える)。"""
+    def close(mark: str) -> bool:
+        both = {"*", "**"} if mark == "***" and mark not in marks else {mark}
+        closing = both <= marks
+        if closing:
+            marks.difference_update(both)
+        return closing
+
     pieces, depth, start, i = [], 0, 0, 0
-    while i < len(line):
-        code = _INLINE_CODE_RE.match(line, i)
-        if code:
-            i = code.end()
-            continue
-        ch = line[i]
-        i += 1
-        if ch in _OPEN:
+    while m := _TOKEN_RE.search(line, i):
+        i = m.end()
+        if m["mark"]:
+            if not (line[:m.start()][-1:].strip() and close(m["mark"])) and line[i:i + 1].strip():
+                marks.add(m["mark"])
+        elif m["open"]:
             depth += 1
-        elif ch in _CLOSE:
+        elif m["close"]:
             depth = max(0, depth - 1)
-        elif ch in "。！？" and not depth:
-            i += _AFTER_RE.match(line[i:]).end()  # 脚注と閉じ括弧は前の文に付ける
-            if line[i:].strip():
+        elif m["end"] and not depth:
+            while after := _AFTER_RE.match(line, i):
+                if after["mark"] and not close(after["mark"]) and line[after.end():after.end() + 1].strip():
+                    break  # 次の文を開く印(`。**注意**: …`)
+                i = after.end()
+            if line[i:].strip() and not _BLOCK_RE.match(line, i):
                 pieces.append(line[start:i])
                 start = i
     pieces.append(line[start:])
@@ -120,14 +135,22 @@ def _split_sentences(line: str) -> list[str]:
 def one_sentence_per_line(text: str) -> str:
     """文ごとに行を分ける。2 人が別の文を直したときに、差分がぶつからないようにするため。"""
     out: list[str] = []
+    marks: set[str] = set()
     for in_code, line in mark_code(text):
         m = re.match(r"^(\s{0,3}(?:>\s?)*)((?:\s*(?:[-*+]|\d+[.)])\s+)?)(.*)$", line)
-        if in_code or len(line) > MAX_LINE or not m or re.match(r"^\s*(#|\||\[\^[^\]]+\]:|\s{4})", line):
+        lead, bullet, rest = m.groups() if m else ("", "", line)
+        if in_code or len(line) > MAX_LINE or not rest.strip() or rest.lstrip().startswith("#") or FOOTNOTE_DEF_RE.match(line):
+            marks.clear()
             out.append(line)
             continue
-        lead, bullet, rest = m.groups()
-        pieces = _split_sentences(rest)
-        out.append(lead + bullet + pieces[0].rstrip() if len(pieces) > 1 else line)
+        if bullet:
+            marks.clear()
+        pieces = _split_sentences(rest, marks)
+        # 字下げしたコードと、表は分けない。閉じ方の合わない ``` で始まる行も、分けると、そこからコードブロックが始まる
+        if len(pieces) == 1 or re.match(r"\s{4}", line) or "|" in _INLINE_CODE_RE.sub("", rest) or rest.lstrip().startswith("```"):
+            out.append(line)
+            continue
+        out.append(lead + bullet + pieces[0].rstrip())
         out += [lead + " " * len(bullet) + p.strip() for p in pieces[1:]]
     return "\n".join(out)
 

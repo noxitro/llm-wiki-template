@@ -35,6 +35,7 @@ Claude Code と GitHub Copilot のプラグインとして配っています。
 - git 2.31 以上と、Python 3.10 以上(`python` か `python3` で動くもの。追加のインストールは要りません)
 - Claude Code か、GitHub Copilot
 - ページのリポジトリに push できる git の資格情報(GitHub なら `gh auth login` のあと `gh auth setup-git`)。ssh なら、git にいつも使わせている ssh の設定をそのまま使います。鍵の合い言葉は聞けないので、ssh-agent に入れておきます
+- push のコマンドに `force` の字があると止めるフックを PC に入れているなら、ページのリポジトリでは止めないようにしておきます。履歴は書き換えませんが、読んだ時から `main` が動いていないときだけ通すために、`--force-with-lease` を付けて push します
 
 ## 使い始める
 
@@ -66,7 +67,7 @@ copilot plugin install llm-wiki@llm-wiki
 
 GitHub Copilot app: サイドバーの **Customize** を開き、marketplace の選択の横にある設定から `noxitro/llm-wiki-template` を足します。一覧に出る `llm-wiki` を **Install** で入れます([公式の説明](https://docs.github.com/en/copilot/how-tos/github-copilot-app/customize-github-copilot-app#adding-plugins))。
 
-GitHub Copilot CLI は、同じ名前のスキルが自分の設定(`~/.copilot/skills/`・`~/.agents/skills/`)かプロジェクトにあると、そちらだけを使い、プラグインの方を知らせずに外します([公式の説明](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#loading-order-and-precedence))。`wiki-query` や `wiki-ingest` という名前のスキルをすでに持っていたら、名前を変えるか外してください。
+GitHub Copilot CLI は、同じ名前のスキルが自分の設定(`~/.copilot/skills/`・`~/.agents/skills/`)かプロジェクトにあると、そちらだけを使い、プラグインの方を知らせずに外します([公式の説明](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#loading-order-and-precedence))。Claude Code では両方が残り、プラグインの方は `llm-wiki:wiki-query` のような名前になります([公式の説明](https://code.claude.com/docs/en/skills#resolve-skills-that-share-a-name))。どちらでも取り違えのもとになるので、`wiki-query` や `wiki-ingest` という名前のスキルをすでに持っていたら、名前を変えるか外してください。
 
 入れたら、AI に「wiki を使えるようにして」と頼みます。聞かれるのは 2 つです。
 
@@ -115,13 +116,13 @@ GitHub Copilot CLI では、`wiki.py` を動かすたびに確認が出ます(1.
 | 書く・直す・確かめた記録を足す | (AI が自分から書く)「wiki に書いて」「wiki のあのページを直して」 | `wiki-ingest` |
 | 設定と、出していない書き込みを見る | 「wiki の設定と、出していない書き込みを見せて」 | `wiki-query` |
 | ためた分を公開する・取り消す | 「wiki を出して」(公開を「頼んだとき」にした人だけ)「wiki への書き込みを取り消して」 | `wiki-submit` |
-| 全体を点検して見直す | `/llm-wiki:wiki-lint`(人が呼んだときだけ動く) | `wiki-lint` |
+| 全体を点検して見直す | Claude Code は `/llm-wiki:wiki-lint`、Copilot CLI は `/wiki-lint`(人が呼んだときだけ動く) | `wiki-lint` |
 | 設定する・scope を足す・根拠を消す | 「wiki をセットアップして」「scope を足して」「この根拠を消して」 | `wiki-setup` |
 
 ## 書いてから公開されるまで
 
 1. AI が、条件に合う知見だけを選びます。コマンドの出力・自分が変えていないファイル・一次文書のどれかで確かめ、その記録を根拠として残せることが条件です。条件は [ingest.md](plugin/rules/ingest.md) にあります。
-2. スクリプトが下書きを点検し、似たページがあれば知らせます。よくある形の鍵やメールアドレス、画面を書き換える文字や見えない文字、壊れたリンク、根拠の無いページはここで止まります。
+2. スクリプトが下書きを点検し、似たページがあれば知らせます。よくある形の鍵やメールアドレス、画面を書き換える文字や見えない文字、壊れたリンク、根拠の無いページはここで止まります。機械で見つけられる鍵は、決まった形のものだけです。ほかの形のものは、書く AI が置き換える決まりにしていて、審査があるとき(次の 3)は、そこでも見ます。
 3. 文章を書いた・変えた・まとめたときは、別の AI が根拠と読み比べて審査します。観点は [review.md](plugin/rules/review.md) にあります。確かめた記録を足すだけのときと、タグ・keywords・期限の日数だけを変えるときは、審査はありません。別の AI に頼むことは手順で決めていて、本当に別の AI が読んだかまでは、スクリプトでは確かめられません。
 4. スクリプトが最新の `main` に合わせ直して push します。
 
@@ -206,7 +207,7 @@ OKF より狭くしている所もあります。`title`・`description`・`stat
 
 ## 見直し
 
-書くときの点検をすり抜けたもの、期限の切れたもの、重なったものは、`/llm-wiki:wiki-lint` で AI に見直させます。スクリプトが急ぐ順に候補を選び、AI が [maintain.md](plugin/rules/maintain.md) に従って直し、いつもと同じ点検と審査を通して公開します。
+書くときの点検をすり抜けたもの、期限の切れたもの、重なったものは、`wiki-lint` スキル(Claude Code は `/llm-wiki:wiki-lint`、Copilot CLI は `/wiki-lint`)で AI に見直させます。スクリプトが急ぐ順に候補を選び、AI が [maintain.md](plugin/rules/maintain.md) に従って直し、いつもと同じ点検と審査を通して公開します。
 
 定期的に動かすかどうか、どこで動かすかは、使う側で決めてください。GitHub Actions で動かす見本が [examples/wiki-maintain.yml](examples/wiki-maintain.yml) にあります。**非公開で、書ける人を絞った、別のリポジトリに置いてください。**
 
@@ -215,7 +216,7 @@ OKF より狭くしている所もあります。`title`・`description`・`stat
 
 ## 根拠を消す
 
-鍵などを根拠に入れてしまったら、AI に「この根拠を消して」と頼みます。中身が消え、消したことだけが残ります。まだ公開していなければ、公開せずに書き込みごと取り消します(中身の写しは、その PC の `~/.llm-wiki/` に残ります。それも消すときのフォルダは、返事に出ます)。書きかけの下書きにも同じ中身があれば、その番号を知らせるので、下書きごと消します。公開済みのページを消すときに、別のページも一緒に書いた未公開の分があれば、下書きに戻して知らせます。ページを消すときは、リンクが切れるほかのページを先に見せます。公開済みなら git の履歴には残るので、**鍵はすぐに無効にしてください**。履歴からも消すには、リポジトリの管理者が履歴を書き直します。
+鍵などを根拠に入れてしまったら、AI に「この根拠を消して」と頼みます。中身が消え、消したことだけが残ります。まだ公開していなければ、公開せずに書き込みごと取り消します(中身の写しは、その PC の `~/.llm-wiki/` に残ります。それも消すときのフォルダは、返事に出ます)。書きかけの下書きにも同じ中身があれば、その番号を知らせるので、下書きごと消します。公開済みのページを消すときに、別のページも一緒に書いた未公開の分があれば、下書きに戻して知らせます。公開済みの根拠を消すときは、それを引用している未公開の分も、同じように戻します。ページを消すときは、リンクが切れるほかのページを先に見せます。根拠を消しても、それを引用しているページの文章は残り、ページを消しても、その根拠は残ります。残る方の名前が返事に出るので、同じ中身があれば、続けて消すか直すよう頼んでください。通信できないなどで消せなかったときは、AI がそう伝えます。ほかの書き込みと違い、後で自動では消えないので、もう一度頼んでください。公開済みなら git の履歴には残るので、**鍵はすぐに無効にしてください**。履歴からも消すには、リポジトリの管理者が履歴を書き直します。
 
 ## 更新する
 
@@ -231,13 +232,15 @@ OKF より狭くしている所もあります。`title`・`description`・`stat
 決まり([plugin/rules/](plugin/rules/))、設定([plugin/wiki.config.json](plugin/wiki.config.json))、スキル、スクリプトは、すべてプラグインに入っています。自分のチームに合わせて変えるときは、このリポジトリを fork し、その fork を marketplace として登録してください。fork は公開になるので、非公開にしたいときは、中身を写した新しいリポジトリを作ります。
 
 - 変えるたびに、[plugin.json](plugin/.claude-plugin/plugin.json) の `version` を上げます。上げないと、入れてある人に届きません。
-- marketplace の名前は同じ `llm-wiki` です。元のものを先に登録していたら、Copilot CLI では `copilot plugin marketplace remove llm-wiki --force` で外してから登録します。Claude Code では、登録すると置き換わります。
+- marketplace の名前は同じ `llm-wiki` です。元のものを先に登録していたら、外してから登録します。Claude Code では `/plugin marketplace remove llm-wiki`、Copilot CLI では `copilot plugin marketplace remove llm-wiki --force` です。外すとプラグインも消えるので、登録した後に入れ直します。
 - [ページのリポジトリの README](plugin/page-repo/README.md) のリンクと、[見本](examples/wiki-maintain.yml) の `repository` は、このリポジトリを指しています。自分のものに変えます。
+
+設定に使えない値(範囲の外の数など)があると、どの設定のことかを知らせて止まります。
 
 | 設定 | 意味 |
 | --- | --- |
 | `types` | ページの種類と、その説明 |
-| `min_verifications` | 確定に要る、別の人の確認の数。変えると、公開済みのページの状態も、読むときに決め直される |
+| `min_verifications` | 確定に要る、別の人の確認の数(1 以上)。変えると、公開済みのページの状態も、読むときに決め直される |
 | `valid_days` | 確かめてから要再確認になるまでの日数。短くすると、公開済みのページにも効く |
 | `max_pages_per_save`・`max_page_lines`・`max_evidence_chars`・`max_name_length`・`max_tags`・`max_keywords`・`max_contradictions` | 1 回に書くページの数、ページの行数、根拠の文字数、名前の長さ、タグ・keywords・未決着の矛盾の数の上限 |
 | `similar_threshold` | 似たページとみなす近さ(0〜1) |

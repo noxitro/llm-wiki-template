@@ -79,6 +79,40 @@ class TextTest(unittest.TestCase):
         self.assertIn("x。y。\n```\n| a。b |", once)
         self.assertEqual(pages.one_sentence_per_line(once), once)
 
+    def test_marks_stay_with_their_sentence(self) -> None:
+        """「。」のすぐ後に太字などが始まるとき、始まりの印だけを前の行に残すと、公開したページで太字にならない。"""
+        for text, expected in (
+            ("- 既定は無効。**ただし** CI では有効。", ["- 既定は無効。", "  **ただし** CI では有効。"]),
+            ("> A。*強調* B。_強調_ C。[^x]**注意**: D。", ["> A。", "> *強調* B。", "> _強調_ C。[^x]", "> **注意**: D。"]),
+            ("**結論。**続き。**A。B。**C", ["**結論。**", "続き。", "**A。", "B。**", "C"]),
+            ("**a *b。***続き。~~c。~~d", ["**a *b。***", "続き。", "~~c。~~", "d"]),
+            ("**前の行から\n続く。**次。", ["**前の行から", "続く。**", "次。"]),
+            ("値は \"a\"。\"b\" も可。'c'。'd'。it's e。'f'。", ["値は \"a\"。", "\"b\" も可。", "'c'。", "'d'。", "it's e。", "'f'。"]),
+            ("foo_bar。_強調_ は 2 * 3。*x* \\*。*y* は。", ["foo_bar。", "_強調_ は 2 * 3。", "*x* \\*。", "*y* は。"]),
+            ("すごい！！次。本当？！「はい。」", ["すごい！！", "次。", "本当？！", "「はい。」"]),
+            ("__太字__ は a。__init__ は b。snake__case と x_y。___c___ は。", ["__太字__ は a。", "__init__ は b。", "snake__case と x_y。", "___c___ は。"]),
+            ("__init__は a。__main__は b。_WIN32 を c。[^x]_DEBUG も d。__e。__ f。", ["__init__は a。", "__main__は b。", "_WIN32 を c。[^x]", "_DEBUG も d。", "__e。__", "f。"]),
+            ("~/a が先。~/b は後。5~10 分。[^x]~20 分も。~~古い。~~新。", ["~/a が先。", "~/b は後。", "5~10 分。[^x]", "~20 分も。", "~~古い。~~", "新。"]),
+            ("- **開いたまま。\n- 別の項目。**太字** は。", ["- **開いたまま。", "- 別の項目。", "  **太字** は。"]),
+        ):
+            with self.subTest(text=text):
+                once = pages.one_sentence_per_line(text)
+                self.assertEqual(once.split("\n"), expected)
+                self.assertEqual(pages.one_sentence_per_line(once), once)
+
+    def test_a_note_after_a_space_stays_with_its_sentence(self) -> None:
+        """脚注が次の行の頭に移り、後ろに `:` が続くと、脚注の定義とみなされて、文ごと消える。"""
+        once = pages.one_sentence_per_line("原因は 2 つある。 [^log]: 設定の順番と、版の違い。[^log] **次。** [^b] 別。")
+        self.assertEqual(once.split("\n"), ["原因は 2 つある。 [^log]", ": 設定の順番と、版の違い。[^log]", "**次。** [^b]", "別。"])
+        self.assertIn("版の違い", pages.clean_text(once, "題"))
+
+    def test_a_line_that_would_turn_into_something_else_is_not_divided(self) -> None:
+        for text in ("> | Windows | 止まる。毎回。 |", "a。 | b。c。", "--- | ---", "- x。| y。z。", "要る。# は要らない。", "直った。- ただし遅い。", "a。1. b", "a。2) b", "a。> b", "a。---", "a。===",
+                     "a。* * *", "a。<details>", "a。```b", "> # 見出し。次。", "    コード。次。", "```a。b` c"):
+            with self.subTest(text=text):
+                self.assertEqual(pages.one_sentence_per_line(text), text)
+        self.assertEqual(pages.one_sentence_per_line("`a|b` は。- 5 は。-5 も。`c`。"), "`a|b` は。- 5 は。\n-5 も。\n`c`。")
+
     def test_heading_and_notes_come_and_go(self) -> None:
         body = pages.build_body("題", "**要点**: a[^x-1]", [{"id": "x-1", "title": "[t] *x*"}, {"id": "y", "title": "使わない"}])
         self.assertEqual(body, "# 題\n\n**要点**: a[^x-1]\n\n[^x-1]: \\[t\\] \\*x\\*")

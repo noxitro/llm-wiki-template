@@ -20,7 +20,7 @@ from .repo import Repo, Tree
 
 T = TypeVar("T")
 # 語の分け方や表の形を変えたら上げる(古い索引は作り直す)
-INDEX_VERSION = "4"
+INDEX_VERSION = "5"
 # 列の重さ(題名 / keywords とタグ / description / 本文)
 WEIGHTS = {"title": 10.0, "terms": 8.0, "description": 4.0, "body": 1.0}
 COLUMNS = tuple(WEIGHTS)
@@ -32,7 +32,8 @@ MAX_TOPIC_TOKENS = 64
 # 1 字でも語になる文字(漢字・々・ハングル)と、かな。見た目が同じ別の文字と取り違えないように、番号で書く
 _KANJI_RANGES = r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3005\uac00-\ud7a3"
 _CJK_RANGES = _KANJI_RANGES + r"\u3041-\u30ff\uff66-\uff9f"
-_RUN_RE = re.compile(r"[A-Za-z0-9_]+|[" + _CJK_RANGES + r"]+|[^\W_]+")
+# 3 つ目は、ギリシャ文字などの並び。後ろに続く漢字やかなは含めない(「γ補正」は γ と 補正 に分ける)
+_RUN_RE = re.compile(r"[A-Za-z0-9_]+|[" + _CJK_RANGES + r"]+|(?:(?![" + _CJK_RANGES + r"])[^\W_])+")
 _CJK_RE = re.compile("[" + _CJK_RANGES + "]")
 _HIRAGANA_RE = re.compile("[ぁ-ゟ]")
 _KANA_RE = re.compile("[ぁ-ゟー]{1,2}")

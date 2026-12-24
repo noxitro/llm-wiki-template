@@ -49,6 +49,13 @@ class SearchTest(WikiTest):
                 self.assertRegex(self.a.wiki("search", "--", word), "(?m)^(当たり|state: errors)")
                 self.assertEqual(self.a.code, 0)
 
+    def test_other_letters_before_japanese(self) -> None:
+        """「γ補正」のように、続けて書いた語のどちらでも見つかる。"""
+        self.write_pages(("render/gamma", "γ補正の係数を 2 回掛けると暗部が浮く", "Δtの上限とは関係が無い。", "sRGB"))
+        for word in ("γ補正", "補正", "Δt", "係数", "γ"):
+            with self.subTest(word=word):
+                self.assertEqual(self.found(word), ["render/gamma"])
+
     def test_our_scope_comes_first(self) -> None:
         self.write_pages(("render/clock", "描画の時計合わせ", "時計のずれで絵が飛ぶ。", "clock"))
         got = self.found("時計のずれ")
@@ -63,7 +70,7 @@ class SearchTest(WikiTest):
 
     def test_only_letters_become_words(self) -> None:
         """端末の飾り文字(U+E0B0 など)を、隣の語とつなげない。"""
-        for text, words in (("山﨑", ["山﨑"]), ("\ue0b0ビルド\ue0b0", ["ビル", "ルド"]), ("빌드가", ["빌드", "드가"])):
+        for text, words in (("山﨑", ["山﨑"]), ("\ue0b0ビルド\ue0b0", ["ビル", "ルド"]), ("빌드가", ["빌드", "드가"]), ("γ補正", ["γ", "補正"]), ("Δtの上", ["δt", "の上"])):
             with self.subTest(text=text):
                 self.assertEqual(tokenize(text), words)
 

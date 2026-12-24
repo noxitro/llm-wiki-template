@@ -16,6 +16,7 @@ from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, t
 ERROR, WARN = "ERROR", "WARN"
 TITLE_MAX, DESCRIPTION_MAX, KEYWORD_MAX, DEPTH_MAX = 120, 400, 80, 4
 AS_CODE = "コードや記号のことなら、バッククォート(`)で囲む"
+IN_FUTURE = "未来の日時"
 
 
 class Finding(NamedTuple):
@@ -31,29 +32,36 @@ def _re(pattern: str) -> re.Pattern:
 
 # 日本語の入力で混ざる空白と記号。長さを変えずに置き換えてから探す
 _WIDE = str.maketrans({"\u3000": " ", "\u00a0": " ", "：": ":", "＝": "="})
+# 表のセルの中の改行。これも、長さを変えずに空白にする
+_BREAK = _re(r"(?i)<br\s{0,2}/?>")
 _NAME = r"[^\\/\s<>\"'`*%$({\[|:;,]+"
 # 人の名前でない、決まった利用者(OS・CI・公式の置き場所)
 _NOT_PERSON = (r"(?!(?i:public|default|all users|runner|runneradmin|user|username|shared|vagrant|ubuntu|root|app|node|linuxbrew|site|vsts|vscode|circleci|jovyan"
                r"|containeradministrator|vssadministrator|jenkins|gradle|gitlab-runner|ec2-user|azureuser|codespace)(?![\w.-]))")
 # `/home/にある` のように、名前でなく文の続き
-_NOT_TEXT = r"(?![ぁ-ん、。・」)]|以下|配下|直下)"
+_NOT_TEXT = r"(?![ぁ-ん、。・」)]|以下|配下|直下|ディレクトリ|フォルダ|領域|パーティション)"
 # ひらがなだけの名前(後ろに区切りが続くときだけ)。`C:\Users\または/home/` のような、つなぎの言葉は除く
 _HIRAGANA_NAME = (r"(?!(?:または|もしくは|あるいは|および|から|まで|より|など|ごと|とか|なら|では|には|とは|(?:だけ)?で(?:は)?なく|のように|のような|のかわりに|にある|にあたる)[\\/])"
                   r"(?=[ぁ-んー]{2,12}[\d_-]{0,6}[\\/])")
-_SEP = r"[\\/]{1,4}"
+_SEP = r"(?:[\\/]|%5[Cc]|%2[Ff]){1,4}"
+# パスを、空けずに続けて書くオプションの後ろ(`-I/home/…`・`-S/home/…`・`-isystem/home/…`)。`team-B/home/…` は、名前の続き
+_OPTION = r"(?<=-[A-Za-z])(?<!\w-[A-Za-z])|(?<=-isystem)|(?<=-iquote)|(?<=-idirafter)|(?<=-iframework)|(?<=-imsvc)"
+# 後ろが \ なら、手前に何が付いていてもドライブ(`/IC:\…`・`-external:IC:\…`・`-FoC:\…`)
+_DRIVE = r"(?:(?:\b|(?<=%2[Ff])|" + _OPTION + r")[A-Za-z](?::|%3[Aa])|[A-Za-z]:(?=\\))"
 # @ の後ろにあっても、メールアドレスでないもの(ファイルの拡張子と systemd の単位)
-_NOT_DOMAIN = "png|jpe?g|gif|svg|webp|ico|m?js|cjs|tsx?|jsx|json|s?css|html?|xml|ya?ml|toml|txt|log|java|kt|cs|cpp|hpp|bat|ps1|exe|dll|lib|service|timer|socket|target|mount|slice|scope"
+_NOT_DOMAIN = ("png|jpe?g|gif|svg|webp|ico|m?js|cjs|tsx?|jsx|json|s?css|html?|xml|ya?ml|toml|txt|log|java|kt|cs|cpp|hpp|bat|ps1|exe|dll|lib|service|timer|socket|target|mount|slice|scope"
+               "|tar|t?gz|xz|bz2|zst|whl|jar|nupkg|rb|targets|props|dylib|pdb|obj")
 PERSONAL_PATTERNS = [
-    # C:\Users\…(\ が重なった形も)、Git Bash の /c/Users/…、WSL の /mnt/c/Users/…
-    ("ローカルのユーザーフォルダ", _re(r"(?:\b[A-Za-z]:" + _SEP + r"|(?<![\w.~-])(?:/mnt)?/[A-Za-z]/)(?i:users)" + _SEP + _NOT_PERSON
+    # C:\Users\…(\ が重なった形も)、Git Bash の /c/Users/…、WSL の /mnt/c/Users/…、Cygwin と Docker の置き場所
+    ("ローカルのユーザーフォルダ", _re("(?:" + _DRIVE + _SEP + r"|(?:(?<![\w.~-])|" + _OPTION + r")(?:/mnt(?:/host)?|/cygdrive|/host_mnt|/run/desktop/mnt/host)?/[A-Za-z]/)(?i:users)" + _SEP + _NOT_PERSON
                                 + "(?:" + _NOT_TEXT + "|" + _HIRAGANA_NAME + ")" + _NAME)),
     # Mac と Linux。小文字の /users/ は API のパスに多いので見ない
-    ("ローカルのユーザーフォルダ", _re(r"(?<![\w.~-])(?<!GET )(?<!PUT )(?<!HEAD )(?<!POST )(?<!PATCH )(?<!DELETE )/(?:Users|home)/" + _NOT_PERSON + _NOT_TEXT + _NAME)),
+    ("ローカルのユーザーフォルダ", _re(r"(?:(?<![\w.~-])|" + _OPTION + r")(?<!GET )(?<!PUT )(?<!HEAD )(?<!POST )(?<!PATCH )(?<!DELETE )(?:/|%2[Ff])(?:Users|home)(?:/|%2[Ff])" + _NOT_PERSON + _NOT_TEXT + _NAME)),
     # Windows から見た WSL の中
     ("ローカルのユーザーフォルダ", _re(r"(?i)[\\/]{2,4}wsl(?:\.localhost|\$)" + _SEP + r"[^\\/\s]{1,64}" + _SEP + "home" + _SEP + _NOT_PERSON + _NOT_TEXT + _NAME)),
     # フォルダの名前に畳んだ形(C--Users-taro-…)
     ("ローカルのユーザーフォルダ", _re(r"(?i)\b[a-z]--users-(?!public\b|default\b)[a-z0-9]+")),
-    ("メールアドレス", _re(r"(?<![\w.+/@$-])(?!(?:git|no-?reply|this|super|return)@)[\w.+-]{1,64}@(?!example\.(?:com|org|net)\b)(?![\w.-]{0,80}noreply)[\w-]{1,63}(?:\.[\w-]{1,63}){0,6}"
+    ("メールアドレス", _re(r"(?<![\w.+/@$-])(?!(?:git|no-?reply|this|super|return)@)[\w.+-]{1,64}@(?!v?\d[\d.-]*\.\d)(?!example\.(?:com|org|net)\b)(?![\w.-]{0,80}noreply)[\w-]{1,63}(?:\.[\w-]{1,63}){0,6}"
                                 r"\.(?!(?i:" + _NOT_DOMAIN + r")\b)[A-Za-z]{2,24}\b")),
 ]
 
@@ -75,12 +83,37 @@ _NOT_RESULT = (r"(?!\s|(?-i:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?![!-~])|\d+/\d+|\d{1
 _NOT_PATH = r"(?!~/|\.{1,2}/|/(?:etc|usr|var|opt|run|app|root|mnt|srv|home|secrets?|certs?|keys?)/)"
 _MIXED = r"(?=[!#-&(-~]{0,200}[0-9])(?=[!#-&(-~]{0,200}[A-Za-z])"
 # 変数や式でない値
-_LITERAL = r"(?![$%{<(])(?![^\s\"']{0,200}(?:[(<]|\$[{(]|\{\{))" + _MIXED
+_LITERAL = r"(?![$%{<(])(?![^\s\"';]{0,200}(?:[(<]|\$[{(]|\{\{))" + _MIXED
 _CHARS = r"[A-Za-z0-9+/=_.~!@#%^&-]"
-# 後ろに ( や [ が続くのは、関数や配列
-_VALUE = r"(?P<v>" + _CHARS + r"{12,})(?!" + _CHARS + r"|[(\[])"
+# 後ろに ( や [ が続くのは、関数や配列(`<int>(` は関数、`<sub>(` は飾り)
+_VALUE = r"(?P<v>" + _CHARS + r"{12,})(?!" + _CHARS + r"|[(\[]|<(?!(?:su[bp]|small)>)[\w:,*& ]{1,60}>[({])"
+# 同じコマンドの引数の間(行の終わりの \ や ` で、次の行に続くことがある)
+_NEXT = r"(?<=\\)\n|(?<=\s`)\n"
+_ARGS = r"(?:[^\n]|" + _NEXT + r"){0,400}?\s"
+# && や ; の後ろの、別のコマンドまでは見ない
+_ONE = r"(?:[^\n;&|]|" + _NEXT + r"){0,400}?\s"
 # 見本に書く値
 _SAMPLE = r"(?![A-Z]{2,20}(?:_[A-Z]{2,20}){1,5}\b|(?i:your|my)[_-])"
+
+_KEY = _re(r"(?i)(?<![A-Za-z])(?:[A-Za-z0-9]{1,30}[_-]){0,4}(?:secret|token|api[_-]?key|access[_-]?key|account[_-]?key|private[_-]?key)"
+           r"(?:[_-](?:id|key))?" + _SET + _NOT_REFERENCE + r"[\"']?" + _NOT_PATH + _MIXED + _VALUE)
+# accessToken や clientSecret のように、つなげて書いた名前
+_JOINED_KEY = _re(r"(?i)(?:(?:access|refresh|auth|bearer|(?<![a-z])id|session|api|client|app|shared|account|private|secret|webhook|jwt|signing|encryption|bot|openai|master|subscription)[_-]?"
+                  r"(?:token|secret|key|accesskey))" + _SET + _NOT_REFERENCE + r"[\"']?" + _NOT_PATH + _LITERAL + _VALUE)
+# `tokenizer_state_v2` や `oauth2Client.credentials.access_token` のような、変数の名前と、その後ろ
+_WORD = r"[a-z]+\d{0,3}(?:_[a-z]+\d{0,3}|[A-Z][a-z]+\d{0,3})*"
+_VARIABLE = _re(_WORD + r"(?:(?:\.|->|::)" + _WORD + r"){0,5}(?:(?P<end>[;,)])(?![\w+/=-])|(?=\s|$))")
+_DECLARED = _re(r"(?:\b(?:const|let|var|val)\s|\b(?:self|this)\.|->)[^\s=]{1,80} = $|[a-z][^\s=]{0,80} := $")
+
+# Cookie の値を、囲んだ引用符が閉じる所まで(後ろに続く別の引数や見出しは見ない)
+# (`**Cookie**:`・`"Cookie" : "…"`・`"HTTP_COOKIE"=>"…"` と、文字列の中の `\r\nCookie:` も)
+_COOKIE_NAME = r"(?:(?<![\w-])|(?<=\\n))(?:set-|http_)?cookie(?:[\\\"'*`]{0,3}[ \t]{0,20}:|[\"'\]][ \t]{0,20}=>)"
+_COOKIE = _re(r"(?i)" + _COOKIE_NAME + r"(?:\[\]string|[\s\[\\\"'*{(bfru]){0,60}"  # 値の始まりは、次の行や、`b'`・`f"`・`[]string{"` の後ろのことがある
+              r"(?:(?<==)[\\^]{0,3}[\"'{\[][^\n;]{0,400}[\"'}\]](?=;)|(?<=[\w\\'])'(?=[\w\\'])"  # 値の中の引用符(`g_state={"i_l":0};`・`a='$A';`・`it's`)では終えない
+              r"|(?!" + _COOKIE_NAME + r"|\\n[\w-]{1,64}:)[^\n\"']|(?<==)\"[^\n\"]*\"|[\"'],\s{0,60}[bfru]{0,2}\\?[\"'](?=[^\s=;:/?\"']{1,64}=))*")  # 配列なら、次の要素も見る
+# その中の 1 組(Domain と Path は、伏せなくてよい)。手前が空白だけなら、Go の表示(`[a=b; Path=/ sid=…; Path=/]`)か、名前で分かるものだけを見る(`trace_id=…` などと分ける)
+_PAIR = _re(r"(?i)(?:[;:,*\"'\[|`]\s{0,60}|\s(?=[^\s;\"']{21,}[;\]]|[^\s=;:/?\"']{0,40}(?:sess|(?<![a-z])sid(?![a-z])|auth|token|csrf|jwt)[^\s=;:/?\"']{0,40}=))"
+            r"(?!(?:domain|path)=)[^\s=;:/?\"']{1,64}=\"?" + _LITERAL + r"(?P<v>[^\s;\"']{20,})")
 
 # v は値。見つけたときに見せるのは、その手前まで
 SECRET_PATTERNS = [
@@ -99,7 +132,7 @@ SECRET_PATTERNS = [
                                r"(?!(?:[*xX]+|(?i:password|passwd|pass|pw|postgres|guest|example|secret|token))@)(?P<v>[!#$%&()*+,.0-9:;=?A-Z^_a-z|~-]{3,128})@(?!sha256:)")),
     ("秘密鍵", _re(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
                         r"(?=(?:(?!-----(?:BEGIN|END))[^<`]){0,300}?[A-Za-z0-9+/=]{40})")),  # 見出しだけなら、鍵の形の説明か、伏せた後
-    ("Authorization の値", _re(r"(?i:\bauthorization[\"']?\s{0,4}[:=]\s{0,4}[\"']?(?:bearer|basic|token)\s{1,4})" + _SAMPLE + r"(?P<v>[A-Za-z0-9._~+/=-]{12,})")),
+    ("Authorization の値", _re(r"(?i:\bauthorization[\"']?\s{0,4}[:=]\s{0,4}[\"']?(?:bearer|basic|token|apikey)\s{1,4})" + _SAMPLE + r"(?P<v>[A-Za-z0-9._~+/=-]{12,})")),
     ("PyPI のトークン", _re(r"\bpypi-[A-Za-z0-9_-]{40,}")),
     ("Google OAuth の鍵", _re(r"\bGOCSPX-[A-Za-z0-9_-]{20,}")),
     ("DigitalOcean のトークン", _re(r"\bdo[opr]_v1_[0-9a-f]{40,}")),
@@ -112,14 +145,17 @@ SECRET_PATTERNS = [
     ("Stripe の署名の鍵", _re(r"\bwhsec_[A-Za-z0-9]{20,}")),
     ("NuGet の API キー", _re(r"\boy2[a-z0-9]{43}\b")),
     ("署名付き URL の署名", _re(r"[?&]sig=(?P<v>[A-Za-z0-9%+/=_-]{20,})")),
-    ("コマンドに書いたパスワード", _re(r"\bcurl\b[^\n]{0,400}?\s(?:-u|--user)[ =]?[\"']?[^\s:\"'$<]{1,64}:" + _LITERAL + r"(?P<v>[^\s\"']{6,})")),
+    ("コマンドに書いたパスワード", _re(r"\bcurl\b" + _ARGS + r"(?:-u|--user)[ =]?[\"']?[^\s:\"'$<]{1,64}:" + _LITERAL + r"(?P<v>[^\s\"']{6,})")),
+    ("コマンドに書いたパスワード", _re(r"\b(?:docker|podman|nerdctl|helm\s{1,4}registry)\s{1,4}login\b" + _ONE + r"-p[ =]?[\"']?" + _LITERAL + r"(?P<v>[^\s\"']{8,})")),
+    ("コマンドに書いたパスワード", _re(r"\b(?:mysql|mariadb)[a-z-]{0,10}\b(?:[^\n]|" + _NEXT + r"){0,400}?(?:\s[\"']?|,[\"'])-p(?!ort\b|[A-Za-z.-]*[=:]|[\d.:]+:\d)[\"']?" + _LITERAL + r"(?P<v>[^\s\"']{8,})")),
+    ("コマンドに書いたパスワード", _re(r"(?i)(?:\bsshpass\s{1,4}-p\s{0,4}|(?<![\w-])-(?:store|key)pass\s{1,4}|\bConvertTo-SecureString\s{1,4}(?:-(?:String|AsPlainText|Force)\s{1,4}){0,3})[\"']?(?!-)" + _LITERAL + r"(?P<v>[^\s\"']{8,})")),
     ("コマンドに書いたパスワード", _re(r"(?i)(?<![\w-])--?pass(?:word|wd)?\s{1,4}[\"']?(?!-)" + _LITERAL + r"(?P<v>[!#-&(-~]{8,})")),
     ("コマンドに書いた鍵", _re(r"(?i)(?<![\w-])--(?:token|api-?key)[ =]{1,4}[\"']?(?!-)" + _LITERAL + r"(?P<v>[!#-&(-~]{12,})")),
-    ("パスワードや鍵の値", _re(r"(?i)(?<![A-Za-z])(?:[A-Za-z0-9]{1,30}[_-]){0,4}(?:secret|token|api[_-]?key|access[_-]?key|account[_-]?key|private[_-]?key)"
-                               r"(?:[_-](?:id|key))?" + _SET + _NOT_REFERENCE + r"[\"']?" + _NOT_PATH + _MIXED + _VALUE)),
-    # accessToken や clientSecret のように、つなげて書いた名前
-    ("パスワードや鍵の値", _re(r"(?i)(?:(?:access|refresh|auth|bearer|(?<![a-z])id|session|api|client|app|shared|account|private|secret|webhook|jwt|signing|encryption|bot)[_-]?"
-                               r"(?:token|secret|key|accesskey))" + _SET + _NOT_REFERENCE + r"[\"']?" + _NOT_PATH + _LITERAL + _VALUE)),
+    # Gradle の `storePassword "…"` と、SQL の `PASSWORD '…'`(`grep password 'a.yml'` のファイルの名前は除く)
+    ("パスワードや鍵の値", _re(r"(?i)password[ \t]{1,4}(?P<q>[\"'])" + _NOT_POINTER + _NOT_PATH + r"(?![\w./-]{1,100}\.[a-z]{2,4}[\"'])" + _LITERAL + r"(?P<v>[!#-&(-~]{8,})(?P=q)")),
+    ("Cookie の値", _COOKIE),
+    ("パスワードや鍵の値", _KEY),
+    ("パスワードや鍵の値", _JOINED_KEY),
     # パスワードは短い。pwd は作業フォルダの意味でも使うので、パスなら見ない
     ("パスワードや鍵の値", _re(r"(?i)(?:password|passwd|(?<![a-z])pwd(?=" + _SET + r"[\"']?(?![/~\\\s\"']|[a-z]:[\\/])))" + _SET + _NOT_REFERENCE + _NOT_POINTER + _NOT_METHOD + r"[\"']?" + _NOT_PATH + _LITERAL
                                + r"(?P<v>[!#-&(-+\-.-~]{8,})")),
@@ -145,17 +181,35 @@ def _line(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
 
 
+def _puts_variable(text: str, m: re.Match) -> bool:
+    """`self.token = tokenizer_state_v2` のように、コードで別の変数を入れているだけか。
+
+    `名 = 値` だけの行は、設定ファイルと見分けが付かないので、値として見る。
+    """
+    at = m.start("v")
+    name = _VARIABLE.match(text, at) if text[at - 3:at] in (" = ", ":= ") else None
+    return bool(name and (name["end"] or _DECLARED.search(text, max(at - 100, 0), at)))
+
+
+def _matches(pattern: re.Pattern, text: str) -> Iterator[re.Match]:
+    for m in pattern.finditer(text):
+        if pattern is _COOKIE:  # 1 行に何組も並ぶ
+            yield from _PAIR.finditer(text, *m.span())
+        elif pattern not in (_KEY, _JOINED_KEY) or not _puts_variable(text, m):
+            yield m
+
+
 def check_text(where: str, text: str, hint: bool = False) -> list[Finding]:
     """鍵と個人の情報らしいもの。見つけた値は出さず、行番号だけを知らせる。
 
     hint なら、どこのことかが分かるように、値の手前の文字(`token = …`)を見せる。手前にも別の値があることがあるので、渡した本人への返事だけに使う。
     """
-    plain = text.translate(_WIDE)
+    plain = _BREAK.sub(lambda m: " " * len(m.group()), text.translate(_WIDE))
     found: dict[tuple[str, str], dict[int, str]] = {}
     for patterns, fix in ((SECRET_PATTERNS, "値を `<伏せ字>` に置き換える"), (PERSONAL_PATTERNS, "`~` や `<ユーザー>` に置き換える")):
         for name, pattern in patterns:
-            for m in pattern.finditer(plain):
-                at = m.start("v") if "v" in pattern.groupindex else m.start()
+            for m in _matches(pattern, plain):
+                at = m.start("v") if "v" in m.re.groupindex else m.start()
                 found.setdefault((name, fix), {}).setdefault(at, one_line(text[max(m.start(), at - 60):at] or m.group(0)[:3]))
     out = []
     for (name, fix), places in found.items():
@@ -187,11 +241,16 @@ def _texts(value: object) -> Iterator[str]:
         yield from _texts(child)
 
 
-def check_local(where: str, head: Iterable[str], body: str) -> list[Finding]:
-    """この PC の人の名前が、パスの一部として残っていないか(書くときだけ見る)。"""
+def check_local(where: str, head: Iterable[str], body: str, user: str = "") -> list[Finding]:
+    """この PC の人の名前が、パスの一部として残っていないか(書くときだけ見る)。
+
+    user は、その人の GitHub の名前。ページに残る名前なので、同じなら見ない(自分のリポジトリの URL を、根拠に書けるように)。
+    """
     out = []
     for name in local_names():
-        pattern = _re(rf"(?i)(?<=[\\/@-]){re.escape(name)}(?![\w.])|(?<![\w-]){re.escape(name)}@")
+        if name.lower() == user.lower():
+            continue
+        pattern = _re(rf"(?i)(?<=[\\/@-])(?<!github\.com/)(?<!githubusercontent\.com/){re.escape(name)}(?![\w.])|(?<![\w-]){re.escape(name)}@")
         spots = [*(["項目"] if any(map(pattern.search, head)) else []), *(f"本文の {n} 行目" for n in dict.fromkeys(_line(body, m.start()) for m in pattern.finditer(body)))]
         if spots:
             out.append(Finding(ERROR, where, f"この PC のユーザー名がある({'、'.join(spots[:20])})。`<ユーザー>` に置き換える"))
@@ -323,14 +382,14 @@ def _check_trust(where: str, doc: Doc, status: str, config: dict, now: datetime,
     if not at:
         out.append(Finding(ERROR, where, "generated.at は、時差の付いた日時で書く"))
     elif at > now + CLOCK_SKEW * 1.1:
-        out.append(Finding(future, where, "generated.at が未来の日時になっている"))
+        out.append(Finding(future, where, f"generated.at が{IN_FUTURE}になっている"))
     if not text_of(generated.get(X_USER)):
         out.append(Finding(ERROR, where, f"generated に、書いた人({X_USER})が無い"))
     for event in list_of(doc.get("verified")):
         if not isinstance(event, dict) or not text_of(event.get("by")) or not parse_time(event.get("at")):
             out.append(Finding(WARN, where, "verified に、by か at の無い記録がある(数えない)"))
         elif parse_time(event.get("at")) > now + CLOCK_SKEW:
-            out.append(Finding(future, where, "verified.at が未来の日時になっている"))
+            out.append(Finding(future, where, f"verified.at が{IN_FUTURE}になっている"))
     ids = set(pages.source_ids(doc))
     for event in dicts_of(doc.get("verified")):
         missing = [i for i in strings_of(event.get(X_EVIDENCE)) if i not in ids]

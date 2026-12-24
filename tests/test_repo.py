@@ -145,6 +145,101 @@ class RepoTest(WikiTest):
         self.assertIsNone(repo.sync())
         self.assertEqual(repo.tip(), git("rev-parse", "trunk", cwd=self.world.remote))
 
+    def test_a_rename_just_before_a_push_makes_no_old_branch(self) -> None:
+        repo = self.repo()
+        tree = self.put(repo, {"wiki/common/a.md": "a"})
+        git("branch", "-m", "main", "trunk", cwd=self.world.remote)
+        self.assertRegex(repo.push(tree.commit), r"\[rejected\]")
+        self.assertEqual(git("branch", "--format=%(refname:short)", cwd=self.world.remote), "trunk")
+
+    def test_never_pushes_over_what_it_did_not_build_on(self) -> None:
+        a, b = self.repo("a"), self.repo("b")
+        mine = self.put(a, {"wiki/common/a.md": "a"})
+        self.assertIsNone(b.push(self.put(b, {"wiki/common/b.md": "b"}).commit))
+        self.assertIsNone(a.sync())
+        self.assertRegex(a.push(mine.commit), r"\[rejected\]")
+        self.assertIn("wiki/common/b.md", self.world.files())
+
+    def test_a_remote_made_again_from_nothing(self) -> None:
+        """履歴を捨てるために空で作り直したリポジトリへ、この PC に残っている前の履歴を出さない。"""
+        repo = self.repo()
+        self.assertIsNone(repo.push(self.put(repo, {"wiki/common/old.md": "捨てる文"}).commit))
+        self.world.make_remote()
+        self.assertIsNone(repo.sync())
+        self.assertIsNone(repo.tip())
+        self.assertIsNone(repo.push(self.put(repo, {"wiki/common/new.md": "n"}).commit))
+        self.assertEqual((self.world.files(), self.world.commits()), (["wiki/common/new.md"], 1))
+
+    def test_a_broken_tree_is_fetched_again(self) -> None:
+        """リモートが進まなくても直る。書いた直後に電源が落ちると、最後のコミットの中身が空になることがある。"""
+        repo = self.repo()
+        self.assertIsNone(repo.push(self.put(repo, {"wiki/common/a.md": "a"}).commit))
+        oid = repo.git("rev-parse", repo.tip() + "^{tree}").text()
+        broken = repo.git_dir / "objects" / oid[:2] / oid[2:]
+        broken.chmod(0o600)
+        broken.write_bytes(b"")
+        self.assertIsNone(repo.sync())
+        self.assertIn("wiki/common/a.md", Tree(repo, repo.tip()))
+        # つながらなければ、直せないので、理由を伝える
+        with mock.patch.object(repo, "_rows", side_effect=GitError(("ls-tree",), 128, "fatal: not a tree object")), mock.patch.object(repo, "_clone", side_effect=OSError("x")):
+            with self.assertRaisesRegex(GitError, "not a tree object"):
+                Tree(repo, repo.tip())
+
+    def test_a_head_that_points_at_no_branch(self) -> None:
+        """空なのではない。写しを捨てず、本当の理由を伝える。"""
+        repo = self.repo()
+        self.assertIsNone(repo.push(self.put(repo, {"wiki/common/a.md": "a"}).commit))
+        tip = repo.tip()
+        git("update-ref", "refs/heads/trunk", "main", cwd=self.world.remote)
+        git("update-ref", "-d", "refs/heads/main", cwd=self.world.remote)
+        self.assertIn("既定ブランチが、無いブランチを指している", repo.sync())
+        self.assertIn("既定ブランチが、無いブランチを指している", self.repo("b").sync())
+        self.assertEqual(repo.tip(), tip)
+        git("symbolic-ref", "HEAD", "refs/heads/trunk", cwd=self.world.remote)
+        self.assertIsNone(repo.sync())
+        self.assertEqual((repo.tip(), repo.branch), (tip, "trunk"))
+
+    def test_a_broken_page_is_fetched_again(self) -> None:
+        for broken in (b"", b"\0" * 100, None):  # None は、途中で切れたもの
+            with self.subTest(broken=broken):
+                repo = self.repo()
+                text = f"{broken!r}" + "a" * 3000
+                self.assertIsNone(repo.push(self.put(repo, {"wiki/common/a.md": text}).commit))
+                oid = Tree(repo, repo.tip()).oids["wiki/common/a.md"]
+                path = repo.git_dir / "objects" / oid[:2] / oid[2:]
+                path.chmod(0o600)
+                path.write_bytes(path.read_bytes()[:30] if broken is None else broken)
+                self.assertEqual(Tree(repo, repo.tip()).read("wiki/common/a.md"), text)
+
+    def test_a_broken_file_is_put_again(self) -> None:
+        """git は、同じ番号のファイルがあれば、壊れていても置き直さない。"""
+        for n, broken in enumerate((b"", b"\0" * 100, None)):  # None は、途中で切れたもの
+            with self.subTest(broken=broken):
+                repo, path, text = self.repo(str(n)), f"wiki/raw/2026/12/22/log-{n}.md", f"{n}" + "a" * 3000
+                self.put(repo, {path: text})
+                for file in (repo.git_dir / "objects").glob("??/*"):
+                    file.chmod(0o600)
+                    file.write_bytes(file.read_bytes()[:30] if broken is None else broken)
+                self.assertIsNone(repo.push(self.put(repo, {path: text}).commit))
+                self.assertEqual(git("show", f"main:{path}", cwd=self.world.remote), text)
+
+    def test_a_copy_mended_while_waiting_is_not_made_again(self) -> None:
+        repo = self.repo()
+        self.assertIsNone(repo.push(self.put(repo, {"wiki/common/a.md": "a"}).commit))
+        real, broken = repo._rows, [GitError(("ls-tree",), 128, "fatal: not a tree object")]
+
+        def rows(commit, *options):
+            if broken:
+                raise broken.pop()
+            return real(commit, *options)
+
+        with mock.patch.object(repo, "_rows", rows), mock.patch.object(repo, "_clone") as clone:
+            self.assertIn("wiki/common/a.md", Tree(repo, repo.tip()))
+            broken += [GitError(("ls-tree",), 128, "fatal: not a tree object")] * 2
+            with self.assertRaises(GitError):  # 読む位置でなくなったコミットは、作り直しても戻らない
+                Tree(repo, "0" * 40)
+        clone.assert_not_called()
+
     def test_a_broken_copy_is_made_again(self) -> None:
         repo = self.repo()
         self.world.seed({"wiki/common/new.md": "n"})
@@ -218,6 +313,19 @@ class RepoTest(WikiTest):
             self.assertIsNone(repo.push(tree.commit))
             self.assertEqual(repo.log("-1", "--format=%s", tree.commit).strip(), "日本語の題")
         self.assertNotRegex(git("cat-file", "-p", "main", cwd=self.world.remote), r"(?m)^encoding ")
+
+    def test_no_window_asks_for_a_password(self) -> None:
+        """Git Bash は、入力の窓を出すプログラムを SSH_ASKPASS に入れている。その人が決めたものは、鍵を返すプログラムかもしれないので、今までどおり使う。"""
+        asked, ask, window = (self.world.dir / name for name in ("asked", "ask.sh", "git-askpass"))
+        for program in (ask, window):
+            program.write_text(f"#!/bin/sh\necho \"$1\" >> '{asked.as_posix()}'\necho x\n", encoding="utf-8", newline="\n")
+            program.chmod(0o755)
+        theirs = f"[core]\n\taskPass = {ask.as_posix()}\n"
+        for settings, given, code in (("", {"SSH_ASKPASS": str(window)}, 128), ("", {"SSH_ASKPASS": str(ask)}, 0), ("", {"GIT_ASKPASS": str(ask)}, 0), (theirs, {"SSH_ASKPASS": str(window)}, 0)):
+            asked.unlink(missing_ok=True)
+            with self.subTest(settings=settings, given=given), swapped(**{**self.person(settings), "SSH_ASKPASS": None, "GIT_ASKPASS": None, **given}):
+                got = run_git(["credential", "fill"], data=b"protocol=https\nhost=example.invalid\n\n", check=False)
+                self.assertEqual((got.code, asked.exists()), (code, not code))
 
     def test_uses_the_ssh_the_person_uses(self) -> None:
         ours, batch = "[core]\n\tsshCommand = ssh -i work\n", " -oBatchMode=yes"

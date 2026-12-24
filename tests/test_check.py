@@ -245,6 +245,95 @@ class SecretTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertTrue(check.check_text("x", line))
 
+    def test_finds_home_folders_right_after_an_option(self) -> None:
+        """ビルドのログでは、オプションとパスの間を空けない。"""
+        for line in ("c++ -I/home/ken/work/include -c a.cpp", "-isystem/home/ken/x", "-L/Users/ken/lib", r"cl /IC:\Users\ken\x", r"/FoC:\Users\ken\x.obj", r"-IC:\Users\ken\x", "file:///c%3A/Users/ken/x.cpp",
+                     "/cygdrive/c/Users/ken/x", "/host_mnt/c/Users/ken", "/run/desktop/mnt/host/c/Users/ken/x", "/mnt/host/c/Users/ken/x", r"cl -external:IC:\Users\ken\x -c a.cpp", r"clang-cl -imsvcC:\Users\ken\x",
+                     r'"-FoC:\\Users\\ken\\x.obj"', "cmake -S/home/ken/x -B/tmp/b", "file:///C%3A%5CUsers%5Cken%5Cx.cpp"):
+            with self.subTest(line=line):
+                self.assertTrue(check.check_text("x", line))
+        for line in ("apps/team-B/home/index.tsx", "team-I/Users/list.tsx"):
+            with self.subTest(line=line):
+                self.assertEqual(check.check_text("x", line), [])
+
+    def test_finds_passwords_in_commands_and_settings(self) -> None:
+        word, key = "S3cretPassw0rd99", "9f8e7d6c5b4a39281706abcd"
+        for line in (f"docker login -u bob -p {word} registry.example", f"docker login registry.example \\\n  -u bob \\\n  -p {word}", f"helm registry login r.example -u bob -p '{word}'", f"mysql -h db -u root -p{word} app",
+                     f"mysqldump -uroot -p'{word}' app > a.sql", f"sshpass -p {word} ssh bob@host", f"keytool -list -storepass {word}", f'ConvertTo-SecureString "{word}" -AsPlainText -Force', "curl -s \\\n  -u admin:S3cretPassw0rd99 https://x",
+                     f'storePassword "{word}"', f"keyPassword '{word}'", f"AZURE_OPENAI_KEY={key}", f"OPENAI_KEY={key}", f"RAILS_MASTER_KEY={key}", f"Ocp-Apim-Subscription-Key: {key}", f"Authorization: ApiKey {key}",
+                     f"Set-Cookie: user_session={key}; path=/", f"> cookie: theme=dark; lang=ja; sid={key}", f"cookie: {'a=b; ' * 30}sid={key}", f'"cookie": "sid={key}"',
+                     f'ConvertTo-SecureString -AsPlainText "{word}" -Force', f"mysqlimport -u root -p{word} app x.txt", f'["mysqladmin", "ping", "-uroot", "-p{word}"]', f"ALTER USER bob PASSWORD '{word}'"):
+            with self.subTest(line=line):
+                self.assertTrue(check.check_text("x", line))
+        for line in ("docker run -p 8080:80 mysql:8.0", "docker login -u bob -p $PASS", "docker login --password-stdin registry1.example.com", "docker login -u bob -p <伏せ字>", "mysql -P 3306 -u root -p app2024db", "mysql -u root -p$PASS2024",
+                     "sshpass -p $PASS ssh host", "ConvertTo-SecureString $env:PASSWORD1 -AsPlainText", 'storePassword System.getenv("STORE_PASSWORD_1")', "cookie: theme=dark", "Set-Cookie: sid=<伏せ字>; Path=/", "cookie: は 1 時間で切れる",
+                     "storage_key: page_index_v2_x", "go test ./store/mysql -parallel=8", "msbuild mysql.sln -p:Configuration=Release -p:Platform=x64", "docker run --name mysql -p3306:3306/tcp mysql:8.0",
+                     "docker login --password-stdin r.example && docker run -p 8080:80/tcp app", "`docker login`\n`docker run -p 8080:80/tcp app`", "curl -d grant_type=password 'https://auth1.example.com/token'",
+                     "grep -n password 'application1.yml'", "Set-Cookie: sid=<伏せ字>; Path=/api/v1/some/long/path; Domain=app1.internal.example.com"):
+            with self.subTest(line=line):
+                self.assertEqual(check.check_text("x", line), [])
+        # 値が何組あっても、1 回で全部を知らせる
+        self.assertIn("(14 か所: ", check.check_text("x", "cookie: " + "; ".join(f"c{i}={key}" for i in range(14)))[0].message)
+
+    def test_reads_only_the_cookie(self) -> None:
+        key = "9f8e7d6c5b4a39281706abcd"
+        for line in (f"cookie:\nlang=ja; sid={key}", f'{{"set-cookie":["lang=ja; Path=/","sid={key}; Path=/"]}}', f"'set-cookie': [\n    'lang=ja',\n    'sid={key}'\n  ]", f"**Cookie:** sid={key}", f"Cookie: <伏せ字>; sid={key}",
+                     f'-H "Cookie: sid={key};csrf=${{X}}"', f"-H 'Cookie: sid={key};csrf=<伏せ字>'", f'cookie: lang="ja"; sid={key}',
+                     # 値の中の引用符では終えない
+                     f"cookie: 'lang=ja; g_state={{\"i_l\":0}}; sid={key}'", f'"cookie":"g_state={{\\"i_l\\":0}}; sid={key}"', f'Cookie: prefs="{{\\"theme\\": \\"dark\\"}}"; sid={key}', f"Cookie: a=it's; sid={key}",
+                     f"-H 'Cookie: a='$A'; sid={key}'", f"-H 'Cookie: a=it'\\''s; sid={key}'",
+                     # プログラムの中と、ログの表示
+                     f"{{b'Set-Cookie': [b'lang=ja; Path=/', b'sid={key}']}}", f'{{"Cookie": f"sid={key}"}}', f'"Cookie": []string{{"sid={key}"}}', f'headers={{"Cookie": ("sid={key}")}}', f"map[Set-Cookie:[lang=ja; Path=/ sid={key}; Path=/]]",
+                     # 表・文・桁をそろえた一覧・深い字下げ
+                     f"| Cookie: | sid={key} |", f"`Cookie:` に `sid={key}` を付ける", f"Cookie: ログイン後は sid={key}", f"Cookie: a=b JSESSIONID={key}", f"Cookie:{' ' * 20}sid={key}",
+                     f'"set-cookie": [\n{" " * 16}"lang=ja",\n{" " * 16}"sid={key}"\n]',
+                     # 見出しの後ろに、Cookie から始まるものが続く
+                     f"cookie: {{'Cookie': 'sid={key}', 'Accept': '*/*'}}", f'Cookie:\n{{"cookie": "lang=ja; sid={key}"}}', f"Set-Cookie: {{\n  'set-cookie': [ 'lang=ja', 'sid={key}' ]", f"[{{ cookie: undefined }}, {{ cookie: 'sid={key}' }}]",
+                     # 名前だけを飾った形と、文字列の中の見出し
+                     f"- **Cookie**: `lang=ja; sid={key}`", f"`Cookie`: `sid={key}`", f"b'GET / HTTP/1.1\\r\\nCookie: sid={key}\\r\\n'",
+                     # 名前とコロンの間が空いた形と、Ruby・PHP の表示
+                     f'"Cookie" : "lang=ja; sid={key}"', f"Cookie     : sid={key}", f"'HTTP_COOKIE': 'lang=ja; sid={key}'", f'{{"HTTP_COOKIE"=>"lang=ja; sid={key}"}}', f"'set-cookie' => [ 'sid={key}; path=/' ]", f"[Cookie] => sid={key}"):
+            with self.subTest(line=line):
+                self.assertTrue(check.check_text("x", line))
+        for line in ("curl -H \"Cookie: sid=<伏せ字>\" -d 'username=alice&role=admin&page=1' http://localhost:3000/", 'msg="invalid cookie: named cookie not present" trace_id=4bf92f3577b34da6a3ce929d0e0e4736',
+                     f"failed to decode cookie: bad data request_id={key}", f"cookie: sid=<伏せ字>  trace_id={key}", '["curl", "-H", "Cookie: sid=<伏せ字>", "-d", "username=alice&role=admin&page=1"]',
+                     """curl -H 'cookie: g_state={"i_l":0}; sid=<伏せ字>' -d 'username=alice&role=admin&page=1' http://localhost:3000/""", '{"cookie":"sid=<伏せ字>; g_state={\\"i_l\\":0}","accept":"text/html;q=0.9,image/avif,image/webp,*/*;q=0.8"}',
+                     "Set-Cookie: sid=<伏せ字>; Path=/ upstream=app-7d9f8c6b5-x2k4p.default.svc",
+                     "send: b'GET / HTTP/1.1\\r\\nCookie: sid=<伏せ字>\\r\\nAccept: text/html;q=0.9,image/avif,image/webp,*/*;q=0.8\\r\\n'",
+                     '"cookie" : "sid=<伏せ字>; lang=ja", "accept" : "text/html;q=0.9,image/avif,image/webp,*/*;q=0.8"', "cookies.forEach(cookie => { const value=decodeURIComponent(cookie.value1); });",
+                     "'cookie' => env('SESSION_COOKIE', Str::slug(env('APP_NAME', 'laravel1'), '_').'_session'),"):
+            with self.subTest(line=line):
+                self.assertEqual(check.check_text("x", line), [])
+
+    def test_finds_the_forms_left_over(self) -> None:
+        key, word = "9f8e7d6c5b4a39281706abcd", "S3cretPassw0rd99"
+        for line in (f"| a | DB_USER=app<br>DB_PASSWORD={word}<br>DB_HOST=db1 |", f"| a | clientSecret={key}<br/>(期限 1 日) |", "API_TOKEN := correct_horse_battery1", f"token = service_account,{key}", f"token = service_account;{key}", "@api_key = my_super_secret1",
+                     f'["CMD","mysqladmin","ping","-uroot","-p{word}"]', "c++ -I/mnt/c/Users/ken/x -c a.cpp", "g++ -I/c/Users/ken/x -c a.cpp", "http://%2FUsers%2Fken%2F.docker%2Frun%2Fdocker.sock/v1.47/x", "?path=%2Fhome%2Fken%2Fx", "file%3A%2F%2F%2Fc%3A%2FUsers%2Fken%2Fx"):
+            with self.subTest(line=line):
+                self.assertTrue(check.check_text("x", line))
+        for line in ("token := decodedBuffer1", "foo(token = tokenizer_state_v2, x = 1);", "auto token = tokenizer_state_v2;", "team-B/c/Users/list.tsx", "files/src%2Fhome%2Findex.tsx/raw", "https%3A%2F%2Fapp.example.com%2Fhome%2Fcallback"):
+            with self.subTest(line=line):
+                self.assertEqual(check.check_text("x", line), [])
+
+    def test_leaves_files_with_a_version(self) -> None:
+        for line in ("==> Pouring openssl@3--3.2.1.arm64_sonoma.bottle.tar.gz", "typescript@5.4.5.tgz", "rules_go@v0.41.0.zip", "AfterBuild@foo.targets", "openssl@3.rb", "libfoo@2.dylib", "fmt@9.1.0.tar.gz", "node@20.tar.xz"):
+            with self.subTest(line=line):
+                self.assertEqual(check.check_text("x", line), [])
+        for line in ("x@163.com", "taro@3com.com", "a@1and1.de", "bob@rust-lang.rs"):
+            with self.subTest(line=line):
+                self.assertTrue(check.check_text("x", line))
+
+    def test_leaves_a_variable_put_into_another(self) -> None:
+        for line in ("self.token = tokenizer_state_v2", "char* secret = decoded_buffer_v1;", "auto token = make_unique_token_v2<int>(x);", "auto token = lexer.next_token2;", "this.accessToken = responseBody2Data", "val token = tokenizer_state_v2",
+                     "const accessToken = oauth2Client.credentials.access_token", "auto token = lexer_state2->current;", "token := decodedBuffer1", "open(token = decoded_buffer_v1, 3)", "/home/ディレクトリを作る", "/home/領域が満杯になる"):
+            with self.subTest(line=line):
+                self.assertEqual(check.check_text("x", line), [])
+        # `名 = 値` だけの行は、設定ファイルかもしれないので、変数の名前に見えても止める
+        for line in ("APP_SECRET=my_super_secret_1", "secret_key: my_super_secret_1", "token = 9f8e7d6c5b4a39281706", "secret = S3cretPassw0rd99", 'secret = "my_super_secret_1"', "token = ghp_" + "a1" * 18,
+                     "secret_key = correct_horse_battery1", "[auth]\nsecret_key = correct_horse_battery1 ; 本番\n", "token = service_account:9f8e7d6c5b4a39281706", "| 検証 | API_KEY=9f8e7d6c5b4a39281706<br>(期限 1 日) |"):
+            with self.subTest(line=line):
+                self.assertTrue(check.check_text("x", line))
+
     def test_leaves_ordinary_code_alone(self) -> None:
         for line in ("val ctx = this@MainActivity.applicationContext", "icon@2x.png", "getty@tty1.service", "foo@bar.dll", "npm i foo@1.2.3", "GET /users/me HTTP/1.1", "GET /users/123 HTTP/1.1",
                      "/home/site/wwwroot", "/home/linuxbrew/.linuxbrew/bin/brew", "/home/vsts/work/1/s", r"C:\Users\ContainerAdministrator\AppData", "pk_order_item_allocations_order_id",
@@ -255,7 +344,9 @@ class SecretTest(unittest.TestCase):
                 self.assertEqual(check.check_text("x", line), [])
 
     def test_the_check_does_not_slow_down(self) -> None:
-        for text in ("a" * 60000, "a_" * 30000, "a.b@" * 15000, "/" * 60000, "password=" * 7000, "curl " * 12000, "- > " * 15000, "token" + " " * 60000, "password=" + "a_" * 30000, "-----BEGIN PRIVATE KEY-----" * 2000, "a_pass" * 10000, "<token>" * 8000, 'key="' * 12000, "a://:" * 12000):
+        for text in ("a" * 60000, "a_" * 30000, "a.b@" * 15000, "/" * 60000, "password=" * 7000, "curl " * 12000, "- > " * 15000, "token" + " " * 60000, "password=" + "a_" * 30000, "-----BEGIN PRIVATE KEY-----" * 2000, "a_pass" * 10000, "<token>" * 8000, 'key="' * 12000, "a://:" * 12000,
+                     "docker login " * 4600, "mysql " * 10000, "cookie:a=b;" * 5400, "cookie:" + "a=b;" * 14000, "password \"a1" * 5000, "token = " + "a1_" * 20000, "-I" * 30000, "a@1.1" * 12000, "mariadb-" * 8000, "token = " + "a1." * 20000,
+                     "self.token = a_state_v2x " * 2500, "cookie:" * 9000, "cookie:" + "={" * 30000, "cookie:" + "[a=" * 20000, "cookie:" + " asess" * 10000, "%5C" * 20000):
             started = time.perf_counter()
             check.check_text("x", text)
             pages.fence_open(text)
@@ -287,6 +378,12 @@ class SecretTest(unittest.TestCase):
         with mock.patch.object(check, "local_names", return_value=["hanako"]):
             for line in ("hanako さん", "yahanako/x", "hanakosan@x"):
                 self.assertEqual(check.check_local("x", [line], line), [], line)
+            # GitHub の名前と同じなら、ページに残る名前なので、自分のリポジトリの URL を書ける
+            for line in ("origin https://github.com/hanako/app.git (fetch)", "git@github.com:hanako/app.git", "https://raw.githubusercontent.com/hanako/app/v1/README.md"):
+                self.assertEqual(check.check_local("x", [line], line), [], line)
+            for line in ("https://api.github.com/repos/hanako/app", "docker pull ghcr.io/hanako/app"):
+                self.assertEqual(check.check_local("x", [line], line, "Hanako"), [], line)
+                self.assertTrue(check.check_local("x", [], line, "taro"), line)
 
 
 class TreeTest(WikiTest):

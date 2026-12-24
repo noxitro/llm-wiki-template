@@ -14,7 +14,7 @@ from helpers import BY, MARK, NOW, SCRIPTS, WikiTest, evidence, git, page, repo_
 import wiki_admin
 from llm_wiki import publish as publish_module, save
 from llm_wiki.common import write_text
-from llm_wiki.repo import Done, Repo
+from llm_wiki.repo import VIEW, Done, Repo, file_lock
 
 THREE = "**要点**: a。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^log]"
 # wiki.py を動かす別のプロセス。渡された分を手元のページに当て終えたら、印のファイルを置く
@@ -98,8 +98,103 @@ class TogetherTest(PublishCase):
         b.write(evidence(), page())
         old = a.base(name)
         b.write(page(base=b.base(name), body=None, description="B の説明。"))
-        self.assertState(a.save(page(base=old, body=None, description="A の説明。")), "conflict")
+        reply = self.assertState(a.save(page(base=old, body=None, description="A の説明。", valid_days="30")), "conflict")
         self.assertEqual(self.world.doc(name).get("description"), "B の説明。")
+        # 書き直していない項目で、相手の直しを消さない。番号を替えるなら、全部を書き直すか、取り消してから書く
+        again = page(base=a.base(name), body=None, valid_days="30")
+        self.assertIn("base だけ", self.assertState(a.save(again, draft=reply.id), "errors"))
+        self.assertState(a.save(f"===== {MARK} remove page {name}", again, draft=reply.id), "published")
+        doc = self.world.doc(name)
+        self.assertEqual((doc.get("description"), doc.get("x-llm-wiki-valid-days")), ("B の説明。", 30))
+
+    def test_items_rewritten_after_a_clash(self) -> None:
+        a, b, name = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo"
+        b.write(evidence(), page())
+        old = a.base(name)
+        b.write(page(base=b.base(name), body=None, description="B の説明。"))
+        reply = self.assertState(a.save(page(base=old, body=None, description="A の説明。", valid_days="30")), "conflict")
+        self.assertState(a.approve(a.save(page(base=a.base(name), body=None, description="A と B の説明。", valid_days="30"), draft=reply.id)), "published")
+        doc = self.world.doc(name)
+        self.assertEqual((doc.get("description"), doc.get("x-llm-wiki-valid-days")), ("A と B の説明。", 30))
+        # 本文だけを足しても、項目を書き直したことにはならない
+        old = a.base(name)
+        b.write(page(base=b.base(name), body=None, description="B の説明 2。"))
+        reply = self.assertState(a.save(page(base=old, body=None, description="A の説明 2。")), "conflict")
+        again = page(base=a.base(name), body=f"**要点**: 直した。[^{self.stem()}]")
+        got = a.save(again, draft=reply.id)
+        if got.state == "review":
+            a.approve(got)
+        self.assertEqual(self.world.doc(name).get("description"), "B の説明 2。")
+
+    def test_only_the_number_is_replaced_before_a_clash(self) -> None:
+        """ぶつかったと言われる前に読み直し、番号だけを替えても、その間に入った相手の直しを消さない。止めたら、前に渡した分を見せる。"""
+        a, b, name = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo"
+        b.write(evidence(), page())
+        reply = self.assertState(a.save(page(base=a.base(name), body=None, valid_days="30", confidence="高")), "errors")
+        self.assertState(b.save(page(base=b.base(name), body=None, valid_days="90")), "published")
+        again = self.assertState(a.save(page(base=a.base(name), body=None, confidence="◎"), draft=reply.id), "errors")
+        self.assertIn("base だけ", again)
+        self.assertIn("valid_days: 30", again)
+        self.assertEqual(self.world.doc(name).get("x-llm-wiki-valid-days"), 90)
+        self.assertState(a.save(page(base=a.base(name), body=None, confidence="◎", valid_days="60"), draft=reply.id), "published")
+
+    def test_rewritten_with_a_number_that_is_missing_or_wrong(self) -> None:
+        """全部を書き直した回に、番号を書き忘れるか写し間違えても、最初に読んだ番号は忘れない。読み直した番号だけなら止め、最初に読んだ番号なら合わせる。"""
+        a, b, name = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo"
+        b.write(evidence(), page(body=THREE))
+        old, body = a.base(name), THREE.replace("[^log]", f"[^{self.stem()}]")
+        reply = self.assertState(a.save(page(base=old, body=body.replace("一つ目。", "A の文。"))), "review")
+        b.write(page(base=b.base(name), body=body.replace("二つ目。", "B の文。")))
+        for wrong in ("", old[:12], old[::-1]):
+            with self.subTest(base=wrong):
+                self.assertState(a.save(page(base=wrong, body=body.replace("一つ目。", "A の文 2。")), draft=reply.id), "errors")
+                self.assertIn("base だけ", self.assertState(a.save(page(base=a.base(name), body=None), draft=reply.id), "errors"))
+        self.assertState(a.save(page(base="", body=body.replace("一つ目。", "A の文 2。")), draft=reply.id), "errors")
+        self.assertState(a.approve(a.save(page(base=old, body=None), draft=reply.id)), "published")
+        self.assertIn("A の文 2。", self.world.read(name))
+        self.assertIn("B の文。", self.world.read(name))
+
+    def test_items_rewritten_with_a_wrong_number(self) -> None:
+        """期限は審査なしで公開されるので、ここで止めないと、だれも気づかない。"""
+        a, b, name = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo"
+        b.write(evidence(), page())
+        old = a.base(name)
+        reply = self.assertState(a.save(page(base=old, body=None, valid_days="30", confidence="高")), "errors")
+        self.assertState(b.save(page(base=b.base(name), body=None, valid_days="90")), "published")
+        self.assertState(a.save(page(base=old[::-1], body=None, valid_days="30", confidence="◎"), draft=reply.id), "errors")
+        self.assertIn("base だけ", self.assertState(a.save(page(base=a.base(name), body=None), draft=reply.id), "errors"))
+        self.assertEqual(self.world.doc(name).get("x-llm-wiki-valid-days"), 90)
+
+    def test_a_page_that_moves_with_a_wrong_number(self) -> None:
+        """移してから直すページの番号は、移す前の場所で読んだもの。だれも触っていなければ、正しい番号だけで進める。"""
+        a, b, old, new = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo", "common/link/foo"
+        b.write(evidence(), page())
+        read = a.base(old)
+        move = lambda number: section("move", old, base=number, to=new)
+        for n, (wrong, touched) in enumerate(((read[:12], True), (read[::-1], False))):
+            with self.subTest(base=wrong, touched=touched):
+                reply = self.assertState(a.save(move(a.base(old)), page(new, base=wrong, body=None, valid_days="30")), "errors")
+                if touched:
+                    self.assertState(b.save(page(base=b.base(old), body=None, valid_days="90")), "published")
+                again = a.save(move(a.base(old)), page(new, base=a.base(old), body=None), draft=reply.id)
+                if touched:
+                    self.assertIn("base だけ", self.assertState(again, "errors"))
+                    self.assertEqual(self.world.doc(old).get("x-llm-wiki-valid-days"), 90)
+                else:
+                    self.assertState(again, "published")
+                    self.assertEqual(self.world.doc(new).get("x-llm-wiki-valid-days"), 30)
+
+    def test_a_page_that_moves_was_read_at_the_number_of_the_move(self) -> None:
+        """読んでから渡すまでの間に変わっていても、一緒に渡した move の番号で、どの文章を読んだのかが分かる。"""
+        a, b, old, new = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo", "common/link/foo"
+        b.write(evidence(), page())
+        read = a.base(old)
+        self.assertState(b.save(page(base=b.base(old), body=None, valid_days="90")), "published")
+        for wrong in (read[::-1], ""):
+            with self.subTest(base=wrong):
+                reply = self.assertState(a.save(section("move", old, base=read, to=new), page(new, base=wrong, body=None, valid_days="30")), "errors")
+                self.assertIn("base だけ", self.assertState(a.save(page(new, base=a.base(old), body=None), draft=reply.id), "errors"))
+        self.assertEqual(self.world.doc(old).get("x-llm-wiki-valid-days"), 90)
 
     def test_two_people_make_the_same_page(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")
@@ -126,7 +221,6 @@ class TogetherTest(PublishCase):
         self.assertState(a.save(section("retire", "common/build/foo", base=foo, to="common/build/bar", to_base=bar)), "conflict")
         self.assertState(a.save(section("retire", "common/build/bar", base=bar, to="common/build/foo", to_base=foo)), "conflict")
         self.assertEqual(self.world.doc("common/build/foo").get("status"), "draft")
-
 
     def merging(self, writer, body: bool, stem: str) -> str:
         """「大事な事実。」が両方にあるので common/build/foo を廃止し、common/two を残す。残す方は、ほかの所だけを直す。"""
@@ -211,7 +305,7 @@ class OfflineTest(PublishCase):
         registered = person.read_text(encoding="utf-8")
         person.write_text(json.dumps({**json.loads(registered), "wikis": ["https://example.com/other/wiki"]}), encoding="utf-8")
         before = self.world.files()
-        with mock.patch("llm_wiki.session.check_url", side_effect=lambda url: url):  # file:// は、登録した人だけが使える
+        with mock.patch("llm_wiki.setup.foreign_url", side_effect=lambda url: url):  # file:// は、登録した人だけが使える
             for command in (["search", "LNK2019"], ["lint"], ["show", "common/build/foo"]):
                 self.retry_now(a)
                 self.assertIn("書くことはできない", a.wiki(*command))
@@ -300,6 +394,7 @@ class OfflineTest(PublishCase):
         name = unused[0].rsplit("/", 1)[1][:-3]
         b.write(page("common/p2", base=b.base("common/p2"), body=f"**要点**: 変えた。[^{name}]"), args=("--maintain",))
         self.assertIsNone(self.world.doc("common/p2").get("x-llm-wiki-unused"))
+
     def test_a_change_on_top_of_a_lost_one_comes_back_too(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")
         a.write(evidence(), page(body=THREE))
@@ -328,7 +423,40 @@ class OfflineTest(PublishCase):
         self.assertIn("手元にある分で答える", a.wiki("search", "x"))
         with mock.patch.object(Repo, "sync", side_effect=AssertionError("取り込みに行った")):
             a.wiki("search", "x")
+            self.assertIn("少し前に最新を取り込めなかった", a.wiki("list"))  # 最新を見て答えるはずの一覧と点検では、見ていないことを言う
         self.offline(False)
+        self.retry_now(a)
+        with file_lock(a.repo.dir / "lock", 1), mock.patch.object(repo_module, "file_lock", lambda path, timeout, real=file_lock: real(path, 0.2)):
+            self.assertIn("ほかの AI が書いているので", a.wiki("list"))
+        self.assertNotIn("手元にある分", a.wiki("list"))
+
+    def test_files_left_empty_by_a_power_failure(self) -> None:
+        """書いた直後に電源が落ちると、git が置いたばかりのファイルが、空で残ることがある。未公開の分は outbox から置き直す。"""
+        for submit in ("auto", "manual"):
+            with self.subTest(submit=submit):
+                a = self.world.pc("alice", submit=submit)
+                reply = a.save(evidence(submit), page(f"common/{submit}", title=submit, keywords=submit, body=f"**要点**: {submit} の文。[^{submit}]"))
+                token = a.review(reply)
+                with mock.patch.object(Repo, "push", return_value="通信できない"):
+                    a.approve(reply, token)
+                for file in (a.repo.git_dir / "objects").glob("??/*"):
+                    file.chmod(0o600)
+                    file.write_bytes(b"")
+                self.retry_now(a)
+                self.assertIn(f"common/{submit}", a.wiki("search", submit))
+                self.assertState(a.wiki("submit"), "published")
+                self.assertIn(f"wiki/common/{submit}.md", self.world.files())
+
+    def test_a_broken_page_that_is_not_published_yet(self) -> None:
+        """手元だけのものは、取り寄せられない。写しを作り直し、次に読むときに重ね直す。"""
+        a = self.world.pc("alice", submit="manual")
+        self.assertState(a.approve(a.save(evidence(), page())), "queued")
+        oid = a.repo.git("rev-parse", f"{VIEW}:wiki/common/build/foo.md").text()
+        file = a.repo.git_dir / "objects" / oid[:2] / oid[2:]
+        file.chmod(0o600)
+        file.write_bytes(b"")
+        a.wiki("show", "common/build/foo")
+        self.assertIn("bar.lib が要る", a.wiki("show", "common/build/foo"))
 
 
 class MixedTest(PublishCase):
@@ -815,7 +943,6 @@ class LayerTest(PublishCase):
         self.assertIn("A の新しい文", self.world.read(name))
         self.assertNotIn("A の古い文", self.world.read(name))
 
-
     def test_move_and_fix_in_one_draft(self) -> None:
         """リンクの形が変わっても、ぶつかったことにならない。審査には、移す前の文章からの違いが出る。"""
         a, b = self.world.pc("alice"), self.world.pc("bob")
@@ -1154,13 +1281,10 @@ class RefusedTest(PublishCase):
 
     def test_admin_changes_on_a_shared_second(self) -> None:
         a = self.world.pc("alice")
-        a.write(evidence(), page())
-        a.write(evidence("two"), page("common/bar", title="bar の描画", keywords="z", body="**要点**: b。[^two]"))
         a.wiki("search", "x")
-        paths = [f for f in self.world.files() if "/raw/" in f]
         with mock.patch.object(Repo, "push", return_value="通信できない"):
-            for path in paths:
-                a.admin("purge", path, "--yes")
+            for name in ("audio", "video"):
+                self.assertIn("まだ公開できていない", a.admin("add-scope", name, "--description", "説明", "--yes"))
         self.assertEqual(len(a.outbox()), 2)
 
 
@@ -1184,6 +1308,13 @@ class ClockTest(PublishCase):
         reply = b.save(evidence("x"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="x"))
         self.assertState(reply, "published")
         self.assertEqual(self.world.doc("common/build/foo").get("status"), "stable")
+
+    def test_a_page_from_the_future_can_be_moved(self) -> None:
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        a.write(evidence(), page())
+        b.now = "2026-12-22T07:30:00Z"  # 時計の遅れた PC からは、未来に書いたページに見える
+        self.assertState(b.save(section("move", "common/build/foo", base=b.base("common/build/foo"), to="common/zed")), "published")
+        self.assertEqual(self.world.doc("common/zed").get("generated")["at"], NOW)
 
     def test_a_clock_that_went_back(self) -> None:
         a = self.world.pc("alice")
@@ -1246,6 +1377,26 @@ class CrashTest(PublishCase):
         self.assertEqual((len(a.outbox()), len(list((a.repo.dir / "drafts").glob("*.json")))), (1, 1))
         self.assertIn("もう公開されている", self.assertState(a.approve(reply, token), "published"))
         self.assertEqual((a.outbox(), list((a.repo.dir / "drafts").glob("*.json")), self.world.commits()), ([], [], 2))
+
+    def test_a_stop_while_tidying_up_leaves_no_published_draft(self) -> None:
+        """公開した下書きだけが残ると、続きをしたときに、自分の書いたページとぶつかったことになる。"""
+        a = self.world.pc("alice")
+        for i, name in enumerate(("forget_draft", "remove_file")):
+            reply = a.save(evidence(f"e{i}"), page(f"common/p{i}", title=f"話 {i}", keywords=f"k{i}", body=f"**要点**: {i} の話。[^e{i}]"))
+            token = a.review(reply)
+            with self.subTest(name=name):
+                with mock.patch.object(publish_module, name, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    a.approve(reply, token)
+                self.assertIn("もう公開されている", self.assertState(a.approve(reply, token), "published"))
+                self.assertEqual((a.outbox(), list((a.repo.dir / "drafts").glob("*.json")), self.world.commits()), ([], [], 2 + i))
+
+    def test_a_message_nobody_can_read_stops_nothing(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        stream = f"commit refs/heads/main\ncommitter x <x@example.com> 1798000000 +0000\ndata <<END\nx\n\nWiki-Layers: {'[' * 200000}\nEND\nfrom refs/heads/main^0\nM 100644 inline memo.txt\ndata 1\nx\n\n"
+        git("fast-import", "--quiet", cwd=self.world.remote, data=stream.encode())
+        self.assertRegex(a.base("common/build/foo"), r"^[0-9a-f]{40}$")
+        self.assertState(a.save(section("seen", "common/build/foo", base=a.base("common/build/foo")), args=("--maintain",)), "published")
 
     def test_cancelling_while_nobody_knows_if_it_arrived(self) -> None:
         a = self.world.pc("alice")
@@ -1346,6 +1497,16 @@ class HeldTest(PublishCase):
         self.assertState(a.approve(fixed), "queued")
         self.assertState(a.wiki("submit"), "published")
         self.assertIn("A と B の文", self.world.read("common/build/foo"))
+
+    def test_adding_an_item_to_what_is_held(self) -> None:
+        """ためた項目だけの直しに 1 つ足しても、前に渡した項目は消えない(ぶつかってはいない)。"""
+        a, b, name = self.world.pc("alice", submit="manual"), self.world.pc("bob"), "common/build/foo"
+        b.write(evidence(), page())
+        reply = self.assertState(a.approve(a.save(page(base=a.base(name), body=None, title="新しい題名", tags="build, new"))), "queued")
+        self.assertState(a.approve(a.save(section("page", name, description="新しい説明。"), draft=reply.id)), "queued")
+        self.assertState(a.wiki("submit"), "published")
+        doc = self.world.doc(name)
+        self.assertEqual((doc.get("title"), doc.get("tags"), doc.get("description")), ("新しい題名", ["build", "new"], "新しい説明。"))
 
     def test_an_unreadable_draft_does_not_take_back_what_is_held(self) -> None:
         a = self.world.pc("alice", submit="manual")

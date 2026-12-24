@@ -84,9 +84,25 @@ def plain_failures() -> Iterator[None]:
 # 設定
 # ---------------------------------------------------------------------------
 
+# 数の設定と、いちばん小さい値
+_LEAST = {"min_verifications": 1, "valid_days": 1, "max_pages_per_save": 1, "max_page_lines": 1, "max_contradictions": 0, "max_evidence_chars": 1, "max_name_length": 1, "max_tags": 0,
+          "max_keywords": 0, "search_results": 1, "search_other_scopes": 0, "max_reviews": 1, "push_attempts": 1, "fetch_interval_seconds": 0, "maintain_items": 1, "maintain_samples": 0,
+          "maintain_recheck_days": 0}
+
+
 def load_config() -> dict:
-    """プラグインの設定(上限・日数・type の一覧)。"""
-    return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    """プラグインの設定(上限・日数・type の一覧)。使えない値は、使う所で落ちる前に、どれのことかを伝える。"""
+    config = read_json(CONFIG_FILE)
+    config = config if isinstance(config, dict) else {}
+    wrong = [f"`{key}` は {least} 以上の整数" for key, least in _LEAST.items() if type(config.get(key)) is not int or config[key] < least]
+    near, types = config.get("similar_threshold"), config.get("types")
+    if type(near) not in (int, float) or not 0 <= near <= 1:
+        wrong.append("`similar_threshold` は 0〜1 の数")
+    if not isinstance(types, dict) or not types or not all(isinstance(text, str) for text in types.values()):
+        wrong.append("`types` は、ページの種類の名前と説明の組")
+    if wrong:
+        raise WikiError(f"プラグインの設定({CONFIG_FILE.name})に、使えない値がある: {'、'.join(wrong)}。人に伝える")
+    return config
 
 
 def home() -> Path:
@@ -100,7 +116,7 @@ def read_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:  # RecursionError は、深すぎる入れ子
         raise WikiError(f"{path} を読めない: {e}") from e
 
 
@@ -127,6 +143,8 @@ def write_text(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())  # 置き換えた直後に電源が落ちると、空のファイルが残ることがある。まだ出していない書き込みは、ここにしか無い
         patiently(lambda: os.replace(tmp, path))
     except BaseException:
         try:
@@ -137,7 +155,8 @@ def write_text(path: Path, text: str) -> None:
 
 
 def write_json(path: Path, data: Any) -> None:
-    write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    """日本語も `\\u3042` の形で書く(消すファイルの名前など、UTF-8 にできない文字があっても残せる)。"""
+    write_text(path, json.dumps(data, indent=2) + "\n")
 
 
 # ---------------------------------------------------------------------------

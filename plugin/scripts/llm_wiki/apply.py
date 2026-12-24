@@ -394,14 +394,15 @@ class Applier:
 
     def _scope(self, op: dict) -> None:
         name, index = op["name"], f"{BUNDLE}/{INDEX}"
-        if name in self.tree.scopes():
+        if op["path"] in self.tree:  # フォルダだけなら、作り直した wiki に、残っていたページが先に入っていることがある
             self.outcome.notes.append(f"scope {name} はすでにある")
             return
         doc = load(self.tree, index)
         if doc is None:
             raise Conflict("gone", index)
         self.tree.write(op["path"], "")
-        doc.body = doc.body.rstrip("\n") + f"\n* [{name}]({name}/) - {op['description']}\n"
+        if f"]({name}/)" not in doc.body:
+            doc.body = doc.body.rstrip("\n") + f"\n* [{name}]({name}/) - {op['description']}\n"
         self.tree.write(index, doc.render())
         self.outcome.touched += [op["path"], index]
 

@@ -18,10 +18,10 @@ from .apply import TEXT_OPS, Outcome, Unreadable, canonical, load, snapshot, tex
 from .check import check_local, scope_problem
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, read_json,
                      resource_of, short, write_json)
-from .draft import NEW_PAGE_REQUIRED, Section, merge, missing, new_mark, parse
+from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import (Outbox, Result, back_notes, build, draft_file, drafts_lock, forget_draft, is_published, layers_of, left_on_pc, names_of, publish, read_base, refresh_view, refused_hint,
+from .publish import (Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, layers_of, left_on_pc, names_of, publish, read_base, refresh_view, refused_hint,
                       why_returned, withdraw)
 from .repo import Busy, Repo, Tree, is_page
 from .search import similar
@@ -181,6 +181,8 @@ class Builder:
         self.problems: list[str] = []
         self.sections = draft.sections
         self.stems: dict[str, str] = {}
+        # base だけが替わったので止めたページ
+        self.stale: set[str] = set()
         self.layers = layers_of(view)
 
     def change(self) -> dict:
@@ -223,7 +225,7 @@ class Builder:
     def _evidence(self, s: Section) -> dict:
         body, path = s.body or "", evidence_path(self.draft.data, s)
         self.stems[s.name] = pages.stem_of(path)
-        self.problems += [f"evidence {s.name}: {f.message}" for f in check_local(s.name, s.head.values(), body)]
+        self.problems += [f"evidence {s.name}: {f.message}" for f in check_local(s.name, s.head.values(), body, self.session.user)]
         return {"path": path, "title": s.head.get("title", ""), "kind": s.head.get("kind", ""), "from": s.head.get("from", ""), "url": s.head.get("url", ""), "body": body}
 
     def _base(self, s: Section, key: str = "base", path: str | None = None) -> Doc | None:
@@ -285,8 +287,13 @@ class Builder:
         if fields.get("confidence") and fields["confidence"] not in CONFIDENCES:
             self.problems.append(f"{where}: confidence は {' か '.join(CONFIDENCES)}")
         base = None
+        doc = self._base(s) if s.head.get("base") else None
+        home = self._came_from(s.name) or s.name  # 同じ下書きで移してくるページなら、読んだのは移す前の場所
+        if doc is None and home in self.view and (s.head.get("base") or any(not fields.get(k) for k in NEW_PAGE_REQUIRED)):
+            # どの文章を読んで書いたか分からないので、今の番号を覚えておく。移してくるページなら、一緒に渡した move の番号が、読んだ文章の番号
+            read = next((o.head.get("base", "") for o in self.sections if o.kind == "move" and o.name == home != s.name), "")
+            self.draft.data.setdefault("clashed", {}).setdefault(s.name, read if _readable(self.session.repo, read) else base_of(self.view, home))
         if s.head.get("base"):
-            doc = self._base(s)
             if doc is None:
                 return None
             base = snapshot(doc, s.name, self.view)
@@ -296,10 +303,11 @@ class Builder:
                 self.problems.append(f"{where}: 本文が無い(項目の後に `---` だけの行を置き、その次から書く)")
             if s.name not in self.view:
                 self.problems += [f"{where}: {p}" for p in [self._scope_problem(s.name)] if p]
-        # ぶつかった後に番号だけを替えると、相手の文章を、自分の古い本文で消すことになる
+        # ぶつかった後に番号だけを替えると、相手の文章や項目を、自分の古い分で消すことになる
         clashed = self.draft.data.get("clashed", {}).get(s.name)
-        if clashed is not None and s.body is not None and (read_base(s.head.get("base", "")) or [""])[0] != (read_base(clashed) or [""])[0]:
-            self.problems.append(f"{where}: base だけを替えると、相手の文章が消える。相手の文章を生かした本文を、全部渡す")
+        if clashed is not None and s.head.get("base") and (read_base(s.head["base"]) or [""])[0] != (read_base(clashed) or [""])[0]:
+            self.stale.add(s.name)
+            self.problems.append(f"{where}: base だけを替えると、相手の直しが消える。前に渡した項目と本文を、今のページを生かして、1 回で全部書き直す(やめる項目があれば、`remove page {short(s.name)}` も一緒に渡す)")
         if self.problems:
             return None
         text = None
@@ -308,7 +316,7 @@ class Builder:
             came = self._came_from(s.name)  # show で読んだのは移す前の場所なので、写したリンクも、そこからの形になっている
             body = pages.rewrite_links(s.body, s.name, self.view.__contains__, old_source=came) if came else s.body
             text = canonical(self._ids(body), title, s.name, self.view)
-            self.problems += [f"{where}: {f.message}" for f in check_local(s.name, s.head.values(), s.body)]
+            self.problems += [f"{where}: {f.message}" for f in check_local(s.name, s.head.values(), s.body, self.session.user)]
         op = self._op(s, base=base, fields=fields, text=text)
         if base and any(o.kind == "retire" and self._kept(o) == s.name for o in self.sections):
             # まとめてよいのは、読んだこの文章に、廃止する方の事実があるから。ほかの人がその文を消していても、別の所を直しただけなら、合わせられてしまう
@@ -384,10 +392,16 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         if parsed.problems:
             # 読めなかった下書きは入れない。前に受け取った分は残っている
             return _again(draft, "errors", ["下書きを読めなかった。直して、もう一度渡す。", *unread], keep=bool(draft_id))
+        clashed = draft.data.setdefault("clashed", {})
+        for s in draft.sections:  # ぶつかったと言われていなくても、番号だけを替えると、その間に入った相手の直しを消す
+            if s.kind == "page" and read_base(s.head.get("base", "")):
+                clashed.setdefault(s.name, s.head["base"])
+        bases = {s.name: s.head.get("base", "") for s in parsed.sections if s.kind == "page"}
+        for name in _rewritten(draft.sections, parsed):
+            # 番号が無いか、写し間違えていれば、どの文章を読んで書き直したのかが分からない。前に読んだ番号を、覚えたままにする
+            if name not in bases or _readable(session.repo, bases[name]):
+                clashed.pop(name, None)
         draft.data["sections"] = [s.as_dict() for s in merge(draft.sections, parsed)]
-        for section in parsed.sections:
-            if section.body is not None:
-                draft.data.get("clashed", {}).pop(section.name, None)
         more = draft.data["more"] = parsed.more
     elif draft.data.get("more"):  # 半分だけを出すと、続きで別のページに移すはずだった事実が消える
         return Reply("more", ["まだ途中までしか受け取っていない。続きの区切りを渡し、最後の分を `end` で終える(もう残りが無ければ、区切りを 1 つ、そのまま渡して `end` で終える)。",
@@ -405,6 +419,22 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         return Reply("busy", [f"この PC で、ほかの AI が同じ wiki を書いていて、順番が来なかった。下書きは受け取ってあるので、少し待ってから、{again}動かす。"], draft)
 
 
+def _rewritten(old: list[Section], new: Parsed) -> list[str]:
+    """前に渡した分が残らないページ。取り消したか、本文ごと書き直したか、本文の無い page の項目を全部書き直した。"""
+    before = {s.key: s for s in old}
+    return [name for kind, name in new.removed if kind == "page"] + [s.name for s in new.sections if s.kind == "page" and s.key in before and (
+        s.body is not None if before[s.key].body is not None else before[s.key].head.keys() - {"base"} <= s.head.keys())]
+
+
+def _readable(repo: Repo, base: str) -> bool:
+    """その番号のページを読めるか。まだ下書きをしまっていないので、読むのに失敗しても止まらない。"""
+    found = read_base(base)
+    try:
+        return bool(found and repo.read_blobs([found[0]]))
+    except WikiError:
+        return False
+
+
 def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str, reviewer: str) -> Reply:
     """受け取った下書きを点検し、審査に回すか、公開する。"""
     # 何も渡さずに呼んだのは、別のセッションが続きをするとき。前に渡した中身を見せる
@@ -413,7 +443,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
     builder = Builder(session, draft, view)
     change = builder.change()
     if builder.problems:
-        return _again(draft, "errors", ["直す所がある。直した区切りだけを渡し直す。", "", *(f"- {p}" for p in dict.fromkeys(builder.problems)), *kept])
+        return _again(draft, "errors", ["直す所がある。直した区切りだけを渡し直す。", "", *(f"- {p}" for p in dict.fromkeys(builder.problems)), *(kept or _written(draft, builder.stale))])
     try:
         trial, outcome, problems = build(view, change, session.config, session.now, lost=session.repo.state().get("lost"))
     except Unreadable as e:
@@ -485,7 +515,7 @@ def _written(draft: Draft, only: set[str] | None = None) -> list[str]:
 
 
 def _conflict(draft: Draft, outcome: Outcome) -> Reply:
-    lines = ["ほかの人の書き込みとぶつかった。次のページを show で読み直し、今の文章を生かして書き直す。base は、新しく出た番号にする。", ""]
+    lines = ["ほかの人の書き込みとぶつかった。次のページを show で読み直し、今の文章を生かして書き直す。base は、新しく出た番号にする。前に渡した項目と本文は、1 回で全部渡し直す。", ""]
     for c in outcome.conflicts:
         lines.append(f"- {c.describe()}")
         if c.done:
@@ -495,7 +525,7 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
     lines += ["", f"相手の文章で足りているなら、その区切りを `remove <種類> <場所>` で取り消す。ほかに書くものが無ければ、`discard {draft.id}` で終える。"]
     paths = {c.path for c in outcome.conflicts}
     for section in draft.sections:
-        if section.kind == "page" and section.name in paths and section.body is not None:
+        if section.kind == "page" and section.name in paths:
             draft.data.setdefault("clashed", {})[section.name] = section.head.get("base", "")
     return _again(draft, "conflict", [*lines, *_written(draft, paths)])
 
@@ -507,7 +537,8 @@ def _similar(session: Session, draft: Draft, change: dict, outcome: Outcome) -> 
         for op in change["ops"]:
             if op["op"] != "page" or op["base"] is not None or op["path"] not in outcome.created:  # base があれば、移した先の直し
                 continue
-            skip = {op["path"], *different.get(op["path"], ()), *(o["path"] for o in change["ops"])}
+            # この下書きで直しているだけのページは、比べる相手から外さない(今ある方を直し始めた時点で知らせが消えると、新しい方の取り消しを忘れても気づけない)
+            skip = {op["path"], *different.get(op["path"], ()), *(o["path"] for o in change["ops"] if o["op"] in ("move", "retire"))}
             found = similar(index, op["fields"]["title"], op["fields"].get("keywords") or [], session.config, skip)
             if found:
                 name = short(op["path"])

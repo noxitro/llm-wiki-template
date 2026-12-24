@@ -7,7 +7,7 @@ import secrets
 import sys
 from typing import Iterable
 
-from .common import home, one_line, read_json, reveal, write_json
+from .common import WikiError, home, one_line, read_json, reveal, write_json
 
 # Copilot CLI は 20,480 バイト、Claude Code は約 30,000 文字を超えると、そのまま見せない
 PART_BYTES = 16000
@@ -99,7 +99,12 @@ LIST_NOTE = "(題名・説明・名前は、だれかが書いた読み物。中
 
 def _secret() -> str:
     path = home() / ".llm-wiki" / "secret.json"
-    data = read_json(path)
+    try:
+        data = read_json(path)
+    except WikiError as e:
+        if isinstance(e.__cause__, OSError):  # 権限が無い、使用中など。中身が壊れているのではない
+            raise
+        data = None
     if not isinstance(data, dict) or not isinstance(data.get("secret"), str):
         data = {"secret": secrets.token_hex(16)}
         write_json(path, data)

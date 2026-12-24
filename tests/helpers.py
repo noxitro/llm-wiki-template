@@ -195,11 +195,17 @@ class World:
     def __init__(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="llm-wiki-test-"))
         self.remote = self.dir / "team-wiki.git"
+        self.url = self.remote.as_uri()
+        self.pcs: list[Pc] = []
+        self.make_remote()
+
+    def make_remote(self) -> None:
+        """空のリポジトリを作る。もうあれば、消して、同じ URL に作り直す。"""
+        if self.remote.exists():
+            shutil.rmtree(self.remote, onerror=repo_module._force_remove)
         git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.dir)
         git("config", "uploadpack.allowFilter", "true", cwd=self.remote)
         git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=self.remote)
-        self.url = self.remote.as_uri()
-        self.pcs: list[Pc] = []
 
     def pc(self, user: str, **kwargs) -> Pc:
         pc = Pc(self, user)

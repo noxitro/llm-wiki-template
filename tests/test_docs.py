@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from helpers import PLUGIN, ROOT
 import wiki
@@ -132,8 +135,29 @@ class PackageTest(unittest.TestCase):
     def test_every_setting_is_used_and_explained(self) -> None:
         code = "".join(read(p) for p in (PLUGIN / "scripts").rglob("*.py"))
         for key in load_config():
-            self.assertIn(f'"{key}"', code)
+            self.assertIn(f'["{key}"]', code)
             self.assertIn(f"`{key}`", read(ROOT / "README.md"))
+
+    def test_a_setting_that_cannot_be_used_is_named(self) -> None:
+        """fork して変えた値が使えないときは、使う所で落ちる前に、どの設定のことかを伝える。"""
+        good = json.loads(read(common.CONFIG_FILE))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(common, "CONFIG_FILE", Path(folder) / "wiki.config.json"):
+            def loaded(text: str) -> dict:
+                common.CONFIG_FILE.write_text(text, encoding="utf-8")
+                return load_config()
+
+            self.assertEqual(loaded(json.dumps(good)), good)
+            self.assertEqual(loaded(json.dumps({**good, "maintain_samples": 0, "similar_threshold": 1}))["maintain_samples"], 0)
+            wrong = [("min_verifications", v) for v in (0, -1, "2", 1.5, True, None)] + [("valid_days", 0), ("max_page_lines", "多め"), ("maintain_samples", -1), ("search_results", 0),
+                                                                                       ("similar_threshold", 2), ("similar_threshold", "0.5"), ("types", {}), ("types", ["Trap"]), ("types", {"Trap": 5})]
+            for key, value in wrong:
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(common.WikiError, f"`{key}` は"):
+                    loaded(json.dumps({**good, key: value}))
+            for key in good:
+                with self.subTest(gone=key), self.assertRaisesRegex(common.WikiError, f"`{key}` は"):
+                    loaded(json.dumps({k: v for k, v in good.items() if k != key}))
+            self.assertRaisesRegex(common.WikiError, "を読めない", loaded, '{"types": ')
+            self.assertRaisesRegex(common.WikiError, "`types` は", loaded, "[]")
 
     def test_added_items_are_explained(self) -> None:
         for name, value in vars(common).items():

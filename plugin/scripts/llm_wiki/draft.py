@@ -185,17 +185,17 @@ def parse(text: str) -> Parsed:
 
 
 def merge(old: list[Section], new: Parsed) -> list[Section]:
-    """送り直した区切りだけを置き換える。本文の無い区切りは、項目だけを差し替える。"""
+    """送り直した区切りだけを置き換える。page と evidence は、前の分か新しい分に本文が無ければ、書いてある項目だけを差し替える。"""
     replaced = {s.key: s for s in new.sections}
     out = []
     for section in old:
-        if section.key in new.removed and section.key not in replaced:
-            continue
         fresh = replaced.pop(section.key, None)
-        if fresh is None:
+        if section.key in new.removed:  # 取り消してから渡し直したなら、前の分は使わない
+            out += [fresh] if fresh else []
+        elif fresh is None:
             out.append(section)
-        elif fresh.body is None and section.body is not None:
-            out.append(Section(section.kind, section.name, {**section.head, **fresh.head}, section.body))
+        elif section.kind in WITH_BODY and None in (section.body, fresh.body):
+            out.append(Section(section.kind, section.name, {**section.head, **fresh.head}, section.body if fresh.body is None else fresh.body))
         else:
             out.append(fresh)
     return out + list(replaced.values())

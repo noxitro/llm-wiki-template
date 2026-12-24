@@ -212,7 +212,7 @@ def candidates(session: Session, top: int | None = None) -> list[tuple[str, str,
     collect((p, "審査を通らずに入った", "根拠と読み比べ、合わない文を直す。合っていれば seen")
             for p in oldest(p for p, at in unreviewed.items() if p in live and live[p]["seen"] <= at))
     collect(((p, "まだ文章に使われていない根拠がある", "根拠を読み、文章に足すか、要らなければ seen") for p in oldest(live) if live[p]["unused"]), skip_seen=False)
-    collect((p, "⚠️ 矛盾 が残っている", "確かめて決着させる。決められなければ seen") for p in oldest(live) if live[p]["contradictions"])
+    collect((p, "⚠️ 矛盾 が残っている", "版や環境の違いなら、条件を付けて両方を残す。違うなら、確かめて決着させる。決められなければ seen") for p in oldest(live) if live[p]["contradictions"])
     # 期限の後に見たものは後ろへ。まだ見ていないものは、期限の古い順
     stale = [p for p, m in live.items() if m["status"] == "stable" and pages.is_stale(m["stale_after"], now)]
     stale.sort(key=lambda p: (live[p]["seen"] if live[p]["seen"] > live[p]["stale_after"] else "", live[p]["stale_after"], p))

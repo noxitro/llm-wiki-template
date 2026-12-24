@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 
 from .common import COMMON, RAW, SLUG_RE, USER_RE, WikiError, home, name_problem, patiently, read_json, write_json, write_text
@@ -15,14 +16,15 @@ PROJECT_FILE = ".llm-wiki.json"
 CLAUDE_GUIDE = ".claude/rules/llm-wiki.md"
 COPILOT_GUIDE = ".github/instructions/llm-wiki.instructions.md"
 SUBMITS = ("auto", "manual")
+URL_MAX = 300
 
 GUIDE = """\
 # LLM Wiki
 
 このプロジェクトは、裏取りできた知見を溜める LLM Wiki を使う(scope: `{scope}`)。wiki のファイルは直接読み書きせず、いつもスキルを通す。
 
-- **作業の前**: 調査・設計・不具合の対応・ビルドや環境の問題に取りかかるときは、先に `wiki-query` スキルで、同じ話題のページが無いかを探す。無ければ何も言わずに続ける。
-- **作業の区切り**: コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、`wiki-ingest` スキルで書く。読んだページの主張をその場で確かめられたときも、同じスキルで記録を足す。無ければ何もしない。
+- **作業の前**: 調査・設計・不具合の対応・ビルドや環境の問題に取りかかるときは、先に `{prefix}wiki-query` スキルで、同じ話題のページが無いかを探す。無ければ何も言わずに続ける。
+- **作業の区切り**: コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、`{prefix}wiki-ingest` スキルで書く。読んだページの主張をその場で確かめられたときも、同じスキルで記録を足す。無ければ何もしない。
 - 人が読む報告には、使ったページの題名を挙げる。
 """
 
@@ -147,6 +149,15 @@ def placement(folder: Path) -> list[str]:
             *([f"注意: 上のフォルダ({above})に、もう設定がある。このフォルダの下では、新しい方が使われる"] if above else [])]
 
 
+def foreign_url(url: str) -> str:
+    """プロジェクトの設定にあるだけで、その人が登録していない wiki の URL。だれが書いたか分からないので、形の違うものは、中身を見せずに断る。"""
+    if url.isascii() and len(url) <= URL_MAX:
+        with suppress(WikiError):
+            return check_url(url)
+    raise WikiError(f"プロジェクトの {PROJECT_FILE} の wiki は、この人が登録していないうえ、URL の形が違う(https か ssh の形で、{URL_MAX} 文字までの英数字と記号で書く。https なら、ユーザー名やパスワードは入れない)。人に伝える。"
+                    "この URL で合っていると人が言ったら、`setup-user --wiki <URL>` で登録すれば使える", state="bad_url")
+
+
 def project_scope(project: dict) -> str | None:
     """プロジェクトの scope。決まりの本文と一緒に出すので、名前の形をしていないものは断る(だれが書いたか分からないので、中身も見せない)。"""
     scope = project.get("scope") or None
@@ -163,11 +174,11 @@ def set_up_project(folder: Path, url: str, scope: str, scopes: list[str], dry_ru
     problem = _unusable(folder / PROJECT_FILE)
     before = {} if problem else read_json(folder / PROJECT_FILE) or {}
     project = {**before, "wiki": url, "scope": scope}
-    guide = GUIDE.format(scope=scope)
     files = {
         PROJECT_FILE: json.dumps(project, ensure_ascii=False, indent=2) + "\n",
-        CLAUDE_GUIDE: guide,
-        COPILOT_GUIDE: f'---\napplyTo: "**"\n---\n{guide}',
+        # Claude Code では、付けずに書くと、同じ名前の自分用のスキルを指す
+        CLAUDE_GUIDE: GUIDE.format(scope=scope, prefix="llm-wiki:"),
+        COPILOT_GUIDE: f'---\napplyTo: "**"\n---\n{GUIDE.format(scope=scope, prefix="")}',
     }
     changed = []
     for rel, text in files.items():

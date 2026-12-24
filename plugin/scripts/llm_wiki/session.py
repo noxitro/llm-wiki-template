@@ -5,9 +5,9 @@ from datetime import datetime
 from pathlib import Path
 
 from . import setup
-from .common import BUNDLE, COMMON, FORMAT, INDEX, WikiError, load_config, now
-from .publish import OUTDATED, refresh, release, wiki_format
-from .repo import Repo, Tree, check_url, wiki_key
+from .common import COMMON, FORMAT, WikiError, load_config, now
+from .publish import EMPTY, OUTDATED, not_started, refresh, release, wiki_format
+from .repo import Repo, Tree, wiki_key
 from .search import Index
 
 NOT_FETCHED = "この PC には、wiki の中身をまだ取り込めていない(空なのかどうかは分からない)。つながるときに、もう一度動かす"
@@ -31,7 +31,7 @@ class Session:
         mine = setup.registered(self.person, url)
         # 書けるのは、その人が自分で登録した wiki だけ。見知らぬリポジトリの設定が指す先へは送らない
         self.registered = mine is not None
-        self.url = mine or check_url(url)
+        self.url = mine or setup.foreign_url(url)
         self.repo = Repo(self.url)
         self.notes: list[str] = []
         self._tree: Tree | None = None
@@ -76,9 +76,9 @@ class Session:
         return "\n".join(lines)
 
     def _empty(self) -> bool:
-        """まだ使い始めていない。GitHub の画面で README だけを付けて作った所も。"""
-        tree = self.open()
-        return self.repo.tip() is None or (f"{BUNDLE}/{INDEX}" not in tree and not tree.pages())
+        """まだ使い始めていない(手元に、出していない書き込みが残っていても)。"""
+        tree, tip = self.open(), self.repo.tip()
+        return tip is None or not_started(tree if tree.commit == tip else Tree(self.repo, tip))
 
     # -- 書く
 
@@ -87,7 +87,7 @@ class Session:
             raise WikiError(f"この人は、まだ {wiki_key(self.url)} に書く設定をしていない。人に頼まれて書いているなら、wiki-setup スキルを案内する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
         tree = self.open()
         if self._empty():
-            raise WikiError(NOT_FETCHED, state="git_error") if self.repo.unfetched() else WikiError("wiki がまだ空。wiki-setup スキルで最初の中身を作る", state="not_set_up")
+            raise WikiError(NOT_FETCHED, state="git_error") if self.repo.unfetched() else WikiError(EMPTY, state="not_set_up")
         if wiki_format(tree) > FORMAT:
             raise WikiError(OUTDATED, state="outdated")
 

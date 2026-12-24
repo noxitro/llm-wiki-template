@@ -81,6 +81,25 @@ class MergeTest(unittest.TestCase):
         self.assertEqual([s.key for s in got], [("evidence", "log"), ("page", "wiki/common/build/foo.md"), ("evidence", "two")])
         self.assertEqual((got[1].head["title"], got[1].body), ("別の題", old[1].body))
 
+    def test_items_given_one_by_one_add_up(self) -> None:
+        """本文の無い区切りは、前の分に本文が無くても、書いてある項目だけを差し替える。"""
+        old = parse(text(section("page", "common/x", base="1", tags="a, b"), section("evidence", "log", title="t"), section("verify", "common/y", base="1", evidence="log"))).sections
+        got = merge(old, parse(text(section("page", "common/x", description="d", tags="c"), section("evidence", "log", url="u"), section("verify", "common/y", base="2"))))
+        self.assertEqual([s.head for s in got], [{"base": "1", "tags": "c", "description": "d"}, {"title": "t", "url": "u"}, {"base": "2"}])
+
+    def test_the_text_after_the_items(self) -> None:
+        """項目だけを先に渡し、後から本文を渡しても、項目は残る。両方に本文があれば、丸ごと置き換わる。"""
+        old = parse(text(section("page", "common/x", tags="a", title="t"))).sections
+        got = merge(old, parse(text(section("page", "common/x", tags="b") + "\n---\n本文")))
+        self.assertEqual([(s.head, s.body) for s in got], [({"tags": "b", "title": "t"}, "本文")])
+        got = merge(got, parse(text(section("page", "common/x", tags="c") + "\n---\n別")))
+        self.assertEqual([(s.head, s.body) for s in got], [({"tags": "c"}, "別")])
+
+    def test_a_section_taken_back_and_sent_again_starts_over(self) -> None:
+        old = parse(text(evidence(), page(tags="old"))).sections
+        got = merge(old, parse(text(f"===== {MARK} remove page common/build/foo", section("page", "common/build/foo", base="1"))))
+        self.assertEqual([(s.key, s.head, s.body is None) for s in got][1:], [(("page", "wiki/common/build/foo.md"), {"base": "1"}, True)])
+
     def test_more(self) -> None:
         self.assertTrue(parse(text(evidence(), end="more")).more)
 

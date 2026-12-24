@@ -16,10 +16,11 @@ from llm_wiki.session import Session  # noqa: E402
 
 
 def read_file(name: str) -> bytes:
-    if re.match(r"[\\/]{2}", name):
-        raise WikiError("ネットワークの場所にあるファイルは読まない", state="errors")
     # Git Bash が正しく変えた後のパスのことも、変えてしまったパスのこともある
-    path = next((p for p in (Path(name), Path(unmangle(name))) if p.is_file()), None)
+    names = (name, unmangle(name))
+    if any(re.match(r"[\\/](?:[\\/]|\?\?)", n) for n in names):  # `\\server\…` と、同じ所を指せる `\??\…`
+        raise WikiError("ネットワークの場所にあるファイルは読まない", state="errors")
+    path = next((p for p in map(Path, names) if p.is_file()), None)
     if path is None:
         raise WikiError(f"下書きのファイルが無い: {name}", state="errors")
     if path.stat().st_size > 1_000_000:

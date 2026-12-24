@@ -17,6 +17,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import zlib
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO, Iterable, Iterator, NamedTuple
@@ -39,6 +40,10 @@ _GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"
 
 # その人の git の設定に左右されないように、いつも渡すもの。文字の符号と、clone したときの相手の名前(origin のほかにしている人がいる)
 _GIT_SETTINGS = ("protocol.ext.allow=never", "core.quotepath=off", "i18n.commitEncoding=UTF-8", "i18n.logOutputEncoding=UTF-8", "clone.defaultRemoteName=origin")
+# Git Bash が SSH_ASKPASS に入れる、入力の窓を出すプログラム
+_WINDOW_RE = re.compile(r"(?:^|[\\/])git-(?:gui--)?askpass(?:\.exe)?$", re.IGNORECASE)
+# 頼んだ番号のものが、手元の写しの中で壊れている(その番号のものがあるので、取り寄せても置けない・途中で切れている)
+_BROKEN_RE = re.compile("cannot read existing object|unable to stream")
 
 
 class GitError(WikiError):
@@ -72,6 +77,9 @@ def run_git(args: Iterable[str], cwd: Path | None = None, data: bytes | None = N
     # 資格情報の入力を待って止まらない。git の文面は英語にそろえる
     full.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "LC_ALL": "C", "LANGUAGE": "C"})
     full.setdefault("GIT_SSH_COMMAND", "ssh -oBatchMode=yes")
+    # その人が決めたもの(GIT_ASKPASS・core.askPass・SSH_ASKPASS)は、鍵を返すプログラムかもしれないので、替えない
+    if _WINDOW_RE.search(full.get("SSH_ASKPASS", "")):
+        full["SSH_ASKPASS"] = ""
     full.update(env or {})
     command = ["git", *(a for setting in _GIT_SETTINGS for a in ("-c", setting)), *args]
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, tempfile.TemporaryFile() as source:
@@ -446,7 +454,7 @@ class Repo:
 
     def unfetched(self) -> bool:
         """手元に何も無いのに、最後の取り込みに失敗している。wiki が空なのかどうかは、分からない。"""
-        return self.tip() is None and bool(self.state().get("retry_after"))
+        return self.tip() is None and bool(self.state().get("unsynced"))
 
     def view(self) -> str | None:
         """読む位置。まだ公開していない書き込みがあれば、それを重ねたもの。"""
@@ -478,7 +486,7 @@ class Repo:
             self.git("remote", "set-url", "origin", self.url)
             self.update_state(url=self.url)
         try:
-            listed = self.git("ls-remote", "--symref", "origin", "HEAD", timeout=30, check=False)
+            listed = self.git("ls-remote", "--symref", "origin", "HEAD", "refs/heads/*", timeout=30, check=False)
         except GitError as e:
             return e.stderr
         if listed.code:
@@ -492,7 +500,23 @@ class Repo:
             problem = self._fetch()
             if problem:
                 return problem
+        elif not tip and "\trefs/heads/" in text:
+            return "リモートの既定ブランチが、無いブランチを指している(ほかのブランチはある)。人に、リポジトリの既定ブランチの設定を直してもらう"
+        elif not tip and self.tip():
+            # 空で作り直してある。手元の先端を今の main と思い続けると、捨てたはずの履歴を、次に書くときに全部 push してしまう
+            problem = self._remake()
+            if problem:
+                return problem
         self.update_state(fetched=time.time())
+        return None
+
+    def _remake(self) -> str | None:
+        """手元の写しを、リモートから作り直す(ロックの中で呼ぶ)。未公開の分は outbox にあるので、無くならない。できなければ理由。"""
+        try:
+            self._clone()
+        except (OSError, WikiError) as e:
+            return str(e) or type(e).__name__
+        self.update_state(fetched=0, retry_after=0)  # 未公開の分を重ねたコミットは、手元だけのものなので無くなった。次のコマンドが、すぐに重ね直す
         return None
 
     def _fetch(self) -> str | None:
@@ -506,12 +530,9 @@ class Repo:
                 return _tail(done.error()) or "取り込めなかった"
         except GitError as e:
             return e.stderr
-        # つながるのに取り込めないのは、手元の写しが壊れているとき。未公開の分は outbox にあるので、作り直してよい
-        try:
-            self._clone()
-        except (OSError, WikiError) as e:
-            return _tail(done.error()) or str(e)
-        return None
+        # つながるのに取り込めないのは、手元の写しが壊れているとき
+        problem = self._remake()
+        return problem and (_tail(done.error()) or problem)
 
     def fresh(self, max_age: float) -> bool:
         return 0 <= time.time() - float(self.state().get("fetched") or 0) < max_age
@@ -527,15 +548,41 @@ class Repo:
                 yield mode, oid, path
 
     def list_tree(self, commit: str) -> dict[str, str]:
+        try:
+            rows = list(self._rows(commit))
+        except GitError as e:
+            if e.code < 0:  # 時間切れ
+                raise
+            # 電源が落ちたなどで、手元の写しの中身が壊れている。先端の番号はリモートと同じなので、待っていても取り込み直されない
+            with self.lock():
+                try:
+                    rows = list(self._rows(commit))  # 待つ間に、別のセッションが作り直した
+                except GitError:
+                    # 今の読む位置でなければ、待つ間に作り直されて、手元だけのコミットが無くなった。もう一度作り直しても戻らない
+                    if commit not in (self.view(), self.tip()) or self._remake():
+                        raise
+                    rows = list(self._rows(commit))
         # シンボリックリンク(120000)は、バンドルの外を指せるので読まない(OKF §3.2)。160000 はサブモジュール
-        return {path.decode("utf-8", "surrogateescape"): oid for mode, oid, path in self._rows(commit) if mode not in ("120000", "160000")}
+        return {path.decode("utf-8", "surrogateescape"): oid for mode, oid, path in rows if mode not in ("120000", "160000")}
 
     def read_blobs(self, oids: Iterable[str]) -> dict[str, bytes]:
         """`cat-file --batch` で読む(無いものは入らない)。1 行に 1 つ渡すので、改行を含みうる名前では読まない。"""
         wanted = list(dict.fromkeys(oids))
         if not wanted:
             return {}
-        data = self.git("cat-file", "--batch", data=("\n".join(wanted) + "\n").encode(), timeout=180, check=False).stdout
+        def ask() -> tuple[Done, bool]:
+            """読んだ結果と、手元の写しが壊れているか。手元だけのものが壊れていても、git は、サーバーに無いとしか言わない。"""
+            done = self.git("cat-file", "--batch", data=("\n".join(wanted) + "\n").encode(), timeout=180, check=False)
+            return done, bool(done.error()) and (bool(_BROKEN_RE.search(done.error())) or any(map(self._broken, wanted)))
+
+        done, broken = ask()
+        if broken:
+            with self.lock():
+                done, broken = ask()  # 待つ間に、別のセッションが作り直した
+                if broken and not self._remake():
+                    self.prefetch(MAIN, wanted)  # 新しい写しには、まだどの中身も無い
+                    done, _ = ask()
+        data = done.stdout
         out: dict[str, bytes] = {}
         pos = 0
         for oid in wanted:
@@ -571,11 +618,32 @@ class Repo:
 
     # -- 書く
 
+    def _loose(self, oid: str) -> Path:
+        """git が、1 つずつのファイルで置く場所(pack の中にだけあるものは、ファイルが無い)。"""
+        return self.git_dir / "objects" / oid[:2] / oid[2:]
+
+    def _broken(self, oid: str) -> bool:
+        try:
+            return self._loose(oid).exists() and not zlib.decompress(self._loose(oid).read_bytes())
+        except (OSError, zlib.error):
+            return True
+
+    def _put(self, *args: str, **options) -> list[str]:
+        """git に置かせて、番号を返す。
+
+        置いた直後に電源が落ちると、空のファイルが残ることがある。git は、同じ番号のファイルがあれば置き直さないので、壊れていれば、消してからもう一度置かせる。
+        """
+        made = self.git(*args, **options).text().split()
+        broken = [oid for oid in made if self._broken(oid)]
+        for oid in broken:
+            _force_remove(os.unlink, self._loose(oid), None)
+        return self.git(*args, **options).text().split() if broken else made
+
     def write_blobs(self, changes: dict[str, bytes | None]) -> dict[str, str | None]:
         """中身を置いて、パスごとの番号を返す(消すものは None)。"""
         out: dict[str, str | None] = {}
         for path, content in changes.items():
-            out[path] = None if content is None else self.git("hash-object", "-w", "--stdin", data=content or None).text()
+            out[path] = None if content is None else self._put("hash-object", "-w", "--stdin", data=content or None)[0]
         return out
 
     def commit(self, parent: str | None, changes: dict[str, str | None], message: str, author: tuple[str, str]) -> str:
@@ -592,7 +660,7 @@ class Repo:
             if extra:
                 raise WikiError(f"変えるつもりの無いファイルが変わったので、やめた: {', '.join(sorted(extra)[:5])}")
         env = {"GIT_AUTHOR_NAME": author[0], "GIT_AUTHOR_EMAIL": author[1], "GIT_COMMITTER_NAME": author[0], "GIT_COMMITTER_EMAIL": author[1]}
-        return self.git("commit-tree", root, *(["-p", parent] if parent else []), "-F", "-", data=message.encode("utf-8"), env=env).text()
+        return self._put("commit-tree", root, *(["-p", parent] if parent else []), "-F", "-", data=message.encode("utf-8"), env=env)[0]
 
     def _write_tree(self, parent: str | None, changes: dict[str, str | None]) -> str:
         folders = {""}
@@ -618,7 +686,7 @@ class Repo:
             level = sorted(f for f in folders if (f.count("/") + 1 if f else 0) == depth)
             kept = [f for f in level if entries[f] or not f]
             stream = b"\0".join(b"".join(_tree_row(mode, oid, name) for name, (mode, oid) in entries[f].items()) for f in kept) + b"\0"
-            made = self.git("mktree", "-z", "--missing", "--batch", data=stream).text().split() if kept else []
+            made = self._put("mktree", "-z", "--missing", "--batch", data=stream) if kept else []
             if len(made) != len(kept):
                 raise WikiError("git mktree が、頼んだ数の木を返さなかった")
             for f, oid in zip(kept, made):
@@ -637,12 +705,17 @@ class Repo:
 
     def push(self, commit: str) -> str | None:
         """既定ブランチへ出す。出せなければ理由。先を越されたのか断られたのかは、呼んだ側が先端を見て決める。"""
-        branch = self.branch
+        branch, tip = self.branch, self.tip()
+        if tip and self.git("merge-base", "--is-ancestor", tip, commit, check=False).code:  # 下の印は、上に積んでいないコミットだと、ほかの人の分を消して出せてしまう
+            return "! [rejected] 手元の先端が、当てた後に進んだ"
         # PC の push 前の検査(フック)には、作業フォルダがある前提で書かれたものがある。検査が動くように、空のフォルダを渡す
         desk = self.dir / "worktree"
         desk.mkdir(exist_ok=True)
+        # 当てた先端のままのブランチにだけ出す。取り込んだ後に既定ブランチの名前が変わっていたとき、前の名前のブランチを新しく作ってしまわないように
+        lease = f"--force-with-lease=refs/heads/{branch}:{tip or ''}"
         try:
-            done = run_git([f"--git-dir={self.git_dir}", f"--work-tree={desk}", "push", "--porcelain", "origin", f"{commit}:refs/heads/{branch}"], cwd=desk, env=ssh_env(self.url, self.git_dir), timeout=120, check=False)
+            done = run_git([f"--git-dir={self.git_dir}", f"--work-tree={desk}", "push", "--porcelain", lease, "origin", f"{commit}:refs/heads/{branch}"],
+                           cwd=desk, env=ssh_env(self.url, self.git_dir), timeout=120, check=False)
         except GitError as e:
             return e.stderr or "終わらなかった"
         if not done.code:
