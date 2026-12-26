@@ -386,6 +386,8 @@ class Repo:
         if self._locked:
             yield
             return
+        if self._torn:
+            self._torn = None  # 待つ間に、別のセッションが写しを作り直すかもしれない。順番が来ても来なくても、見直す
         with file_lock(self.dir / "lock", timeout):
             self._locked = True
             try:
@@ -518,13 +520,13 @@ class Repo:
     def sync(self) -> str | None:
         """最新を取り込む(ロックの中で呼ぶ)。取り込めなければ理由を返す(手元にある分で続けられる)。"""
         problem = self._sync()
+        if not problem and not self.state().get("fetched") and not self.tip():  # 作り直しただけでは、wiki が空なのかがまだ分からない
+            problem = self._sync()
         if problem:
             self.update_state(unsynced=True)
         return problem
 
     def _sync(self) -> str | None:
-        if self._torn:
-            self._torn = None  # ロックを待つ間に、別のセッションが作り直しているかもしれない
         if self.torn():
             return self._remake()
         if self.state().get("url") != self.url:  # 写しを作った後で、登録した URL が変わった(https から ssh へ、など)
@@ -548,8 +550,9 @@ class Repo:
                 return problem
         elif not tip and "\trefs/heads/" in text:
             return "リモートの既定ブランチが、無いブランチを指している(ほかのブランチはある)。人に、リポジトリの既定ブランチの設定を直してもらう"
-        elif not tip and self.tip():
-            # 空で作り直してある。手元の先端を今の main と思い続けると、捨てたはずの履歴を、次に書くときに全部 push してしまう
+        elif not tip and (self.tip() or self.git("rev-parse", "--git-dir", check=False).code):
+            # 空で作り直してある。手元の先端を今の main と思い続けると、捨てたはずの履歴を、次に書くときに全部 push してしまう。
+            # 先端が無くて写しの HEAD が壊れていても、git は相手に聞けるので、ここまで来る。直さないと、最初の中身を書けない
             problem = self._remake()
             if problem:
                 return problem

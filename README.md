@@ -246,7 +246,7 @@ OKF より狭くしている所もあります。`title`・`description`・`stat
 | `similar_threshold` | 似たページとみなす近さ(0〜1) |
 | `search_results`・`search_other_scopes` | 検索で出す件数と、そのうちほかの scope の件数 |
 | `max_reviews` | 審査をやり直す回数の上限 |
-| `push_attempts` | 先を越されたときに、続けて試す回数。探すときや読むときに、残っている分をついでに出すなら、待たせないように 2 回まで |
+| `push_attempts` | 先を越されたときに、続けて試す回数。検索するときやページを開くときに、残っている分をついでに出すなら、待たせないように 2 回まで |
 | `fetch_interval_seconds` | 続けて探すときに、取り込み直さない秒数 |
 | `maintain_items`・`maintain_samples`・`maintain_recheck_days` | 見直しの 1 回の件数、そのうち最近入ったページから抜き取る件数、見直した後に候補から外す日数 |
 

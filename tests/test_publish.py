@@ -14,7 +14,7 @@ from helpers import BY, MARK, NOW, SCRIPTS, WikiTest, evidence, git, page, repo_
 import wiki_admin
 from llm_wiki import publish as publish_module, save
 from llm_wiki.common import write_text
-from llm_wiki.repo import MAIN, VIEW, Done, Repo, file_lock
+from llm_wiki.repo import MAIN, VIEW, Busy, Done, Repo, file_lock
 
 THREE = "**要点**: a。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^log]"
 # wiki.py を動かす別のプロセス。渡された分を手元のページに当て終えたら、印のファイルを置く
@@ -608,6 +608,32 @@ class OfflineTest(PublishCase):
             self.assertIn("common/build/foo", a.wiki("search", "LNK2019"))
         self.assertEqual(clone.call_count, 1)
         self.assertGreater(waits[0], 10)  # 作り直すのは、3 秒では終わらないことがある
+
+    def test_a_mended_copy_is_read_even_if_the_turn_does_not_come(self) -> None:
+        """別のセッションが写しを作り直した後も、長く書き続けている。順番が来なくても、直った写しで答える。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        self.tear(a)
+
+        def busy(path, timeout: float):
+            a.repo.sync()
+            raise Busy()
+
+        with mock.patch.object(repo_module, "file_lock", busy):
+            self.assertIn("common/build/foo", a.wiki("search", "LNK2019"))
+
+    def test_what_another_session_found_offline_is_not_tried_again(self) -> None:
+        """返事をしないサーバーを、順番を待った後に、もう一度待たない。"""
+        a, lock = self.world.pc("alice"), Repo.lock
+        a.write(evidence(), page())
+
+        def after(repo: Repo, timeout: float = 90):
+            repo.update_state(unsynced=True, retry_after=time.time() + 100)
+            return lock(repo, timeout)
+
+        with mock.patch.object(Repo, "lock", after), mock.patch.object(Repo, "sync", side_effect=AssertionError("もう一度つなぎに行った")):
+            self.assertIn("common/build/foo", a.wiki("search", "LNK2019"))
+            self.assertIn("少し前に最新を取り込めなかった", a.wiki("list"))
 
     def test_the_reviewer_can_read_after_the_copy_broke(self) -> None:
         a = self.world.pc("alice")

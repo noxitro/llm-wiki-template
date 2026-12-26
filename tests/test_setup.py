@@ -6,7 +6,7 @@ import re
 import unittest
 from unittest import mock
 
-from helpers import MARK, WikiTest, evidence, git, page, section
+from helpers import MARK, WikiTest, World, evidence, git, page, section
 from llm_wiki import report, setup
 from llm_wiki.common import WikiError
 from llm_wiki.repo import Repo
@@ -50,6 +50,18 @@ class EmptyTest(WikiTest):
         a.write(evidence(), page("render/foo"))
         self.assertIn("wiki/render/foo.md", self.world.files())
         self.assertIn("エラー 0 件 / 警告 0 件", a.wiki("lint"))
+
+    def test_the_first_contents_go_out_even_if_the_copy_broke(self) -> None:
+        """空の wiki を見た後に写しが壊れても、1 回目で作り直して、最初の中身を公開する。"""
+        for name in ("config", "HEAD"):
+            world = World()
+            self.addCleanup(world.close)
+            with self.subTest(name):
+                a = world.pc("alice")
+                a.wiki("search", "x")
+                (a.repo.git_dir / name).write_bytes(b"")
+                self.assertIn("公開した", a.admin("init-wiki", "--yes"))
+                self.assertIn("wiki/index.md", world.files())
 
     def test_an_empty_repository_is_explained(self) -> None:
         a = self.world.pc("alice")
@@ -501,12 +513,14 @@ class PurgeTest(WikiTest):
 
     def test_a_search_that_was_waiting_does_not_publish_what_goes(self) -> None:
         """下見が取り込んでいる間に、別の AI が検索を始めている。下見の後に順番が来ても、出さない。"""
-        a, lock = self.world.pc("alice"), Repo.lock
+        a, lock, seen = self.world.pc("alice"), Repo.lock, []
         self.pending(a, evidence(), page(body="**要点**: 消したい文。[^log]"))
 
         def shown(repo: Repo, timeout: float = 90):
-            with mock.patch.object(Repo, "lock", lock):
-                self.assertIn("公開せずに取り消す", a.admin("purge", "common/build/foo"))
+            if not seen:
+                seen.append(True)
+                with mock.patch.object(Repo, "lock", lock):
+                    self.assertIn("公開せずに取り消す", a.admin("purge", "common/build/foo"))
             return lock(repo, timeout)
 
         with mock.patch.object(Repo, "lock", shown):
@@ -522,9 +536,24 @@ class PurgeTest(WikiTest):
         (a.repo.git_dir / "HEAD").write_bytes(b"")
         self.world.remote.rename(self.world.dir / "gone")
         for command in (("purge", "common/build/foo"), ("purge", "common/build/foo", "--yes"), ("init-wiki",), ("scopes",)):
-            self.assertIn("まだ取り込めていない", self.assertState(a.admin(*command), "git_error"))
+            told = self.assertState(a.admin(*command), "git_error")
+            self.assertIn("まだ取り込めていない", told)
+            self.assertNotIn("discard", told)  # 頼まれるまで出さない分は、search をしても公開されない
         self.assertIn("まだ取り込めていない", a.wiki("history"))
         self.assertEqual(len(a.outbox()), 1)
+
+    def test_what_can_still_be_done_is_told_while_the_copy_cannot_be_read(self) -> None:
+        """消せなかった返事だけを見て検索すると、消したい書き込みが公開される。公開せずに取り消す方法を伝える。"""
+        a = self.world.pc("alice")
+        reply = a.save(evidence(), page(body="**要点**: 消したい文。[^log]"))
+        token = a.review(reply)
+        self.world.remote.rename(self.world.dir / "gone")
+        self.assertState(a.approve(reply, token), "pending")
+        (a.repo.git_dir / "HEAD").write_bytes(b"")
+        self.assertIn("`discard <番号>` で取り消す", self.assertState(a.admin("purge", "common/build/foo", "--yes"), "git_error"))
+        self.assertIn(reply.id, a.wiki("status"))
+        self.assertIn("取り消した", a.wiki("discard", reply.id))
+        self.assertEqual(a.outbox(), [])
 
     def test_a_copy_that_waits_is_not_published_by_the_removal(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")

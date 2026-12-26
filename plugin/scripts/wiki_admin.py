@@ -57,10 +57,11 @@ def _open(url: str, person: dict, notes: list[str], send: bool = True) -> tuple[
     with repo.lock():  # ほかの AI が書いていれば、終わるのを待つ。手元の古い分だけを見て「無い」と答えない
         repo.update_state(retry_after=0)  # つながらなかった直後でも、もう一度つなぐ
         notes += refresh(repo, load_config(), now(), send=send and setup.registered(person, url) is not None, latest=True)
-        if not send and any(not c.get("held") for c in Outbox(repo).load()):  # 人に見せている間に、wiki.py のついでに、取り消すはずの書き込みを出してしまわない
+        waiting = not send and any(not c.get("held") for c in Outbox(repo).load())
+        if waiting:  # 人に見せている間に、wiki.py のついでに、取り消すはずの書き込みを出してしまわない
             repo.update_state(retry_after=time.time() + RETRY_SECONDS)
         if repo.unsure() and not repo.tip():  # 公開済みかどうかが分からないまま、「無い」「公開していない」と答えない
-            raise WikiError(NOT_FETCHED, state="git_error")
+            raise WikiError(NOT_FETCHED + ("\n\nまだ公開していない書き込みがある。それを消したいなら、先に `wiki.py` の `status` で番号を見て、`discard <番号>` で取り消す(`search` や `show` を使うと、公開されることがある)" if waiting else ""), state="git_error")
         return repo, Tree(repo, repo.view())
 
 

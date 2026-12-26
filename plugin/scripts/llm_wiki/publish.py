@@ -572,6 +572,11 @@ def _resting(repo: Repo) -> bool:
     return 0 < float(repo.state().get("retry_after") or 0) - time.time() <= RETRY_SECONDS
 
 
+def _offline(repo: Repo) -> bool:
+    """つながらなかった直後。取り込むのも休む。"""
+    return _resting(repo) and bool(repo.state().get("unsynced"))
+
+
 def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = False) -> list[str]:
     """探す・読む前に、最新を取り込み、出せていなかった分を出す。待たせないよう、だめなら手元の分で続ける。
 
@@ -579,17 +584,19 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
     latest なら、少し前に取り込んだばかりでも、もう一度取り込む。できなければ、いつも知らせる。
     """
     repo.ensure_clone()
-    resting = _resting(repo)
-    if resting and repo.state().get("unsynced"):  # つながらなかった直後は、取り込むのも休む
-        return ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest else []
+    rest = ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest else []
+    if _offline(repo):
+        return rest
     # つながるのに出せなかった直後は、出すのだけを休む。取り込みまで休むと、古い中身で答えたり、同じ話題のページを重ねて書いたりする
-    waiting = send and not resting and any(not c.get("held") for c in Outbox(repo).load())
+    waiting = send and not _resting(repo) and any(not c.get("held") for c in Outbox(repo).load())
     # 先端が読めなければ、間を空けずに取り込む。写しが壊れているなら、そこで作り直される
     if not latest and not waiting and repo.fresh(config["fetch_interval_seconds"]) and (repo.tip() or not repo.unsure()):
         return []
     notes: list[str] = []
     try:
         with repo.lock(timeout=30 if repo.torn() else 3):  # 写しが壊れていれば、別のセッションが作り直すのを待つ
+            if _offline(repo):  # 待つ間に、別のセッションが、つながらないのを確かめた
+                return rest
             if waiting and not _resting(repo):  # ロックを待つ間に、purge の下見が、出すのを止めていることがある
                 result = publish(repo, config if latest else {**config, "push_attempts": min(config["push_attempts"], QUICK_ATTEMPTS)}, now)
                 notes += result.notes()
