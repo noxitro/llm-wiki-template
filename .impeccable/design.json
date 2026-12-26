@@ -1,0 +1,883 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-26T04:21:01Z",
+  "title": "Design System: LLM Wiki の閲覧画面",
+  "extensions": {
+    "colorMeta": {
+      "post": {
+        "role": "primary",
+        "displayName": "案内板の緑",
+        "canonical": "light-dark(#0b5a3c, #0d3226)",
+        "tonalRamp": [
+          "#001006",
+          "#002d1c",
+          "#114e35",
+          "#2a7051",
+          "#4e9371",
+          "#7ab496",
+          "#a8d5bd",
+          "#d7f8e6"
+        ]
+      },
+      "act": {
+        "role": "primary",
+        "displayName": "押す緑",
+        "canonical": "light-dark(#0b5a3c, #1c7355)",
+        "tonalRamp": [
+          "#001006",
+          "#002d1c",
+          "#114e35",
+          "#2a7051",
+          "#4e9371",
+          "#7ab496",
+          "#a8d5bd",
+          "#d7f8e6"
+        ]
+      },
+      "press": {
+        "role": "primary",
+        "displayName": "押す緑(触れたとき)",
+        "canonical": "light-dark(#084730, #248a67)",
+        "tonalRamp": [
+          "#000f07",
+          "#092c1e",
+          "#1e4c38",
+          "#366e55",
+          "#589075",
+          "#82b29a",
+          "#aed4c0",
+          "#dbf6e8"
+        ]
+      },
+      "post-ink": {
+        "role": "neutral",
+        "displayName": "柱の白",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "post-soft": {
+        "role": "neutral",
+        "displayName": "柱の薄い文字",
+        "canonical": "light-dark(#cde7da, #b9d6c9)",
+        "tonalRamp": [
+          "#060d09",
+          "#1b2822",
+          "#34473e",
+          "#50675c",
+          "#71897d",
+          "#96aba0",
+          "#bdcec5",
+          "#e6f2ec"
+        ]
+      },
+      "post-line": {
+        "role": "neutral",
+        "displayName": "柱の線",
+        "canonical": "light-dark(#3a7d62, #2f5c4b)",
+        "tonalRamp": [
+          "#001007",
+          "#022d1e",
+          "#134d38",
+          "#2c7055",
+          "#4f9276",
+          "#7bb39a",
+          "#a9d5c0",
+          "#d8f7e8"
+        ]
+      },
+      "green": {
+        "role": "primary",
+        "displayName": "確かめた緑",
+        "canonical": "light-dark(#0b6a45, #4fcf9c)",
+        "tonalRamp": [
+          "#001006",
+          "#002e1a",
+          "#014f32",
+          "#1a724d",
+          "#43956d",
+          "#73b692",
+          "#a3d7ba",
+          "#d4f9e4"
+        ]
+      },
+      "link": {
+        "role": "secondary",
+        "displayName": "行き先の青",
+        "canonical": "light-dark(#0b57b0, #8dbdff)",
+        "tonalRamp": [
+          "#000925",
+          "#002352",
+          "#003f86",
+          "#165eb8",
+          "#3d82de",
+          "#6ba7f8",
+          "#a8ccfe",
+          "#e4f0ff"
+        ]
+      },
+      "here": {
+        "role": "tertiary",
+        "displayName": "現在地の朱",
+        "canonical": "light-dark(#cf2b1e, #ff7a66)",
+        "tonalRamp": [
+          "#210000",
+          "#4e0000",
+          "#810100",
+          "#b80300",
+          "#e13f30",
+          "#ff7462",
+          "#feb4a7",
+          "#ffe9e5"
+        ]
+      },
+      "warn": {
+        "role": "tertiary",
+        "displayName": "注意の黄",
+        "canonical": "#ffcf1f",
+        "tonalRamp": [
+          "#110a00",
+          "#2f2400",
+          "#514001",
+          "#775e00",
+          "#9e7e05",
+          "#c7a006",
+          "#e5c76d",
+          "#ffeebd"
+        ]
+      },
+      "warn-ink": {
+        "role": "tertiary",
+        "displayName": "黄の上の墨",
+        "canonical": "#1a1a10",
+        "tonalRamp": [
+          "#0b0b07",
+          "#25261f",
+          "#434339",
+          "#626256",
+          "#838377",
+          "#a6a69b",
+          "#cacac1",
+          "#efefe8"
+        ]
+      },
+      "hit": {
+        "role": "tertiary",
+        "displayName": "当たった語の緑",
+        "canonical": "light-dark(#a9e6c6, #1c6b4a)",
+        "tonalRamp": [
+          "#001007",
+          "#082c1d",
+          "#1c4d37",
+          "#346f53",
+          "#569174",
+          "#80b298",
+          "#add4bf",
+          "#daf6e7"
+        ]
+      },
+      "hit-ink": {
+        "role": "tertiary",
+        "displayName": "当たった語の文字",
+        "canonical": "light-dark(#16231d, #ffffff)",
+        "tonalRamp": [
+          "#070d0a",
+          "#1f2723",
+          "#39453f",
+          "#56655e",
+          "#77877f",
+          "#9ba9a2",
+          "#c1ccc7",
+          "#e9f1ed"
+        ]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "紙",
+        "canonical": "light-dark(#f1f5f3, #151b1a)",
+        "tonalRamp": [
+          "#0a0b0b",
+          "#242625",
+          "#404341",
+          "#5f6260",
+          "#808381",
+          "#a3a6a4",
+          "#c7cac8",
+          "#edefee"
+        ]
+      },
+      "face": {
+        "role": "neutral",
+        "displayName": "面",
+        "canonical": "light-dark(#ffffff, #1d2524)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "sunk": {
+        "role": "neutral",
+        "displayName": "くぼみ",
+        "canonical": "light-dark(#e6edea, #111615)",
+        "tonalRamp": [
+          "#0a0c0b",
+          "#232624",
+          "#3e4341",
+          "#5d6360",
+          "#7e8481",
+          "#a1a6a4",
+          "#c6cac8",
+          "#ecefee"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "墨",
+        "canonical": "light-dark(#16231d, #e6eeea)",
+        "tonalRamp": [
+          "#070d0a",
+          "#1f2723",
+          "#39453f",
+          "#56655e",
+          "#77877f",
+          "#9ba9a2",
+          "#c1ccc7",
+          "#e9f1ed"
+        ]
+      },
+      "soft": {
+        "role": "neutral",
+        "displayName": "薄墨",
+        "canonical": "light-dark(#4b5b54, #a3b3ac)",
+        "tonalRamp": [
+          "#070d0a",
+          "#1e2723",
+          "#384540",
+          "#55665e",
+          "#76877f",
+          "#9aa9a2",
+          "#c0ccc7",
+          "#e8f1ed"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "罫線",
+        "canonical": "light-dark(#ccd8d2, #34403c)",
+        "tonalRamp": [
+          "#080c0a",
+          "#212724",
+          "#3c4440",
+          "#5a645f",
+          "#7a8580",
+          "#9ea8a3",
+          "#c3cbc7",
+          "#eaf0ed"
+        ]
+      },
+      "frame": {
+        "role": "neutral",
+        "displayName": "枠",
+        "canonical": "light-dark(#71837b, #7f908a)",
+        "tonalRamp": [
+          "#070d0a",
+          "#1e2823",
+          "#384640",
+          "#55665e",
+          "#75877f",
+          "#99a9a2",
+          "#c0cdc7",
+          "#e8f1ed"
+        ]
+      },
+      "zone-0": {
+        "role": "neutral",
+        "displayName": "色の無い地区の札",
+        "canonical": "#55645d",
+        "tonalRamp": [
+          "#070d0a",
+          "#1f2723",
+          "#394540",
+          "#56655e",
+          "#77877f",
+          "#9ba9a2",
+          "#c1ccc7",
+          "#e9f1ed"
+        ]
+      },
+      "zone-1": {
+        "role": "tertiary",
+        "displayName": "地区 1 の札",
+        "canonical": "#498325",
+        "tonalRamp": [
+          "#021000",
+          "#102d00",
+          "#234e00",
+          "#38720d",
+          "#5a9438",
+          "#82b668",
+          "#aed79b",
+          "#dbf9ce"
+        ]
+      },
+      "zone-2": {
+        "role": "tertiary",
+        "displayName": "地区 2 の札",
+        "canonical": "#0f7d9d",
+        "tonalRamp": [
+          "#000e15",
+          "#002a37",
+          "#004a5f",
+          "#036c88",
+          "#2c8faf",
+          "#65b1ce",
+          "#9ad3ea",
+          "#d9f4fe"
+        ]
+      },
+      "zone-3": {
+        "role": "tertiary",
+        "displayName": "地区 3 の札",
+        "canonical": "#875216",
+        "tonalRamp": [
+          "#170700",
+          "#391d00",
+          "#613600",
+          "#885317",
+          "#ac743d",
+          "#cb9a6b",
+          "#e9c19c",
+          "#feebda"
+        ]
+      },
+      "zone-4": {
+        "role": "tertiary",
+        "displayName": "地区 4 の札",
+        "canonical": "#5c407c",
+        "tonalRamp": [
+          "#10051b",
+          "#2c1b3f",
+          "#4c3567",
+          "#6e528f",
+          "#8f73b3",
+          "#b198d1",
+          "#d2bfed",
+          "#f2eaff"
+        ]
+      },
+      "zone-5": {
+        "role": "tertiary",
+        "displayName": "地区 5 の札",
+        "canonical": "#ac497a",
+        "tonalRamp": [
+          "#1d000e",
+          "#440a2a",
+          "#6e1f49",
+          "#99386a",
+          "#bf5b8b",
+          "#de84ad",
+          "#f9b0d0",
+          "#ffe7f0"
+        ]
+      },
+      "zone-6": {
+        "role": "tertiary",
+        "displayName": "地区 6 の札",
+        "canonical": "#7153dd",
+        "tonalRamp": [
+          "#0d002e",
+          "#270c60",
+          "#432495",
+          "#6240c9",
+          "#8165f1",
+          "#a193fe",
+          "#c6c1fe",
+          "#edecfe"
+        ]
+      },
+      "zone-7": {
+        "role": "tertiary",
+        "displayName": "地区 7 の札",
+        "canonical": "#950681",
+        "tonalRamp": [
+          "#1c0017",
+          "#44003a",
+          "#730063",
+          "#a01b8b",
+          "#c746af",
+          "#e576ce",
+          "#ffa8ea",
+          "#ffe6f8"
+        ]
+      },
+      "zone-8": {
+        "role": "tertiary",
+        "displayName": "地区 8 の札",
+        "canonical": "#94151f",
+        "tonalRamp": [
+          "#200001",
+          "#4d0007",
+          "#7b131a",
+          "#a92e31",
+          "#d15351",
+          "#ef807a",
+          "#ffb2ad",
+          "#fee9e7"
+        ]
+      },
+      "dot-0": {
+        "role": "neutral",
+        "displayName": "色の無い地区の点",
+        "canonical": "light-dark(#55645d, #93a39c)",
+        "tonalRamp": [
+          "#070d0a",
+          "#1f2723",
+          "#394540",
+          "#56655e",
+          "#77877f",
+          "#9ba9a2",
+          "#c1ccc7",
+          "#e9f1ed"
+        ]
+      },
+      "dot-1": {
+        "role": "tertiary",
+        "displayName": "地区 1 の点",
+        "canonical": "light-dark(#498325, #2f9a38)",
+        "tonalRamp": [
+          "#021000",
+          "#102d00",
+          "#234e00",
+          "#38720d",
+          "#5a9438",
+          "#82b668",
+          "#aed79b",
+          "#dbf9ce"
+        ]
+      },
+      "dot-2": {
+        "role": "tertiary",
+        "displayName": "地区 2 の点",
+        "canonical": "light-dark(#0f7d9d, #17afcc)",
+        "tonalRamp": [
+          "#000e15",
+          "#002a37",
+          "#004a5f",
+          "#036c88",
+          "#2c8faf",
+          "#65b1ce",
+          "#9ad3ea",
+          "#d9f4fe"
+        ]
+      },
+      "dot-3": {
+        "role": "tertiary",
+        "displayName": "地区 3 の点",
+        "canonical": "light-dark(#875216, #c4943a)",
+        "tonalRamp": [
+          "#170700",
+          "#391d00",
+          "#613600",
+          "#885317",
+          "#ac743d",
+          "#cb9a6b",
+          "#e9c19c",
+          "#feebda"
+        ]
+      },
+      "dot-4": {
+        "role": "tertiary",
+        "displayName": "地区 4 の点",
+        "canonical": "light-dark(#5c407c, #b67cf6)",
+        "tonalRamp": [
+          "#10051b",
+          "#2c1b3f",
+          "#4c3567",
+          "#6e528f",
+          "#8f73b3",
+          "#b198d1",
+          "#d2bfed",
+          "#f2eaff"
+        ]
+      },
+      "dot-5": {
+        "role": "tertiary",
+        "displayName": "地区 5 の点",
+        "canonical": "light-dark(#ac497a, #a8567d)",
+        "tonalRamp": [
+          "#1d000e",
+          "#440a2a",
+          "#6e1f49",
+          "#99386a",
+          "#bf5b8b",
+          "#de84ad",
+          "#f9b0d0",
+          "#ffe7f0"
+        ]
+      },
+      "dot-6": {
+        "role": "tertiary",
+        "displayName": "地区 6 の点",
+        "canonical": "light-dark(#7153dd, #5a6ce0)",
+        "tonalRamp": [
+          "#0d002e",
+          "#270c60",
+          "#432495",
+          "#6240c9",
+          "#8165f1",
+          "#a193fe",
+          "#c6c1fe",
+          "#edecfe"
+        ]
+      },
+      "dot-7": {
+        "role": "tertiary",
+        "displayName": "地区 7 の点",
+        "canonical": "light-dark(#950681, #e05b9e)",
+        "tonalRamp": [
+          "#1c0017",
+          "#44003a",
+          "#730063",
+          "#a01b8b",
+          "#c746af",
+          "#e576ce",
+          "#ffa8ea",
+          "#ffe6f8"
+        ]
+      },
+      "dot-8": {
+        "role": "tertiary",
+        "displayName": "地区 8 の点",
+        "canonical": "light-dark(#94151f, #cd4805)",
+        "tonalRamp": [
+          "#200001",
+          "#4d0007",
+          "#7b131a",
+          "#a92e31",
+          "#d15351",
+          "#ef807a",
+          "#ffb2ad",
+          "#fee9e7"
+        ]
+      },
+      "map-road": {
+        "role": "neutral",
+        "displayName": "案内図の道",
+        "canonical": "light-dark(#fff, #36433f)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "map-curb": {
+        "role": "neutral",
+        "displayName": "案内図の縁石",
+        "canonical": "light-dark(#a3b5ac, #5a6b66)",
+        "tonalRamp": [
+          "#070d0a",
+          "#1e2823",
+          "#38463f",
+          "#55665e",
+          "#76877f",
+          "#9aa9a2",
+          "#c0cdc6",
+          "#e8f1ec"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "画面とページの題名。"
+      },
+      "prose-title": {
+        "displayName": "Prose title",
+        "purpose": "本文の大見出し。"
+      },
+      "section-title": {
+        "displayName": "Section title",
+        "purpose": "入口・見直し・根拠などの節の見出し。"
+      },
+      "row-title": {
+        "displayName": "Row title",
+        "purpose": "一覧の行の題名。"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "本文のほかの文。"
+      },
+      "prose": {
+        "displayName": "Prose",
+        "purpose": "ページの本文。1 行は 46rem まで。"
+      },
+      "support": {
+        "displayName": "Support",
+        "purpose": "柱・帯・表・小窓・説明の文。"
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "件数・日付・札・補助の事実。"
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "コードの囲み。BIZ UDGothic を先頭にしない。"
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "turn",
+        "value": "rotate .15s",
+        "purpose": "開くと向きの変わる印。"
+      },
+      {
+        "name": "drawer",
+        "value": "translate .2s cubic-bezier(.2, .8, .2, 1)",
+        "purpose": "狭い画面で、左の柱を引き出す。"
+      },
+      {
+        "name": "chart-glide",
+        "value": "200ms, 1 - (1 - t)^3",
+        "purpose": "案内図の拡大と移動(chart.js)。"
+      },
+      {
+        "name": "wait-delay",
+        "value": ".25s",
+        "purpose": "待ちの骨組みを出すまでの間。"
+      },
+      {
+        "name": "tooltip-delay",
+        "value": ".4s",
+        "purpose": "印だけのボタンの名前を出すまでの間。"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow",
+        "value": "47.5rem"
+      },
+      {
+        "name": "short",
+        "value": "31.25rem"
+      },
+      {
+        "name": "side-pinned-height",
+        "value": "42rem"
+      },
+      {
+        "name": "work-tags-narrow",
+        "value": "36rem"
+      },
+      {
+        "name": "work-query-stacked",
+        "value": "46rem"
+      },
+      {
+        "name": "work-home-two",
+        "value": "60rem"
+      },
+      {
+        "name": "work-tags-used",
+        "value": "80rem"
+      },
+      {
+        "name": "aside-map",
+        "value": "60rem"
+      },
+      {
+        "name": "aside",
+        "value": "66rem"
+      },
+      {
+        "name": "aside-list",
+        "value": "92rem"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "ボタン",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "ふつうの操作。枠のある面のボタン。",
+      "html": "<button type=\"button\" class=\"ds-button\">もう一度</button>",
+      "css": ".ds-button { display: inline-flex; align-items: center; gap: .4em; min-block-size: 2.125rem; padding: .2rem .8rem; border-radius: var(--radius); font-family: var(--read); font-size: 1rem; line-height: 1.4; cursor: pointer; border: 1px solid var(--frame); background: var(--face); color: var(--ink); } .ds-button:hover { background: var(--sunk); border-color: var(--ink); } .ds-button:active { background: var(--line); } .ds-button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; } .ds-button:disabled { cursor: default; opacity: .55; }"
+    },
+    {
+      "name": "送るボタン",
+      "kind": "button",
+      "refersTo": "button-submit",
+      "description": "欄を送るボタンだけに使う、いちばん強いボタン。",
+      "html": "<button type=\"submit\" class=\"ds-submit\">探す</button>",
+      "css": ".ds-submit { display: inline-flex; align-items: center; gap: .4em; min-block-size: 2.125rem; padding: .2rem .8rem; border-radius: var(--radius); font-family: var(--read); font-size: 1rem; line-height: 1.4; cursor: pointer; border: 1px solid var(--act); background: var(--act); color: #fff; } .ds-submit:hover { background: var(--press); border-color: var(--press); } .ds-submit:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }"
+    },
+    {
+      "name": "印だけのボタン",
+      "kind": "button",
+      "refersTo": "tool",
+      "description": "上の帯や題名の横の、小さな操作。名前を必ず aria-label に付ける。",
+      "html": "<button type=\"button\" class=\"ds-tool\" aria-label=\"しおりをはさむ\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M5.5 3h9v14L10 13.4 5.5 17Z\"/></svg></button>",
+      "css": ".ds-tool { display: inline-grid; place-items: center; inline-size: 2.25rem; block-size: 2.25rem; padding: 0; border: 0; border-radius: var(--radius); background: none; color: var(--soft); font-size: 1rem; cursor: pointer; } .ds-tool:hover { background: var(--sunk); color: var(--ink); } .ds-tool:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; } .ds-icon { inline-size: 1.15em; block-size: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; vertical-align: -.2em; }"
+    },
+    {
+      "name": "検索欄",
+      "kind": "input",
+      "refersTo": "search-field",
+      "description": "画面の主役の欄。枠は 2px で、打っている間は青。",
+      "html": "<label class=\"ds-find\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M8.7 14.4a5.7 5.7 0 1 0 0-11.4 5.7 5.7 0 0 0 0 11.4ZM13 13l4 4\"/></svg><input type=\"search\" placeholder=\"症状やエラーの行\" aria-label=\"wiki を探す\"></label>",
+      "css": ".ds-find { display: flex; align-items: center; gap: .6rem; padding-inline: .9rem; border: 2px solid var(--frame); border-radius: 8px; background: var(--face); color: var(--ink); font-size: 1rem; } .ds-find:focus-within { border-color: var(--link); } .ds-find input { flex: 1; min-inline-size: 0; border: 0; padding: .55rem 0; background: none; color: inherit; font-family: var(--read); font-size: 1.0625rem; outline: none; } .ds-find input::placeholder { color: var(--soft); opacity: 1; } .ds-icon { inline-size: 1.15em; block-size: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; vertical-align: -.2em; }"
+    },
+    {
+      "name": "左の柱",
+      "kind": "nav",
+      "refersTo": "side-link",
+      "description": "緑の柱の行き先。いまの画面は、白い地に緑の太字へ反転する。",
+      "html": "<nav class=\"ds-side\" aria-label=\"行き先\"><a href=\"#\" aria-current=\"page\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M3 9.5 10 3.5l7 6M5 8.2V16.5h10V8.2M8.3 16.5v-4.3h3.4v4.3\"/></svg><span>入口</span></a><a href=\"#\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M2.8 5.2 7.5 3.4l5 1.8 4.7-1.8v11.4l-4.7 1.8-5-1.8-4.7 1.8ZM7.5 3.4v11.4M12.5 5.2v11.4\"/></svg><span>案内図</span></a><a href=\"#\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M3 5h14M3 10h14M3 15h14M7 5v10\"/></svg><span>一覧</span></a></nav>",
+      "css": ".ds-side { display: grid; inline-size: 15rem; padding: .9rem .75rem; background: var(--post); font-family: var(--read); font-size: .9375rem; line-height: 1.5; } .ds-side a { display: flex; align-items: center; gap: .6rem; padding: .34rem .6rem; border-radius: 6px; color: var(--post-ink); text-decoration: none; } .ds-side a:hover { background: color-mix(in srgb, var(--post-ink) 13%, transparent); } .ds-side a[aria-current=\"page\"] { background: var(--post-ink); color: #0b5a3c; font-weight: 700; } .ds-side a:focus-visible { outline: 2px solid var(--warn); outline-offset: 2px; } .ds-icon { inline-size: 1.15em; block-size: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; vertical-align: -.2em; }"
+    },
+    {
+      "name": "見せ方の切り替え",
+      "kind": "nav",
+      "refersTo": "view-switch-current",
+      "description": "同じ条件のまま、検索・一覧・案内図を行き来する。",
+      "html": "<nav class=\"ds-views\" aria-label=\"見せ方\"><a href=\"#\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M8.7 14.4a5.7 5.7 0 1 0 0-11.4 5.7 5.7 0 0 0 0 11.4ZM13 13l4 4\"/></svg>検索</a><a href=\"#\" aria-current=\"page\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M3 5h14M3 10h14M3 15h14M7 5v10\"/></svg>一覧</a><a href=\"#\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M2.8 5.2 7.5 3.4l5 1.8 4.7-1.8v11.4l-4.7 1.8-5-1.8-4.7 1.8ZM7.5 3.4v11.4M12.5 5.2v11.4\"/></svg>案内図</a></nav>",
+      "css": ".ds-views { display: inline-flex; border: 1px solid var(--frame); border-radius: var(--radius); overflow: hidden; background: var(--face); font-family: var(--read); font-size: .9375rem; } .ds-views a { display: inline-flex; align-items: center; gap: .4rem; min-block-size: 2.25rem; padding-inline: .8rem; color: var(--ink); text-decoration: none; } .ds-views a + a { border-inline-start: 1px solid var(--line); } .ds-views a:hover { background: var(--sunk); } .ds-views a[aria-current=\"page\"] { background: var(--act); color: #fff; } .ds-views a:focus-visible { outline: 2px solid var(--link); outline-offset: -3px; } .ds-icon { inline-size: 1.15em; block-size: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; vertical-align: -.2em; }"
+    },
+    {
+      "name": "住所の札",
+      "kind": "custom",
+      "refersTo": "address-plate",
+      "description": "scope と、案内図の番地。題名のすぐ下と、一覧の行に出す。",
+      "html": "<span class=\"ds-plate\"><a href=\"#\">common</a><a href=\"#\" class=\"ds-plate-at\" title=\"案内図で見る\">C-4</a></span>",
+      "css": ".ds-plate { --zone: #498325; display: inline-flex; align-items: center; padding: .02rem 0 .02rem .55rem; border-radius: 4px; background: var(--zone); color: #fff; font-family: var(--read); font-weight: 700; font-size: .875rem; line-height: 1.65; white-space: nowrap; } .ds-plate a { color: inherit; text-decoration: none; } .ds-plate a:hover { text-decoration: underline; } .ds-plate a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 3px; } .ds-plate-at { min-inline-size: 2.9em; margin-inline-start: .55rem; padding-inline: .5rem; border-inline-start: 1.5px solid #fff; text-align: center; }"
+    },
+    {
+      "name": "状態の印",
+      "kind": "custom",
+      "description": "5 つの状態。色が無くても、形と名前で分かる。",
+      "html": "<ul class=\"ds-states\"><li class=\"ds-stable\"><svg class=\"ds-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle class=\"ds-full\" cx=\"8\" cy=\"8\" r=\"6.2\"/><path class=\"ds-cut\" d=\"m5.2 8.2 2 2 3.7-4\"/></svg>確定</li><li><svg class=\"ds-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"5.6\" stroke-dasharray=\"2.5 1.9\"/></svg>下書き</li><li class=\"ds-loud\"><svg class=\"ds-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path class=\"ds-full\" d=\"M8 2.2a5.8 5.8 0 0 0 0 11.6Z\"/><circle cx=\"8\" cy=\"8\" r=\"5.8\"/></svg>要再確認</li><li class=\"ds-loud\"><svg class=\"ds-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"5.8\"/><path d=\"M6.4 6.5a1.7 1.7 0 1 1 2.3 1.6c-.5.2-.7.5-.7 1M8 11.2v.01\"/></svg>未点検</li><li><svg class=\"ds-mark\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"5.8\"/><path d=\"m4 12 8-8\"/></svg>廃止</li></ul>",
+      "css": ".ds-states { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: 0; padding: 0; list-style: none; color: var(--soft); font-family: var(--read); font-size: .9375rem; line-height: 1.6; } .ds-states li { display: inline-flex; align-items: center; gap: .35em; white-space: nowrap; } .ds-states .ds-stable { color: var(--green); } .ds-states .ds-loud { color: var(--ink); font-weight: 700; } .ds-mark { inline-size: 1.05em; block-size: 1.05em; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; vertical-align: -.17em; } .ds-mark .ds-full { fill: currentColor; stroke: none; } .ds-mark .ds-cut { stroke: var(--face); stroke-width: 1.9; }"
+    },
+    {
+      "name": "注意の札",
+      "kind": "chip",
+      "refersTo": "trouble",
+      "description": "困りごとのあるページだけに出す、黄の短い札。",
+      "html": "<span class=\"ds-trouble\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10 3 17.8 16.5H2.2ZM10 8v4M10 14.2v.01\"/></svg>審査なし</span>",
+      "css": ".ds-trouble { display: inline-flex; align-items: center; gap: .3em; padding: 0 .5em; border-radius: 4px; background: var(--warn); color: var(--warn-ink); font-family: var(--read); font-size: .8125rem; line-height: 1.7; white-space: nowrap; } .ds-icon { inline-size: 1.15em; block-size: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; vertical-align: -.2em; }"
+    },
+    {
+      "name": "案内図の現在地",
+      "kind": "custom",
+      "refersTo": "here-label",
+      "description": "案内図の描き方の見本: 升目・地区・道・塗った点と抜けた点・つながりの楔・現在地。実物は chart.js が canvas に描く。",
+      "html": "<div class=\"ds-map\"><svg viewBox=\"0 0 320 180\" role=\"img\" aria-label=\"案内図の描き方の見本\"><path class=\"ds-grid\" d=\"M80 0V180M160 0V180M240 0V180M0 60H320M0 120H320\"/><circle class=\"ds-ward-a\" cx=\"110\" cy=\"92\" r=\"62\"/><circle class=\"ds-ward-b\" cx=\"250\" cy=\"84\" r=\"52\"/><path class=\"ds-curb\" d=\"M110 92 250 84\"/><path class=\"ds-road\" d=\"M110 92 250 84\"/><path class=\"ds-out\" d=\"M110.2 89 250 83.5 250 84.5 109.8 95Z\"/><path class=\"ds-in\" d=\"M80.5 48.5 110 91.5 109.4 92.4 75.5 51.5Z\"/><circle class=\"ds-dot-a\" cx=\"78\" cy=\"50\" r=\"4\"/><circle class=\"ds-dot-a ds-hollow\" cx=\"66\" cy=\"114\" r=\"4\"/><circle class=\"ds-dot-b\" cx=\"250\" cy=\"84\" r=\"4\"/><circle class=\"ds-dot-b ds-hollow\" cx=\"272\" cy=\"108\" r=\"4\"/><circle class=\"ds-here\" cx=\"110\" cy=\"92\" r=\"7\"/><circle class=\"ds-ring\" cx=\"110\" cy=\"92\" r=\"13\"/></svg><span class=\"ds-here-label\">現在地</span></div>",
+      "css": ".ds-map { position: relative; inline-size: 20rem; border: 1px solid var(--frame); border-radius: var(--radius); overflow: hidden; background: var(--ground); --a: light-dark(#498325, #2f9a38); --b: light-dark(#0f7d9d, #17afcc); } .ds-map svg { display: block; inline-size: 100%; } .ds-grid { stroke: var(--line); stroke-width: 1; } .ds-ward-a { fill: color-mix(in oklab, var(--a) 24%, var(--ground)); } .ds-ward-b { fill: color-mix(in oklab, var(--b) 24%, var(--ground)); } .ds-curb { stroke: light-dark(#a3b5ac, #5a6b66); stroke-width: 8; } .ds-road { stroke: light-dark(#fff, #36433f); stroke-width: 6; } .ds-out { fill: var(--link); } .ds-in { fill: var(--ink); } .ds-dot-a { fill: var(--a); stroke: var(--a); } .ds-dot-b { fill: var(--b); stroke: var(--b); } .ds-hollow { fill: var(--face); stroke-width: 1.8; } .ds-here { fill: var(--here); stroke: var(--face); stroke-width: 2; } .ds-ring { fill: none; stroke: var(--here); stroke-width: 2; } .ds-here-label { position: absolute; inset: 109px auto auto 110px; transform: translateX(-50%); padding: .15rem .6rem; border-radius: 4px; background: var(--here); color: light-dark(#fff, #1d0f0c); font-family: var(--read); font-size: .875rem; font-weight: 700; line-height: 1.45; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "街の案内板と住居表示板",
+    "overview": "wiki を町に見立てる。scope は地区、ページは番地を持つ区画、読んでいるページは現在地。緑の柱に白い文字、冷たい白の地、白い道、地区の色の札という、街の案内板の材料だけで組む。\n\nこの画面は、エディタや端末の横に置いて、探して読むために使う。だから文字は小さめで行は詰まり、区切りは罫線と面の色でする。飾りの絵は無い。目を引く色は、いま居る所・行き先・注意・地区のどれかを指しているときだけに出る。\n\n見せ場は案内図の 1 つだけ。全ページが入った 1 枚の地図を、入口では縮小し、ページの横では切り抜いて、同じ絵のまま見せる。ほかの画面は、文字と罫線で静かに組む。",
+    "keyCharacteristics": [
+      "左に緑の柱、上に細い帯、中央に中身。右の柱は、横幅があるときだけ並ぶ。",
+      "色には決まった意味がある。装飾のための色は無い。",
+      "状態・scope・つながりは、色のほかに、形か名前でも必ず分かる。",
+      "明るい・暗いは OS に従い、画面でも選べる。どちらも同じ決まりで組む。",
+      "端末にある書体と、コードで描く幾何の図形だけで成り立つ。"
+    ],
+    "rules": [
+      {
+        "name": "The Three Signals Rule",
+        "body": "朱 (`--here`) は「いま居る所」、青 (`--link`) は行き先、黄 (`--warn`) は注意だけに使う。強調したいだけのときは、太さか大きさで見せる。緑の柱の上では青も朱も沈む(明るいときの比は 1.2:1 と 1.6:1)ので、焦点の輪だけは、柱の中に限って黄にする。まだ見ていない変更の点と新着の件数は、信号の色を使わず、墨(柱の中では白)で出す。",
+        "section": "colors"
+      },
+      {
+        "name": "The Eight Zones Rule",
+        "body": "scope の色は、`common` を先頭に、wiki の目次に足した順で 1 番から割り当てる。9 つ目からは色を付けず、灰色 (`zone-0`) にする。8 色は、番号の隣どうしが色覚の違いでも見分けられることを、明るい・暗いの両方で確かめたもの。1 色だけを差し替えたり、順番を入れ替えたりしない。変えるなら 8 色まとめて検査し直す。案内図を種類やタグで色分けするときも、同じ 8 色を多い順に使い、残りは灰色にする。隣どうしでない組までは保証していないので、色の横に必ず名前を置く。",
+        "section": "colors"
+      },
+      {
+        "name": "The Plates Keep Their Color Rule",
+        "body": "札 (`zone-N`) は、暗いときも昼と同じ色のまま。白い文字が、9 色とも 4.5:1 以上で読める。点と地区の塗り (`dot-N`) だけは、暗い紙の上で見えるように、暗いとき用に別に選んだ色(多くは昼より明るい)を使う。札に `dot-N`、点に `zone-N` を使わない。例外は緑の柱の中の点で、札と同じ色に白い縁を付ける。",
+        "section": "colors"
+      },
+      {
+        "name": "The Shape Before Color Rule",
+        "body": "状態は色だけで見せない。形の違う印と名前を必ず添える。幅が無くて名前を出せない所でも、印に読み上げ用の名前と説明を付ける。",
+        "section": "colors"
+      },
+      {
+        "name": "The Readable Backslash Rule",
+        "body": "コードの書体は Consolas などを先にし、BIZ UDGothic を先頭にしない。先頭にすると、`\\` が `¥` と同じ形になり、`0` と `O` も見分けにくい。本文の書体の `\\` は、`@font-face` の `unicode-range: U+5C` で、この 1 字だけを端末の Consolas・Menlo・DejaVu Sans Mono から借りる。書体の並びの先頭にある `\"Backslash\"` がそれなので、消さない。",
+        "section": "typography"
+      },
+      {
+        "name": "The One Face In Titles Rule",
+        "body": "題名・見出し・木の行・リンクだけの行の中に出るコードは、まわりと同じ書体・太さにし、地も付けない。題名の途中で書体が変わると、1 つの名前に読めなくなる。",
+        "section": "typography"
+      },
+      {
+        "name": "The Tabular Numbers Rule",
+        "body": "数字は全部、幅のそろった形 (`tabular-nums`)。日付と件数が、縦にそろう。",
+        "section": "typography"
+      },
+      {
+        "name": "The Border, Not Shadow Rule",
+        "body": "重なりは、影ではなく枠で見せる。影は暗い画面では見えず、枠と重ねると輪郭がぼける。",
+        "section": "elevation"
+      },
+      {
+        "name": "The One Map Rule",
+        "body": "町の絵は `chart.js` だけが描く。小さい図のために、別の簡単な絵を作らない。どこで見ても同じ町だと分からなければ、現在地の印に意味が無くなる。",
+        "section": "components"
+      },
+      {
+        "name": "The Fixed Address Rule",
+        "body": "升目は紙の地図と同じに、町に固定する。画面や拡大率に合わせて引き直さない。",
+        "section": "components"
+      },
+      {
+        "name": "The Short Motion Rule",
+        "body": "動きは、開いた・動いたことが分かるためだけに付ける。向きの変わる印は 0.15 秒、引き出しは 0.2 秒 (`cubic-bezier(.2, .8, .2, 1)`)。待ちの骨組みは 0.25 秒たってから出し、すぐ終わるときは見せない。動きを減らす設定では、全部 0 秒。",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "Do 色は app.css の先頭の変数から選ぶ。新しい色は、`light-dark()` で明るい・暗いの両方を決め、文字なら 4.5:1、輪郭と印なら 3:1 を確かめる。",
+      "Do 状態を出すときは、印と名前の組の部品 (`parts.js` の `state`) を使う。",
+      "Do scope の色を出すときは、名前か、名前の入った説明を添える。",
+      "Do 要素は `dom.js` の `h()` と `svg()` で組む。変わる値は、`h()` の `style` に組で渡す(中で `setProperty` を使うので、CSP を通る)。",
+      "Do マウスを乗せたときだけに出る操作は、キーで選んだときにも出し、マウスの無い端末 (`hover: none`) では初めから出す。",
+      "Do 書体の並びを変えたら、`0` と `O`、`\\` と `¥` を並べて、見分けられるかを確かめる。"
+    ],
+    "donts": [
+      "Don't `innerHTML` や、HTML の文字列を使わない。画面は CSP と Trusted Types の下で動くので、止まる。",
+      "Don't `style=\"…\"` の文字列を、HTML や SVG の属性に書かない。CSP の `style-src 'self'` で捨てられ、見た目だけが静かに崩れる。",
+      "Don't 外の書体・画像・CDN を足さない。書体は、同梱しても CSP で読み込めない。端末の書体を `local()` で名指しする形だけが使える。",
+      "Don't 朱・青・黄に、新しい意味を足さない。",
+      "Don't コードの書体の先頭に BIZ UDGothic を置かない。",
+      "Don't 案内図の色を、chart.js の中に直に書かない。",
+      "Don't 並んだ項目を、影や枠の付いたカードにしない。罫線と余白で区切る。"
+    ]
+  }
+}

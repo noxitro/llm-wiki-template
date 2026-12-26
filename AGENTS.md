@@ -10,7 +10,10 @@
 | `plugin/skills/`・`plugin/agents/` | スキル 5 本と、審査するサブエージェント |
 | `plugin/scripts/wiki.py` | ふだんの入口(探す・読む・書く・点検)。スキルの許可はこれだけ |
 | `plugin/scripts/wiki_admin.py` | 設定と管理の入口。`--yes` を付けるまで、何をするかを見せるだけ |
-| `plugin/scripts/llm_wiki/` | 中身。`repo.py`(git)・`frontmatter.py`・`pages.py`(ページの形と状態)・`check.py`(点検)・`search.py`・`draft.py`(下書きの読み取り)・`apply.py`(変更を当てる・合わせる)・`publish.py`(公開と送り直し)・`save.py`(書く流れ)・`report.py`(読む・一覧・見直しの候補)・`session.py`・`setup.py`・`output.py`・`common.py` |
+| `plugin/browse/` | 人がブラウザで読む画面。ES モジュールと CSS だけで、ビルドもライブラリも使わない。見た目の決まりは `DESIGN.md`、だれのための画面かは `PRODUCT.md` |
+| `plugin/launcher/` | AI を使わずに開く入口。`open.pyw` は `~/.llm-wiki/` に写して使い、入っているプラグインを探して動かす |
+| `plugin/scripts/llm_wiki/browse/` | 画面に中身を渡すサーバー。`process.py`(起動・使い回し・停止)・`server.py`(HTTP と守り)・`wikis.py`(API)・`library.py`(読み込んだ wiki)・`query.py`(検索の書き方)・`find.py`(当て方と並べ方)・`views.py`・`markup.py`(Markdown の変換)・`related.py`・`history.py`・`care.py` |
+| `plugin/scripts/llm_wiki/` | 中身。`repo.py`(git)・`frontmatter.py`・`pages.py`(ページの形と状態)・`check.py`(点検)・`search.py`・`draft.py`(下書きの読み取り)・`apply.py`(変更を当てる・合わせる)・`publish.py`(公開と送り直し)・`save.py`(書く流れ)・`report.py`(読む・一覧・見直しの候補)・`session.py`・`setup.py`・`launcher.py`(アイコン)・`output.py`・`common.py` |
 | `plugin/wiki.config.json` | 種類の一覧、上限、日数 |
 | `plugin/page-repo/` | ページのリポジトリの最初の中身 |
 | `examples/` | 見直しを GitHub Actions で動かす見本 |
@@ -22,6 +25,8 @@
 - 機械で検査できることは `check.py` に入れ、決まりには AI が判断することだけを書く。
 - 決まりとスキルは公開される。特定のチームや使う場所に固有のことを書かない。
 - ページの形を、古い版が読み書きできない形に変えるときは、`common.py` の `FORMAT` と `plugin/page-repo/wiki/index.md` の `x-llm-wiki-format` を上げる。
+- 閲覧の画面は読むだけにする。画面とサーバーは、HTML の文字列を作らず、外のファイルを読まない(CSP と Trusted Types で止まる)。`plugin/browse/` を直したら、`wiki.py browse` をもう一度動かすと、新しいサーバーに入れ替わる。
+- `open.pyw` は、古い版が PC に残ったまま動く。変えたら `OPENER` の番号を上げる。
 - `plugin/` を変えたら `plugin.json` の `version` を上げる(上げないと、入れてある人に届かない)。
 - テスト: `python tests/run.py`(同時に動かす。語を渡すと、名前に含むものだけ)。マニフェストの検査: `claude plugin validate .`
 - 機能を変えたら README.md(日本語)を同じ変更で直す。
