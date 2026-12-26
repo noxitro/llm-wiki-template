@@ -5,7 +5,7 @@ import { unseen } from './mine.js';
 import { kept, remember, write } from './nav.js';
 import { empty, failed, joined, ORDER, pageLink, person, plate, sheet, state, SURE, tally, topic, troubles, typeName, walk } from './parts.js';
 import { facetGuide, facets, markButton, queryBar } from './query.js';
-import { alive, ask, site, term, to, wiki } from './store.js';
+import { alive, ask, site, term, to, unknown, wiki } from './store.js';
 
 const collator = new Intl.Collator('ja', { numeric: true });
 const texts = of => (a, b) => collator.compare(of(a), of(b));
@@ -210,13 +210,14 @@ function grouped(rows, by) {
   const [, compare, , of] = COLUMNS[by];
   const parts = new Map();
   for (const r of rows) {
-    const values = by === 'folder' ? [r.folder] : [of(r)].flat();
-    for (const v of values.length ? values : ['']) {
+    const values = (by === 'folder' ? [r.folder] : [of(r)].flat()).filter(Boolean);
+    for (const v of values.length ? values : [unknown(r)]) {
       if (!parts.has(v)) parts.set(v, []);
       parts.get(v).push(r);
     }
   }
-  return [...parts].sort((a, b) => !a[0] - !b[0] || (by === 'state' ? compare(a[1][0], b[1][0]) : collator.compare(a[0], b[0])))
+  const last = v => !v || v === unknown({ state: 'away' });
+  return [...parts].sort((a, b) => last(a[0]) - last(b[0]) || (by === 'state' ? compare(a[1][0], b[1][0]) : collator.compare(a[0], b[0])))
     .map(([v, inside]) => [v ? by === 'confidence' ? SURE[v] ?? v : v.replaceAll('/', ' / ') : '(なし)', inside]);
 }
 

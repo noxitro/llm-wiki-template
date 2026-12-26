@@ -80,6 +80,7 @@ export function queryBar({ verb, q = '', as = '', label, hint, change, signal })
         at.as === 'text' ? h('span', null, '貼った文を、ただの文字として探しています。', h('button', { type: 'button', class: 'plain-button', on: { click: () => set({ q: at.q }) } }, '検索の書き方として読む')) : got?.plain ? h('span', null, '記号も、ただの文字として探しました。') : null,
         got?.others ? h('span', null, h('button', { type: 'button', class: 'plain-button', on: { click: () => set({ q: at.q, as: 'text' }) } }, `記号をただの文字として読むと ${number(got.others)} ページ`)) : null,
         got?.left ? h('span', { class: 'soft' }, `根拠 ${number(got.left)} 件は読み込みの途中です。`) : null,
+        got?.away ? h('span', { class: 'soft' }, `${number(got.away)} ページは本文を取り寄せられず、中を探せません。`) : null,
         got?.missing ? h('span', { class: 'soft' }, `根拠 ${number(got.missing)} 件は取り寄せられず、中を探せません。`) : null], input);
     },
   };

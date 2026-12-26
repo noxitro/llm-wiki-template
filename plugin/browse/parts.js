@@ -50,19 +50,24 @@ const MARKS = {
   draft: () => [svg('circle', { cx: 8, cy: 8, r: 5.6, 'stroke-dasharray': '2.5 1.9' })],
   stale: () => [svg('path', { d: 'M8 2.2a5.8 5.8 0 0 0 0 11.6Z', class: 'full' }), svg('circle', { cx: 8, cy: 8, r: 5.8 })],
   unchecked: () => [svg('circle', { cx: 8, cy: 8, r: 5.8 }), svg('path', { d: 'M6.4 6.5a1.7 1.7 0 1 1 2.3 1.6c-.5.2-.7.5-.7 1M8 11.2v.01' })],
+  away: () => [svg('circle', { cx: 8, cy: 8, r: 5.8 }), svg('path', { d: 'M5.3 8v.01M8 8v.01M10.7 8v.01' })],
   deprecated: () => [svg('circle', { cx: 8, cy: 8, r: 5.8 }), svg('path', { d: 'm4 12 8-8' })],
 };
 export const mark = state => svg('svg', { viewBox: '0 0 16 16', class: `mark ${state}`, 'aria-hidden': 'true' }, ...(MARKS[state] ?? MARKS.unchecked)());
 
 /** 状態がどういう意味か。初めての人にも通じる 1 文。 */
 const MEANS = {
-  stable: '書いた人とは別の人の AI も、根拠と読み比べて確かめました。前提にしてよいページですが、あなたの環境で確かめたとは限りません',
+  stable: '書いた人とは別の人の AI も、自分で確かめて、その記録を根拠に付けました。前提にしてよいページですが、あなたの環境で確かめたとは限りません',
   draft: 'ほかの人の AI は、まだ確かめていません。手がかりに使うページです',
   stale: '確かめてから時間がたちました。手がかりに使うページです',
   unchecked: 'だれが何を根拠に書いたかの記録がありません。正しいとみなさないでください',
+  away: '本文を、まだこの PC に取り寄せられていません。信じてよいページかも、まだ分かりません',
   deprecated: '別のページにまとめられたか、使われなくなりました',
 };
 export const state = (name, link = false) => h(link ? 'a' : 'span', { class: `state ${name}`, title: MEANS[name], href: link ? to('list', { q: term('state', site.states[name]) }) : null }, mark(name), site.states[name] ?? name);
+
+/** 中身を取り寄せられなかったページの、本文の代わり。 */
+export const away = () => h('p', { class: 'band' }, icon('caution'), h('span', null, '本文を取り寄せられませんでした。信じてよいページかも、まだ分かりません。つながると、もう一度取り寄せます。'));
 
 export const typeName = name => site.kinds[name] ?? name;
 export const SURE = { '◎': 'じかに確かめた', '○': '間接の裏付けがある' };
@@ -162,7 +167,7 @@ export function tally(list, of) {
 }
 
 export const newest = list => [...list].sort((a, b) => (b.updated > a.updated) - (b.updated < a.updated));
-export const ORDER = ['stable', 'draft', 'stale', 'unchecked', 'deprecated'];
+export const ORDER = ['stable', 'draft', 'stale', 'unchecked', 'away', 'deprecated'];
 
 /** 状態の内訳。1 本の棒と、同じ数を書いた札。 */
 export function stateBar(list, query = '') {

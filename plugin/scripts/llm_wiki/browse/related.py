@@ -158,7 +158,7 @@ def together(repo: Repo, commit: str | None, library: Library) -> dict[str, dict
     1 回の書き込みは max_pages_per_save ページまでなので、それより多いコミット(まとめて入れ直したもの)は使わない。
     廃止のページ(場所を移したときの案内など)は、代わりのページに読み替える。
     """
-    text = repo.log("--format=%x01", "--name-only", "--no-renames", "--no-merges", "-z", commit, "--", "wiki", ":(exclude)wiki/raw") if commit else ""
+    text = repo.log("--format=%x01", "--name-only", "--no-renames", "--no-merges", "-z", commit, "--", "wiki", ":(exclude)wiki/raw", check=True) if commit else ""
     out: dict[str, Counter] = defaultdict(Counter)
     for chunk in text.split("\x01"):
         files = [f for f in chunk.replace("\n", "\0").split("\0") if is_page(f)]

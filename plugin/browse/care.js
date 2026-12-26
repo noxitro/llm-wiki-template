@@ -2,7 +2,7 @@
 
 import { copy, fill, h, icon, number, titled } from './dom.js';
 import { empty, needsCare, paged, pageRow, part, rows as rowsOf, waiting } from './parts.js';
-import { alive, ask, site, term, to, wiki } from './store.js';
+import { alive, ask, site, term, to, unread, wiki } from './store.js';
 import { worst } from './trust.js';
 
 /** 読む人が困るもの。1 つのページは、いちばん重い理由の所にだけ出す。[見出し, 説明, AI に頼むこと] */
@@ -27,18 +27,23 @@ export async function care({ signal }) {
   const hard = h('div');
   const soft = h('div');
   let timer = 0;
+  let told = '';  // いま出している、点検に失敗した知らせ。同じものを出し直すと、読み上げが、そのたびに割り込む
   const load = async () => {
     clearTimeout(timer);
     const got = await ask('care', {}, signal);
-    if (got.rows) fill(soft, later(got));
-    if (got.ready || signal.aborted) return;
+    if (got.rows && !(got.failed && got.failed === told)) fill(soft, later(got));
+    told = got.failed ?? '';
+    if (got.ready && !got.failed || signal.aborted) return;
     if (!got.rows) fill(soft, h('p', { role: 'status', class: 'soft' }, '全部のページを点検しています。初めてのときは、少し時間がかかります。'), waiting(5));
-    timer = setTimeout(look, 1200);
+    timer = setTimeout(look, got.ready ? 15000 : 1200);  // 点検に失敗したときは、サーバーが間を置いてやり直す
   };
   // 1 回聞けなくても、あきらめない(サーバーが止まっていることは、上の帯に出る)
   const look = () => load().catch(error => {
     if (signal.aborted) return;
-    if (!soft.querySelector('section')) fill(soft, h('p', { class: 'band' }, icon('caution'), error.message));
+    if (!soft.querySelector('section')) {
+      fill(soft, h('p', { class: 'band' }, icon('caution'), error.message));
+      told = '';
+    }
     timer = setTimeout(look, 5000);
   });
   signal.addEventListener('abort', () => clearTimeout(timer));
@@ -61,9 +66,11 @@ const section = ({ name, what, wish, pages, key, extra, like }) => h('section', 
 /** 左の柱の「見直し」と同じ数になる分。 */
 function now() {
   const all = wiki.rows.filter(needsCare);
-  if (!all.length) return empty('読む人が困るページは、ありません', '矛盾・期限切れ・リンク切れ・記録の無いページが出てくると、ここに並びます。');
+  const left = unread();
+  const yet = left ? h('p', { class: 'band' }, icon('caution'), `本文を取り寄せられず、まだ見ていないページが ${number(left)} あります。困るページがあるかは、つながった後で分かります。`) : null;
+  if (!all.length) return [yet, empty(left ? '本文を読めたページには、困るものはありません' : '読む人が困るページは、ありません', '矛盾・期限切れ・リンク切れ・記録の無いページが出てくると、ここに並びます。')];
   const groups = Map.groupBy(all, r => Object.hasOwn(HARD, worst(r)) ? worst(r) : '');
-  return [h('p', { class: 'lead' }, `読む人が困るページが ${number(all.length)} あります。`), Object.entries(HARD).filter(([key]) => groups.has(key)).map(([key, [name, what, wish]]) => section({ name, what, wish, pages: groups.get(key), key: `care-${key}` }))];
+  return [yet, h('p', { class: 'lead' }, `読む人が困るページが ${number(all.length)} あります。`), Object.entries(HARD).filter(([key]) => groups.has(key)).map(([key, [name, what, wish]]) => section({ name, what, wish, pages: groups.get(key), key: `care-${key}` }))];
 }
 
 function later(got) {

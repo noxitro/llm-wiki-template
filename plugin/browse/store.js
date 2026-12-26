@@ -81,6 +81,10 @@ export async function load(id = wiki.id, signal) {
 
 /** 生きているページ。廃止のページは、案内だけが残っているので、数えたり並べたりするときは除く。 */
 export const alive = rows => rows.filter(r => r.state !== 'deprecated');
+/** 本文を、まだ取り寄せられていないページの数。1 つでもある間は、「無い」と言い切らない。 */
+export const unread = () => wiki.rows.filter(r => r.state === 'away').length;
+/** 値で分けるときに、まだ値の分からないページを入れる所。 */
+export const unknown = row => row.state === 'away' ? `(${site.states.away})` : '';
 
 // ---------------------------------------------------------------------------
 // 1 ページの中身

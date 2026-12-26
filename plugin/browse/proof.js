@@ -4,7 +4,7 @@ import { ago, copy, fill, h, icon, number, when } from './dom.js';
 import { light } from './lit.js';
 import { blocks, recorded } from './markup.js';
 import { failed, joined, shortRow, waiting } from './parts.js';
-import { evidence, pageUrl, Problem, wiki } from './store.js';
+import { evidence, pageUrl, Problem, unread, wiki } from './store.js';
 
 const KINDS = { command: ['command', 'コマンドの出力'], file: ['file', 'ファイルの写し'], doc: ['doc', '文書の写し'] };
 const kind = found => [icon(KINDS[found.kind]?.[0] ?? 'doc'), KINDS[found.kind]?.[1] ?? '根拠'];
@@ -68,6 +68,6 @@ export async function raw({ name }) {
     title: found.title || path,
     body: h('article', { class: 'page' }, evidenceFacts(found), h('p', { class: 'soft' }, '確かめたときの記録です。後から書き換えられることはありません。'), found.from ? h('p', null, `場所と版: ${found.from}`) : null, urls(found),
       found.text ? h('p', null, h('button', { type: 'button', class: 'small', on: { click: () => copy(found.text, '根拠をコピーしました') } }, icon('copy'), 'コピー')) : null, evidenceBody(found)),
-    aside: h('section', null, h('h2', null, 'この根拠を使うページ', h('span', { class: 'count' }, number(users.length))), users.length ? h('ul', { class: 'plain' }, users.map(r => shortRow(r))) : h('p', { class: 'soft' }, '使っているページはありません。')),
+    aside: h('section', null, h('h2', null, 'この根拠を使うページ', users.length || !unread() ? h('span', { class: 'count' }, number(users.length)) : null), users.length ? h('ul', { class: 'plain' }, users.map(r => shortRow(r))) : h('p', { class: 'soft' }, unread() ? '本文を読めているページでは、使われていません。' : '使っているページはありません。')),
   };
 }

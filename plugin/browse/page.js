@@ -33,7 +33,7 @@ export async function page({ url, name, params, signal }) {
     fill(sight, tabs(name, view));
     if (guide) guide.el.hidden = Boolean(view);
     dispatchEvent(new CustomEvent('settle'));
-    fill(inside, view === 'history' ? past(name, signal) : view === 'source' ? source(name, signal) : [slot, read(found, shelf), record(found), wrong(name)]);
+    fill(inside, view === 'history' ? past(name, signal) : !found.fetched ? slot : view === 'source' ? source(name, signal) : [slot, read(found, shelf), record(found), wrong(name)]);
   }
   const sight = h('div');
   let lot = address(row);
@@ -65,6 +65,7 @@ export async function page({ url, name, params, signal }) {
         lot.replaceWith(moved);
         lot = moved;
         fill(belief, trust(fresh));
+        if (fresh.fetched && !found.fetched) fill(news, late());
         if (changed.length) ties.again(fresh);
       }, () => {});
     },
@@ -73,9 +74,20 @@ export async function page({ url, name, params, signal }) {
 
 /** 開いている間に、中身が変わったとき。読んでいる本文は、勝手には変えない。 */
 function rewritten(now, name) {
-  const text = now ? ['このページが、いま書き換えられました', now.user ? `(${now.user} の AI)` : null, '。', h('a', { href: to(`page/${name}`, { view: 'history' }) }, '違いを見る'), ' ', h('button', { type: 'button', class: 'plain-button', on: { click: () => location.reload() } }, '新しい方を読む')]
+  const text = now ? ['このページが、いま書き換えられました', now.user ? `(${now.user} の AI)` : null, '。', h('a', { href: to(`page/${name}`, { view: 'history' }) }, '違いを見る'), ' ', h('button', { type: 'button', class: 'plain-button', on: { click: reread } }, '新しい方を読む')]
     : ['このページは、いま消されました。見えているのは、消される前の中身です。', h('a', { href: to('changes', { path: name }) }, 'この場所の変更の記録')];
   return h('p', { class: 'band' }, icon('again'), h('span', null, text));
+}
+
+/** 取り寄せられなかった本文が、開いている間に届いたとき。 */
+const late = () => h('p', { class: 'band' }, icon('again'), h('span', null, '本文を取り寄せました。', h('button', { type: 'button', class: 'plain-button', on: { click: reread } }, '読む')));
+
+/** 変更の記録や原文を見ていても、本文から読み直す。 */
+function reread() {
+  const here = new URL(location);
+  here.searchParams.delete('view');
+  write(here.pathname + here.search + here.hash);
+  location.reload();
 }
 
 const tabs = (name, view) => h('nav', { class: 'tabs', 'aria-label': 'このページの見方' }, VIEWS.map(([key, text]) => h('a', { href: to(`page/${name}`, { view: key }), 'aria-current': key === view ? 'page' : null }, text)));
@@ -233,6 +245,7 @@ function record(found) {
 
 /** 探した語(?find=)を光らせ、いちばん近い所へ。?proof= があれば、その根拠を開いて、その中へ。 */
 function arrived(found, shelf, params, url) {
+  if (!found.fetched) return;
   const words = params.getAll('find').filter(Boolean);
   const proof = params.get('proof');
   if (proof) return void shelf.show(proof, words);

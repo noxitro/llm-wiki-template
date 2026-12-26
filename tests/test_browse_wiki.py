@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -11,13 +12,14 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import NOW, World, evidence, git, page, section, swapped
+from llm_wiki import repo as repo_module, setup
 from llm_wiki.browse import find, history, markup, process, query, views, wikis
 from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library, Page
 from llm_wiki.browse.related import Related, _starts, together
 from llm_wiki.browse.wikis import Shelf, places
 from llm_wiki.common import WikiError, parse_time
-from llm_wiki.repo import Busy
+from llm_wiki.repo import Busy, Repo, Tree
 from llm_wiki.session import Session
 
 
@@ -107,6 +109,15 @@ class QueryTest(unittest.TestCase):
     def test_explain(self) -> None:
         self.assertEqual(query.explain(query.read("a b")), "「a」と「b」を含む")
         self.assertEqual(query.explain(query.read("state:draft updated:<30d -tag:x")), "状態が「下書き」、更新が 30 日以内、タグが「x」のものを除く")
+
+    def test_every_state_has_its_place(self) -> None:
+        """状態を足したら、検索の並べ方と、画面の並べ方・印・説明にも足す。"""
+        screen = (process.PLUGIN_ROOT / "browse" / "parts.js").read_text(encoding="utf-8")
+        order = re.search(r"const ORDER = \[(.*?)\]", screen)[1]
+        self.assertEqual(find._STATES, tuple(re.findall(r"'(\w+)'", order)))
+        for block in ("MARKS", "MEANS"):
+            self.assertEqual(set(re.findall(r"^  (\w+): ", re.search(rf"const {block} = {{\n(.*?)^}};", screen, re.DOTALL | re.MULTILINE)[1], re.MULTILINE)), set(query.STATES), block)
+        self.assertEqual(set(find._STATES), set(query.STATES))
 
     def test_bad_input_is_told(self) -> None:
         for text in ("/(/", "backlinks:many", "updated:soon", "has:見直", "-has:(矛盾 OR x)"):
@@ -623,6 +634,160 @@ class ShelfTest(_Seen):
             self.assertEqual(found["https://example.com/other/team-wiki.git"], "team-wiki-other")
         finally:
             self.pc.home.joinpath(".llm-wiki.json").write_text(json.dumps(person), encoding="utf-8")
+
+
+class OutageTest(_Seen):
+    """つながらない間や、写しを読めない間のこと。直った後まで、その間の答えを持ち越さない。"""
+
+    def setUp(self) -> None:
+        self.wiki = wikis.Wiki(places()[0])
+        self.addCleanup(setattr, self.wiki, "_seen", -1e9)  # 裏のスレッドを休ませる
+        self.read()  # ほかのテストの書き込みを、先に取り込む
+        self.wiki._read()
+
+    def whole(self) -> dict:
+        with mock.patch.object(self.wiki, "look"):
+            return json.loads(self.wiki.everything())
+
+    def test_lost_copy_comes_back(self) -> None:
+        """写しのフォルダが消えても、読めている中身は見せ続ける。戻った後に開いた画面も、「写しています」で止まらない。"""
+        before = self.wiki.library
+        shutil.rmtree(before.repo.dir, onerror=repo_module._force_remove)
+        with mock.patch.object(Repo, "_clone", side_effect=WikiError("つながらない")), self.assertRaises(WikiError):
+            self.wiki._read()
+        for _ in range(2):
+            with mock.patch.object(self.wiki, "look"):
+                self.assertEqual((self.wiki.state()["step"], self.wiki.state()["version"]), ("ready", before.version))
+            self.wiki._read()
+        self.assertTrue(before.repo.exists())
+
+    def test_bad_moment_is_not_remembered(self) -> None:
+        """先端を読めない一瞬に作った答えを、覚えない。"""
+        library, usual = self.wiki.library, Checked().look(self.wiki.library)
+        with mock.patch.object(Repo, "tip", return_value=None):
+            self.wiki._check(library)
+            self.assertEqual(self.whole()["heading"], "")
+            with mock.patch.object(Repo, "sync", return_value=None), self.assertRaises(WikiError):
+                self.wiki._read()
+        self.assertIs(self.wiki.library, library)
+        self.assertEqual(self.whole()["heading"], "")
+        self.assertEqual(self.wiki._care[1], usual)
+
+    def test_failed_check_is_tried_again(self) -> None:
+        """点検が 1 回失敗しても、次に開いたときに、やり直す。"""
+        with mock.patch.object(self.wiki, "look"), mock.patch.object(wikis, "AGAIN", 0.2):
+            with mock.patch.object(Checked, "look", side_effect=WikiError("時間切れ")):
+                self.wiki._check(self.wiki.library)
+            self.assertEqual((self.wiki.care()["ready"], self.wiki.care()["failed"]), (True, "時間切れ"), "続けては、試さない")
+            time.sleep(0.3)
+            self.assertFalse(self.wiki.care()["ready"], "やり直している")
+            end = time.monotonic() + 30
+            while not (got := self.wiki.care())["ready"] and time.monotonic() < end:
+                time.sleep(0.02)
+        self.assertNotIn("failed", got)
+        self.assertTrue(got["rows"])
+
+    def test_check_without_texts_is_a_failure(self) -> None:
+        """読めていたページの中身を読めないまま点検しても、「問題なし」「index.md が無い」という結果にしない。"""
+        for lost in (lambda path: True, lambda path: path.endswith("/link-order.md"), lambda path: path.endswith("/index.md")):
+            real = Tree.read_many
+            with mock.patch.object(Tree, "read_many", lambda tree, paths: {p: t for p, t in real(tree, paths).items() if not lost(p)}):
+                self.wiki._check(self.wiki.library)
+            self.assertIn("いまは読めません", self.wiki._care[1].get("failed", ""))
+
+    def test_a_page_that_never_arrives(self) -> None:
+        """1 ページの取り寄せが時間切れになっても、ほかのページは開ける。"""
+        path, real = "wiki/common/build/static-link.md", Repo.git
+        lost = self.wiki.library.tree.oids[path].encode()
+        self.addCleanup(self.wiki._read)
+
+        def slow(repo: Repo, *args: str, **kwargs) -> repo_module.Done:
+            if args == ("cat-file", "--batch") and lost in kwargs["data"]:
+                raise repo_module.GitError(args, -1, "180 秒待っても終わらなかった")
+            done = real(repo, *args, **kwargs)
+            return done._replace(stdout=done.stdout.replace(lost, b"")) if "--batch-all-objects" in args else done
+
+        with mock.patch.object(Repo, "git", slow), mock.patch.object(self.wiki, "library", None):  # 初めて開くとき
+            self.wiki._read()
+            self.assertEqual([r["path"] for r in self.wiki.library.rows if r["state"] == "away"], ["common/build/static-link"])
+
+    def test_history_of_a_lost_copy(self) -> None:
+        """写しを読めないときに、「まだ、だれも書いていない」と言わない。"""
+        library, first = self.wiki.library, views.changes(self.wiki.library)[-1]["commit"]
+        self.addCleanup(library.repo.ensure_clone)
+        shutil.rmtree(library.repo.git_dir, onerror=repo_module._force_remove)
+        for args in ({}, {"name": "common/build/static-link"}, {"only": first}):
+            with self.subTest(**args), self.assertRaisesRegex(WikiError, "いまは読めません"):
+                views.changes(library, **args)
+
+    def test_registering_is_noticed(self) -> None:
+        """登録していない wiki を開いた後で登録したら、「登録していない」という注意が消える。"""
+        mine, file = setup.load_person(), setup.person_file()
+        self.addCleanup(file.write_text, file.read_text(encoding="utf-8"), encoding="utf-8")
+        with mock.patch.object(setup, "foreign_url", lambda url: url):
+            file.write_text(json.dumps({**mine, "wikis": []}), encoding="utf-8")
+            before = self.wiki._marks()
+            self.wiki._read()
+            self.assertIn("登録していない", self.whole()["heading"])
+            file.write_text(json.dumps(mine), encoding="utf-8")
+            self.assertNotEqual(self.wiki._marks(), before)
+            self.wiki._read()
+        self.assertEqual((self.whole()["heading"], self.whole()["registered"]), ("", True))
+
+    def test_check_follows_the_published_text(self) -> None:
+        """まだ出していない書き換えがある間に点検しても、出した後に、前の文章の結果を使い回さない。"""
+        path, checked = "wiki/common/build/link-order.md", Checked()
+
+        def told() -> bool:
+            return any("nowhere" in f["message"] for f in checked.look(library)["findings"])
+        library, old = self.read(), self.library.tip
+        self.assertTrue(told())
+        self.world.seed({path: FILES[path].replace("[無い所](nowhere.md) ", "")})
+        self.addCleanup(self.world.seed, {path: FILES[path]})
+        library = self.read(library)
+        new, library.tip = library.tip, old  # 重ねて読んでいるだけで、公開済みの先端は、まだ前のまま
+        with mock.patch.object(Repo, "tip", return_value=old):
+            self.assertTrue(told())
+        library.tip = new
+        self.assertFalse(told())
+
+    def test_page_without_text_is_read_again(self) -> None:
+        """中身を取り寄せられなかったページは、つながったところで読み直す。壊れているとも、見直しが要るとも言わない。"""
+        paths, real, left = ("wiki/common/build/static-link.md", "wiki/net/tls/broken.md"), Tree.read_many, [1, 1]
+
+        def read(tree: Tree, wanted: object) -> dict[str, str]:
+            found = real(tree, wanted)
+            if paths[0] in found and left:
+                left.pop()
+                return {p: text for p, text in found.items() if p not in paths}
+            return found
+        usual, wiki = self.whole(), wikis.Wiki(places()[0])
+        self.addCleanup(setattr, wiki, "_seen", -1e9)
+        with mock.patch.object(Tree, "read_many", read):
+            wiki._read()
+            rows = {r["path"]: r for r in wiki.library.rows}
+            self.assertEqual((rows["net/tls/broken"]["state"], rows["net/tls/broken"]["has"], views.page(wiki.library, "net/tls/broken")["fetched"]), ("away", [], False))
+            self.assertNotIn("orphan", rows["common/build/link-order"]["has"], "リンク元を、まだ読めていないだけかもしれない")
+            self.assertEqual((find.find(wiki.library, wiki.proofs, "bar.lib")["away"], find.match(wiki.library, wiki.proofs, "state:未点検")["paths"], len(find.match(wiki.library, wiki.proofs, "state:取り寄せ待ち")["paths"])), (2, [], 2))
+            self.assertNotEqual(wiki.library.version, usual["version"])
+            first = wiki.library
+            wiki._read()
+            self.assertIs(wiki.library, first, "同じものが足りないままなら、差し替えない")
+            left.append(1)
+            wiki.library = None
+            wiki.look()
+            end = time.monotonic() + 20
+            while (wiki.library is None or wiki.library.version != usual["version"] or wiki._related[0] is not wiki.library or wiki.proofs.left) and time.monotonic() < end:  # 裏の仕事が終わるまで
+                time.sleep(0.02)
+        self.assertEqual(json.loads(wiki.everything())["rows"], usual["rows"])
+
+    def test_git_settings_are_read_again(self) -> None:
+        """取り込めないのを見て、git の設定を直したら、開いたままのサーバーでも取り込める。"""
+        repo = self.wiki.library.repo
+        repo_module.ssh_env(repo.url, repo.git_dir)
+        with mock.patch.object(Repo, "_sync", return_value="fatal: 断られた"):
+            self.wiki._fetch()
+        self.assertEqual(repo_module.ssh_env.cache_info().currsize, 0)
 
 
 if __name__ == "__main__":

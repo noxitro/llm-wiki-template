@@ -4,7 +4,7 @@ import { fill, fold, h, number } from './dom.js';
 import { neighbours } from './local.js';
 import { inline, plain } from './markup.js';
 import { failed, newest, paged, part, shortRow } from './parts.js';
-import { near, pageUrl, wiki } from './store.js';
+import { near, pageUrl, unread, wiki } from './store.js';
 
 const LEAST = 0.1;  // これより弱い「近い話題」は出さない
 const FIRST = 5;
@@ -40,7 +40,7 @@ function linked(found, got) {
   const close = fresh(got?.rows.filter(r => r.weight >= LEAST)).map(r => [page(r.path), r.why.map(because).filter(Boolean)]).filter(([, reasons]) => reasons.length);
   const section = (title, name, rows, none) => rows.length || none ? part(title, rows.length ? listed(rows, name) : h('p', { class: 'soft' }, none), rows.length || null) : null;
   return [
-    section('ここへのリンク', 'back', back.map(b => [page(b.path), [b.lines.map(l => context(b.path, l)), b.more ? why(`ほか ${number(b.more)} 行`) : null]]), 'どのページからも、リンクされていません。'),
+    section('ここへのリンク', 'back', back.map(b => [page(b.path), [b.lines.map(l => context(b.path, l)), b.more ? why(`ほか ${number(b.more)} 行`) : null]]), unread() ? '本文を読めているページからは、リンクされていません。' : 'どのページからも、リンクされていません。'),
     section('ここからのリンク', 'out', out.map(o => [page(o.path), o.count > 1 ? h('span', { class: 'soft' }, ` ${o.count} か所`) : null])),
     section('リンクの無い言及', 'said', [...said.map(m => [page(m.path), [why(`このページの「${m.word}」が出てきます`), m.lines.map(l => context(m.path, l))]]), ...says.map(m => [page(m.path), why(`このページに「${m.word}」が出てきます`)])]),
     section('近い話題', 'close', close.map(([r, reasons]) => [r, why(reasons.slice(0, 2).join('。'))])),

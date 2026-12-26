@@ -24,7 +24,7 @@ import { CTRL, chosen, openPrefs, singleKeys } from './prefs.js';
 import { raw } from './proof.js';
 import { openQuick } from './quick.js';
 import { edge, side } from './side.js';
-import { ask, load, Problem, site, to, wiki } from './store.js';
+import { ask, load, Problem, site, to, unread, wiki } from './store.js';
 
 const VIEWS = { '': home, page, raw, search: find, list, map, scope: group, folder: group, type: group, tag: group, person: group, tags, care, changes };
 const WIDE = ['', 'search', 'list', 'map', 'tags', 'care'];  // wiki の全体を見る画面
@@ -249,6 +249,7 @@ async function again() {
 
 function lost({ verb, name }) {
   const near = name ? name.split('/').at(-1).replaceAll('-', ' ') : '';
+  if (name && ['type', 'tag', 'person'].includes(verb) && unread()) return { title: 'まだ分かりません', body: empty(`「${name}」のページがあるかは、まだ分かりません`, `本文を取り寄せられていないページが ${number(unread())} あります。つながると、もう一度取り寄せます。`) };
   return { title: 'ページが見つかりません', body: empty(name ? `「${name}」は、この wiki にありません` : 'この場所には、何もありません', '名前が変わったか、消されたのかもしれません。', h('p', null, h('a', { href: near ? to('search', { q: near }) : to() }, near ? `「${near}」で探す` : '入口へ')), verb === 'page' && name ? h('p', null, h('a', { href: to('changes', { path: name }) }, 'この場所の変更の記録を見る')) : null) };
 }
 

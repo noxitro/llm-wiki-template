@@ -24,8 +24,8 @@ from typing import Callable, Iterable, Iterator, NamedTuple, Sequence
 from .. import pages
 from ..common import NO_WINDOW, WikiError, format_time, parse_time
 
-# 状態の名前と、画面での呼び名
-STATES = {"draft": "下書き", "stable": "確定", "stale": "要再確認", "unchecked": "未点検", "deprecated": "廃止"}
+# 状態の名前と、画面での呼び名。away だけは、ページの状態ではなく、この PC がまだ中身を取り寄せられていないこと
+STATES = {"draft": "下書き", "stable": "確定", "stale": "要再確認", "unchecked": "未点検", "away": "取り寄せ待ち", "deprecated": "廃止"}
 # 種類の呼び名。チームが足した種類は、名前のまま出す
 KINDS = {"Finding": "事実", "Trap": "はまりどころ", "Recipe": "手順", "QA": "問いと答え"}
 

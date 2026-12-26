@@ -4,7 +4,7 @@
 import { fill, h, titled, typing, when } from './dom.js';
 import { light } from './lit.js';
 import { blocks } from './markup.js';
-import { address, failed, state, troubles, typeName, waiting } from './parts.js';
+import { address, away, failed, state, troubles, typeName, waiting } from './parts.js';
 import { chosen } from './prefs.js';
 import { evidenceBody, evidenceFacts } from './proof.js';
 import { detail, evidence, pageUrl } from './store.js';
@@ -71,7 +71,7 @@ async function pageCard(link) {
   const { path } = link.dataset;
   const url = new URL(link.href, location);
   const page = await detail(path);
-  const body = h('div', { class: 'card-body prose tight', tabindex: 0 }, blocks(page.blocks));
+  const body = h('div', { class: 'card-body prose tight', tabindex: 0 }, page.fetched ? blocks(page.blocks) : away());
   for (const el of body.querySelectorAll('[id]')) {  // 下の画面の見出しと、同じ id にしない
     el.dataset.at = el.id;
     el.removeAttribute('id');

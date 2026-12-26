@@ -5,9 +5,9 @@ import { bare, day, fill, h, icon, later, number, say, swap, titled, tool } from
 import { chart } from './chart.js';
 import { blocks } from './markup.js';
 import { go, kept, remember, write } from './nav.js';
-import { address, failed, ORDER, paged, state, tally, topic, troubles, typeName, waiting } from './parts.js';
+import { address, away, failed, ORDER, paged, state, tally, topic, troubles, typeName, waiting } from './parts.js';
 import { flip, has, markButton, queryBar } from './query.js';
-import { ask, detail, pageUrl, site, term, to, wiki } from './store.js';
+import { ask, detail, pageUrl, site, term, to, unread, wiki } from './store.js';
 import { square, town, WAYS } from './town.js';
 
 // 色分け。[呼び名, 値(一覧でもよい), 値の見せ方, 検索の書き方]
@@ -203,8 +203,8 @@ export async function map({ params, signal }) {
     const entry = ([value, count], i) => h('li', null, h('button', { type: 'button', 'aria-pressed': has(bar.at.q, written(value)), data: { same: written(value) }, on: { click: () => flip(bar, written(value)) } }, h('span', { class: `dot round z${i + 1}` }), h('span', { class: 'name' }, show(value)), h('span', { class: 'count' }, number(count))));
     const more = all.slice(HUES).length;
     const plates = at.color === 'scope' && at.by ? wiki.scopes.map(s => h('li', null, h('span', { class: `dot round ${`z${wiki.zones.get(s.name)}`}` }), s.name)) : null;
-    swap(key, [h('ul', null, at.color === 'scope' ? plates : [all.slice(0, HUES).map(entry), more || rows.some(r => !tint(r)) ? h('li', { class: 'soft' }, h('span', { class: 'dot round z0' }), more ? `ほかの ${number(more)} つ` : 'なし') : null]),
-      at.color === 'state' ? null : h('p', { class: 'soft' }, h('span', { class: 'dot round z0' }), '確定', h('span', { class: 'dot round hollow z0' }), '確定の前'),
+    swap(key, [h('ul', null, at.color === 'scope' ? plates : [all.slice(0, HUES).map(entry), more || rows.some(r => !tint(r)) ? h('li', { class: 'soft' }, h('span', { class: 'dot round z0' }), more ? `ほかの ${number(more)} つ` : unread() ? 'なしか、取り寄せ待ち' : 'なし') : null]),
+      at.color === 'state' ? null : h('p', { class: 'soft' }, h('span', { class: 'dot round z0' }), '確定', h('span', { class: 'dot round hollow z0' }), unread() ? '確定の前か、取り寄せ待ち' : '確定の前'),
       board.town.roads.length ? h('p', { class: 'soft' }, h('span', { class: 'road-key' }), '話題のつながり(太いほど多い)') : null]);
   }
 
@@ -261,7 +261,7 @@ export async function map({ params, signal }) {
       told.textContent = `${bare(row.title)} を選びました。つながるページは ${number(next.length)}`;
       try {
         const found = await detail(path);
-        if (!signal.aborted && aside.contains(body)) fill(body, blocks(found.blocks));
+        if (!signal.aborted && aside.contains(body)) fill(body, found.fetched ? blocks(found.blocks) : away());
         for (const head of body.querySelectorAll('[id]')) head.removeAttribute('id');
       } catch (error) {
         fill(body, failed(error));

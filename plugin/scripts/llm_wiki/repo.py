@@ -335,6 +335,26 @@ def decode(data: bytes) -> str:
     return data.decode("utf-8", "replace").replace("\r\n", "\n")
 
 
+def _blobs(data: bytes, wanted: list[str]) -> tuple[dict[str, bytes], list[str]]:
+    """`cat-file --batch` の出力から、読めた中身と、出力が途中で終わっていて、あるかどうかも分からないもの。"""
+    out: dict[str, bytes] = {}
+    pos = 0
+    for i, oid in enumerate(wanted):
+        end = data.find(b"\n", pos)
+        if end < 0:
+            return out, wanted[i:]
+        head = data[pos:end].split(b" ")
+        pos = end + 1
+        if len(head) == 3 and head[1] in (b"blob", b"tree", b"commit", b"tag") and head[2].isdigit():
+            size = int(head[2])
+            if pos + size > len(data):
+                return out, wanted[i:]
+            if head[1] == b"blob":
+                out[oid] = data[pos:pos + size]
+            pos += size + 1
+    return out, []
+
+
 def is_page(path: str) -> bool:
     if not path.startswith(BUNDLE + "/") or not path.endswith(".md") or not path.isprintable():
         return False
@@ -380,6 +400,7 @@ class Repo:
         self.outbox = self.dir / "outbox"
         self._holder = 0  # ロックを持っているスレッド
         self._torn: bool | None = None  # まだ見ていない
+        self.partial = False  # 取り寄せが時間切れになっても、手元の分だけで続けるか。読めないページを「無い」と取り違えない側(閲覧の画面)だけが使う
 
     # -- 手元の状態
 
@@ -631,9 +652,18 @@ class Repo:
         wanted = list(dict.fromkeys(oids))
         if not wanted:
             return {}
+
+        def batch(oids: list[str]) -> Done:
+            return self.git("cat-file", "--batch", data=("\n".join(oids) + "\n").encode(), timeout=180, check=False)
+
         def ask() -> tuple[Done, bool]:
             """読んだ結果と、手元の写しが壊れているか。手元だけのものが壊れていても、git は、サーバーに無いとしか言わない。"""
-            done = self.git("cat-file", "--batch", data=("\n".join(wanted) + "\n").encode(), timeout=180, check=False)
+            try:
+                done = batch(wanted)
+            except GitError:  # 時間切れ。つながったまま、返事が来ない
+                if not self.partial:
+                    raise
+                return Done(-1, b"", b""), False
             return done, bool(done.error()) and (bool(_BROKEN_RE.search(done.error())) or any(map(self._broken, wanted)))
 
         done, broken = ask()
@@ -643,20 +673,11 @@ class Repo:
                 if broken and not self._remake():
                     self.prefetch(MAIN, wanted)  # 新しい写しには、まだどの中身も無い
                     done, _ = ask()
-        data = done.stdout
-        out: dict[str, bytes] = {}
-        pos = 0
-        for oid in wanted:
-            end = data.find(b"\n", pos)
-            if end < 0:
-                break  # 途中で切れた(取り寄せに失敗した)
-            head = data[pos:end].split(b" ")
-            pos = end + 1
-            if len(head) == 3 and head[1] in (b"blob", b"tree", b"commit", b"tag") and head[2].isdigit():
-                size = int(head[2])
-                if pos + size <= len(data) and head[1] == b"blob":
-                    out[oid] = data[pos:pos + size]
-                pos += size + 1
+        out, rest = _blobs(done.stdout, wanted)
+        if len(rest) > 1:  # git は、取り寄せられないものが 1 つあると、そこで終わる。その後ろの、手元にある分だけを、もう一度読む
+            here = set(self.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)", timeout=180, check=False).stdout.decode().split())
+            rest = [oid for oid in rest if oid in here]
+            out |= _blobs(batch(rest).stdout, rest)[0] if rest else {}
         return out
 
     def prefetch(self, commit: str, oids: Iterable[str]) -> None:
@@ -678,8 +699,9 @@ class Repo:
         except GitError:
             pass  # 読めた分だけで続ける
 
-    def log(self, *args: str) -> str:
-        return self.git("log", "--no-color", *args, timeout=120, check=False).stdout.decode("utf-8", "replace")
+    def log(self, *args: str, check: bool = False) -> str:
+        """履歴。.mailmap とその人の設定(log.follow)は使わない。どちらも、まだ取り寄せていない中身が要る。"""
+        return self.git("-c", "log.follow=false", "log", "--no-color", "--no-mailmap", *args, timeout=120, check=check).stdout.decode("utf-8", "replace")
 
     # -- 書く
 

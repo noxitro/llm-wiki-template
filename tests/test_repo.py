@@ -81,6 +81,51 @@ class RepoTest(WikiTest):
         self.assertEqual(tree.oids, Tree(repo, repo.tip()).oids)
         self.assertEqual(git("log", "-1", "--format=%an %ae %cn %ce", cwd=self.world.remote), "alice alice@example.com alice alice@example.com")
 
+    def test_one_missing_text_does_not_hide_the_rest(self) -> None:
+        """git は、取り寄せられないものが 1 つあると、そこで終わる。その後ろにある、手元の分は読む。"""
+        files = {f"wiki/common/{name}.md": name * 9 for name in "abcde"}
+        self.world.seed(files)
+        repo = self.repo()
+        tree = Tree(repo, repo.tip())
+        have = [f"wiki/common/{name}.md" for name in "bd"]
+        self.assertEqual(len(tree.read_many(have)), 2)
+        away = self.world.remote.with_name("away.git")
+        self.world.remote.rename(away)
+        self.addCleanup(away.rename, self.world.remote)
+        self.assertEqual(tree.read_many(files), {path: files[path] for path in have})
+        self.assertEqual(tree.read_many(["wiki/common/a.md"]), {})
+
+    def test_a_server_that_never_answers(self) -> None:
+        """つながったまま返事が来ないと、時間切れになる。書く・探す・消すときは、読めた分だけで進まずに止まる。閲覧の画面だけは、手元の分を出す。"""
+        files = {f"wiki/common/{name}.md": name * 9 for name in "abc"}
+        self.world.seed(files)
+        repo = self.repo()
+        tree, real = Tree(repo, repo.tip()), Repo.git
+        self.assertEqual(len(tree.read_many(["wiki/common/b.md"])), 1)
+        lost = tree.oids["wiki/common/a.md"].encode()
+
+        def slow(repo: Repo, *args: str, **kwargs) -> Done:
+            if "fetch" not in args and not (args == ("cat-file", "--batch") and lost in kwargs["data"]):
+                return real(repo, *args, **kwargs)
+            raise GitError(args, -1, "180 秒待っても終わらなかった")
+
+        with mock.patch.object(Repo, "git", slow):
+            with self.assertRaisesRegex(GitError, "待っても終わらなかった"):
+                tree.read_many(files)
+            repo.partial = True
+            self.assertEqual(tree.read_many(files), {"wiki/common/b.md": files["wiki/common/b.md"]})
+
+    def test_history_needs_no_texts(self) -> None:
+        """名前の読み替え(.mailmap)や、その人の git の設定で、履歴を読むのに、取り寄せていない中身が要るようにしない。"""
+        self.world.seed({".mailmap": "Alice <alice@example.com> <a@example.com>\n", "wiki/common/a.md": "a\n" * 9})
+        self.world.seed({"wiki/common/a.md": None, "wiki/common/b.md": "a\n" * 9 + "b\n"})
+        repo = self.repo()
+        away = self.world.remote.with_name("away.git")
+        self.world.remote.rename(away)
+        self.addCleanup(away.rename, self.world.remote)
+        git("config", "log.follow", "true", cwd=repo.git_dir)
+        self.assertEqual(len(repo.log("--format=%H", repo.tip(), "--", "wiki/common/b.md", check=True).split()), 1)
+
     def test_nothing_changed_makes_no_commit(self) -> None:
         repo = self.repo()
         tree = Tree(repo, repo.tip())

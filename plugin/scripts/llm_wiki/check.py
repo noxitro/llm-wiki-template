@@ -568,7 +568,9 @@ def tag_key(tag: str) -> str:
 def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, page: Callable[[str, str], list[Finding]] | None = None) -> list[Finding]:
     """公開済みの全体を点検する。page を渡すと、1 ページの点検に、それを使う(前の結果を覚えておくため)。"""
     page = page or (lambda path, text: check_page(path, text, tree.__contains__, config, now, published=True))
-    out = check_index(tree.read(f"{BUNDLE}/{INDEX}") if f"{BUNDLE}/{INDEX}" in tree else None)
+    index = f"{BUNDLE}/{INDEX}"
+    text = tree.read(index) if index in tree else None
+    out = [Finding(WARN, index, "中身を取り寄せられなかった")] if text is None and index in tree else check_index(text)
     page_paths = tree.pages()
     texts = tree.read_many(page_paths)
     docs: dict[str, Doc] = {}

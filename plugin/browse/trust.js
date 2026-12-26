@@ -1,7 +1,7 @@
 // 信じてよいか: 題名のすぐ下に出す 1 行と帯、「違っていたら」の頼み方。
 
 import { ago, bare, copy, day, h, icon, number } from './dom.js';
-import { dated, joined, pageLink, person, state, SURE, until } from './parts.js';
+import { away, dated, joined, pageLink, person, state, SURE, until } from './parts.js';
 import { github } from './store.js';
 
 /** 帯にするのは、いちばん重い困りごと 1 つだけ(いくつも並べると、どれも読まれない)。重い順。 */
@@ -14,7 +14,7 @@ function line(found) {
   const at = t.checks.find(c => c.counted)?.at;
   const checked = [joined(verified.map(person)), ' の AI が ', dated(at), `(${ago(at)})に`];
   return {
-    stable: ['前提にしてよいページです。', t.user ? [person(t.user), ' の AI が書き、'] : null, checked, '根拠と読み比べて確かめました。'],
+    stable: ['前提にしてよいページです。', t.user ? [person(t.user), ' の AI が書き、'] : null, checked, '自分でも確かめ、その記録を根拠に付けました。'],
     draft: ['手がかりに使うページです。', t.user ? [person(t.user), ' の AI が ', dated(t.at), ' に書きました。'] : null, 'ほかの人の AI は、まだ確かめていません', verified.length ? `(あと ${t.needed - verified.length} 人)` : null, '。'],
     stale: ['手がかりに使うページです。', checked, `確かめてから、期限の ${number(t.days)} 日を過ぎました。間違いが見つかったわけではありません。`],
     unchecked: ['正しいとみなさないでください。だれが、何を根拠に書いたかの記録がありません。'],
@@ -43,12 +43,12 @@ function band(found) {
 }
 
 export function trust(found) {
+  if (!found.fetched) return h('div', { class: 'trust-of' }, away());
   const loud = ['deprecated', 'unchecked', 'stale'].includes(worst(found));
   return h('div', { class: 'trust-of' },
     h('div', { class: `trust${loud ? ' loud' : ''} ${found.state}` }, state(found.state), h('div', null, h('p', null, line(found)), ['stable', 'draft', 'stale'].includes(found.state) ? basis(found) : null)),
     band(found),
-    found.broken.length ? h('p', { class: 'soft small-note' }, `無いページへのリンクが ${number(found.broken.length)} つあります。`) : null,
-    found.fetched ? null : h('p', { class: 'band' }, icon('caution'), h('span', null, '本文を取り寄せられませんでした。つながるときに、もう一度開いてください。')));
+    found.broken.length ? h('p', { class: 'soft small-note' }, `無いページへのリンクが ${number(found.broken.length)} つあります。`) : null);
 }
 
 // ---------------------------------------------------------------------------

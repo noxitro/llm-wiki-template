@@ -109,7 +109,7 @@ export async function find({ params, signal }) {
     };
     label();
     swap(results, [direct ? h('div', { class: 'direct' }, h('h2', null, '貼った場所のページ'), pageRow(direct)) : null,
-      got.hits.length ? [list, next] : direct ? null : nothing(bar)], bar.input);
+      got.hits.length ? [list, next] : direct ? null : nothing(bar, got.away)], bar.input);
   }
 
   walk(results, bar.input);
@@ -158,7 +158,7 @@ function one(hit, words) {
   return pageRow(row, { title: show(row.title), about: show(row.description), params: { find: words }, extra: [
     hit.lines.length || inside || hit.was ? null : unseenWhy(row, words, hit.got),
     hit.was ? h('p', { class: 'soft' }, `「${bare(hit.was.title)}」から移ったページ`) : null, hit.lines.length ? list : null, rest, inside,
-    hit.lack?.length ? h('p', { class: 'soft' }, `当たらなかった語: ${hit.lack.join('、')}`) : null] });
+    hit.lack?.length && row.state !== 'away' ? h('p', { class: 'soft' }, `当たらなかった語: ${hit.lack.join('、')}`) : null] });
 }
 
 /** 当たった語が、行のどこにも見えないときに、どこに当たったのか。near は、語の一部だけが当たったとき。 */
@@ -166,12 +166,12 @@ function unseenWhy(row, words, near) {
   const inside = text => words.some(w => fold(text).includes(w));
   if (!words.length || inside(row.title) || inside(row.description) || inside(topic(row.folder)) || inside(row.scope)) return null;
   const [name, text] = [['探すための語', row.keyword.find(inside)], ['タグ', row.tag.find(inside)], ['場所', inside(row.path) && row.path]].find(([, found]) => found) ?? [];
-  if (!name && (near || row.has.includes('unreadable'))) return null;  // 本文に見えているかもしれないので、言い切らない
+  if (!name && (near || row.has.includes('unreadable') || row.state === 'away')) return null;  // 本文に見えているかもしれないので、言い切らない
   return h('p', { class: 'soft' }, name ? [`${name}「`, lit(text, words), '」に当たったページ'] : 'コードの種類か、リンクの行き先などに当たったページ');
 }
 
-/** 1 件も無いとき。書かれていない、で終わらせず、次に何ができるかを出す。 */
-function nothing(bar) {
+/** 1 件も無いとき。書かれていない、で終わらせず、次に何ができるかを出す。away は、本文を取り寄せられず、中を探せなかったページの数。 */
+function nothing(bar, away) {
   const { q } = bar.at;
   const code = /\b(?=[A-Za-z]*\d)[A-Za-z]{1,8}[-_]?\d{2,}\b/.exec(q)?.[0];
   const close = guess(q.split(/\s+/)[0], 5).map(f => f.row);
@@ -179,9 +179,9 @@ function nothing(bar) {
     code && code !== q ? h('button', { type: 'button', on: { click: () => bar.set({ q: code }) } }, `番号の「${code}」だけで探す`) : null,
     q.includes(' ') ? h('button', { type: 'button', on: { click: () => bar.set({ ...bar.at, q: q.split(/\s+/).slice(0, -1).join(' ') }) } }, '最後の条件を外す') : null,
     h('a', { class: 'button', href: to('list', { group: 'folder' }) }, '話題の目次から探す'),
-    h('button', { type: 'button', on: { click: () => copy(`次のことは、まだ wiki に無い。調べて、分かったことを根拠と一緒に wiki に書いて:\n${q}`, 'AI に頼む文をコピーしました') } }, icon('copy'), 'AI に調べてもらう文をコピー'),
+    away ? null : h('button', { type: 'button', on: { click: () => copy(`次のことは、まだ wiki に無い。調べて、分かったことを根拠と一緒に wiki に書いて:\n${q}`, 'AI に頼む文をコピーしました') } }, icon('copy'), 'AI に調べてもらう文をコピー'),
   ];
-  return [empty('まだ書かれていないようです', '別の言い方か、エラーコードなどの短い語で探すと、見つかることがあります。', h('p', { class: 'acts' }, acts)), close.length ? [h('h2', null, '題名の近いページ'), h('ul', { class: 'plain' }, close.map(r => shortRow(r)))] : null];
+  return [empty(away ? '見つかりませんでした' : 'まだ書かれていないようです', away ? `本文を取り寄せられず、中を探せていないページが ${number(away)} あります。つながってから、もう一度探してください。` : null, '別の言い方か、エラーコードなどの短い語で探すと、見つかることがあります。', h('p', { class: 'acts' }, acts)), close.length ? [h('h2', null, '題名の近いページ'), h('ul', { class: 'plain' }, close.map(r => shortRow(r)))] : null];
 }
 
 /** まだ何も打っていないとき。書き方を、押して試せる形で見せる。 */

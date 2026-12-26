@@ -265,7 +265,7 @@ def _often(library: Library, near: Near, weight: dict[Unit, float]) -> Near:
     return near._replace(score=near.score + sum(0.3 * weight[u] * math.log1p(min(text.count(u.need), 15)) / math.log(16) for u in near.got))
 
 
-_STATES = ("stable", "draft", "stale", "unchecked", "deprecated")
+_STATES = ("stable", "draft", "stale", "unchecked", "away", "deprecated")
 
 
 def _standing(row: dict) -> tuple:
@@ -307,7 +307,7 @@ def _read(library: Library, proofs: Proofs, text: str, found: Found) -> dict:
     """どう読んで探したか。parts は、画面で 1 つずつ外せる条件(ただの語は入れない)。"""
     parts = [n for n in query.top(found.node) if n.end > n.start and (n.kind != "word" or not found.plain and text[n.start] == '"')]
     return {"version": library.version, "plain": found.plain, "explain": query.explain(found.node), "parts": [{"start": n.start, "end": n.end, "text": text[n.start:n.end]} for n in parts],
-            "left": proofs.left, "missing": proofs.missing}
+            "left": proofs.left, "missing": proofs.missing, "away": sum(state == "away" for state in library.states.values())}
 
 
 def find(library: Library, proofs: Proofs, text: str, sort: str = "", plain: bool = False, start: int = 0, most: int = HITS) -> dict:

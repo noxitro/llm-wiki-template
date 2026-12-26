@@ -131,11 +131,13 @@ def history(session: Session, name: str = "", count: int = 20) -> str:
 # 点検と、見直しの候補
 # ---------------------------------------------------------------------------
 
-def _commits(session: Session, *args: str) -> list[tuple[dict[str, str], list[str]]]:
+# 下の関数の tip と main は、公開済みの先端と、その木。もう読んであれば渡す(その先端を読めなければ、失敗にする)。渡さなければ、ここで読む
+
+def _commits(session: Session, tip: str | None, *args: str) -> list[tuple[dict[str, str], list[str]]]:
     """コミットごとの (末尾の行, 変わったファイル)。"""
-    tip = session.repo.tip()
+    known, tip = bool(tip), tip or session.repo.tip()
     form = "%x01%(trailers:key=Wiki-Review,valueonly,separator=%x2C)%x02%(trailers:key=Wiki-Change,valueonly,separator=%x2C)%x02%cI%x02"
-    text = session.repo.log(f"--format={form}", "--name-only", "--no-renames", "-z", *args, tip, "--", BUNDLE) if tip else ""
+    text = session.repo.log(f"--format={form}", "--name-only", "--no-renames", "-z", *args, tip, "--", BUNDLE, check=known) if tip else ""
     out = []
     for chunk in text.split("\x01")[1:]:
         review, change, at, files = (chunk.split("\x02", 3) + ["", "", ""])[:4]
@@ -143,11 +145,13 @@ def _commits(session: Session, *args: str) -> list[tuple[dict[str, str], list[st
     return out
 
 
-def lint_findings(session: Session, with_evidence: bool = True, page: Callable[[str, str], list[Finding]] | None = None) -> list[Finding]:
+def lint_findings(session: Session, with_evidence: bool = True, page: Callable[[str, str], list[Finding]] | None = None, main: Tree | None = None) -> list[Finding]:
     """page は check_tree に渡すもの。"""
-    tree = Tree(session.repo, session.repo.tip()) if session.open() is not None else None
-    found = check_tree(tree, session.config, session.now, with_evidence, page)
-    for info, files in _commits(session, "--diff-filter=MD", "-n", "2000"):
+    if main is None:
+        session.open()
+        main = Tree(session.repo, session.repo.tip())
+    found = check_tree(main, session.config, session.now, with_evidence, page)
+    for info, files in _commits(session, main.commit, "--diff-filter=MD", "-n", "2000"):
         for path in files:
             if is_evidence(path) and not info["change"]:
                 found.append(Finding(WARN, short(path), "根拠が、後から直接書き換えられたか消された"))
@@ -162,7 +166,7 @@ def lint(session: Session) -> str:
 OWN = "書いた本人なので verify はできない。根拠と読み比べ、合っていれば seen、違えば page で直す"
 
 
-def candidates(session: Session, top: int | None = None, findings: list[Finding] | None = None) -> list[tuple[str, str, str]]:
+def candidates(session: Session, top: int | None = None, findings: list[Finding] | None = None, tip: str | None = None) -> list[tuple[str, str, str]]:
     """見直した方がよいページを、(パス, 理由, すること) で、急ぐ順に。findings は、もう点検してあれば、その結果(lint_findings)。
 
     理由ごとに集める。理由の中では、長く見ていないものを先にし、同じページばかりが挙がらないようにする。
@@ -207,7 +211,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
             return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-setup スキルの purge)"
         return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
 
-    unjudged = unreviewed(session, metas)
+    unjudged = unreviewed(session, metas, tip)
     broken = [(page_path(f.where), f) for f in (lint_findings(session, with_evidence=False) if findings is None else findings) if f.level == ERROR]
     collect(((p, f"点検のエラー: {one_line(f.message)}", fix(p, f.message)) for p, f in broken if is_page(p)), skip_seen=False)
     collect((p, "審査を通らずに入った", "根拠と読み比べ、合わない文を直す。合っていれば seen")
@@ -239,11 +243,11 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     return [*kept, *((path, "最近入ったページの抜き取り", "根拠と読み比べ、合わない文を直す。合っていれば seen") for path in samples)][:limit]
 
 
-def unreviewed(session: Session, metas: dict[str, dict]) -> dict[str, str]:
+def unreviewed(session: Session, metas: dict[str, dict], tip: str | None = None) -> dict[str, str]:
     """今の文章が審査を通らずに入ったページと、入った時刻。"""
     out: dict[str, str] = {}
     judged: set[str] = set()
-    for info, files in _commits(session):
+    for info, files in _commits(session, tip):
         if info["review"] == "not-needed":  # 文章を変えていない書き込みは、審査の有無を決めない
             continue
         for path in files:

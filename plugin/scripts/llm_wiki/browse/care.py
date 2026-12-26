@@ -2,14 +2,31 @@
 from __future__ import annotations
 
 import time
+from typing import Iterable
 
 from .. import check
-from ..common import short
+from ..common import WikiError, short
 from ..report import candidates, lint_findings
-from .library import Library
+from ..repo import Tree
+from .library import UNREADABLE, Library
 
 # 1 ページごとに休む秒数。休まないと、点検している間、画面の返事が 3 倍ほど遅くなる
 REST = 0.001
+
+
+class _Sure(Tree):
+    """読めるはずの中身を読めなければ、失敗にする木。読めた分だけで点検すると、「問題なし」という間違った結果が残る。"""
+
+    def __init__(self, library: Library) -> None:
+        super().__init__(library.repo, library.tip, library.tree.oids if library.tree.commit == library.tip else None)  # まだ出していない分を重ねて読んでいれば、公開済みの木を読む
+        self.known = {library.tree.oids[p] for p in library.absent}
+
+    def read_many(self, paths: Iterable[str]) -> dict[str, str]:
+        wanted = [p for p in paths if p in self]
+        found = super().read_many(wanted)
+        if any(p not in found and self.oids[p] not in self.known for p in wanted):
+            raise WikiError(UNREADABLE)
+        return found
 
 
 class Checked:
@@ -24,7 +41,8 @@ class Checked:
         self._day = ""
 
     def look(self, library: Library) -> dict:
-        tree, config, now = library.tree, library.config, library.now
+        """点検するのは、公開済みの分だけ。先端は Library の読んだものを使う(いま読み直すと、読めない一瞬に「空の wiki」の点検になる)。"""
+        tree, config, now = _Sure(library), library.config, library.now
         if self._day != (day := now.strftime("%Y-%m-%d")):  # 点検には、日時が先のことになっていないかも入っている
             self._kept, self._day = {}, day
 
@@ -41,6 +59,6 @@ class Checked:
             self._kept[path] = (tree.oids[path], asked, found)
             time.sleep(REST)
             return found
-        findings = lint_findings(library.session, with_evidence=False, page=page)
-        self._kept = {p: kept for p, kept in self._kept.items() if p in library.pages}
-        return {"rows": [{"path": short(path), "why": why, "what": what} for path, why, what in candidates(library.session, 100_000, findings)], "findings": [f._asdict() for f in findings]}
+        findings = lint_findings(library.session, with_evidence=False, page=page, main=tree)
+        self._kept = {p: kept for p, kept in self._kept.items() if p in tree}
+        return {"rows": [{"path": short(path), "why": why, "what": what} for path, why, what in candidates(library.session, 100_000, findings, library.tip)], "findings": [f._asdict() for f in findings]}

@@ -4,12 +4,12 @@ from __future__ import annotations
 import difflib
 from typing import NamedTuple
 
-from ..common import BUNDLE, X_CONFIDENCE, X_KEYWORDS, X_USER, X_VALID_DAYS, one_line
+from ..common import BUNDLE, X_CONFIDENCE, X_KEYWORDS, X_USER, X_VALID_DAYS, WikiError, one_line
 from ..frontmatter import Doc, text_of
 from ..pages import clean_text
 from ..publish import LAYERS
-from ..repo import Repo, decode
-from .library import parse
+from ..repo import GitError, Repo, decode
+from .library import UNREADABLE, parse
 
 # 変わっていない行を、変わった所の前後に何行まで見せるか
 CONTEXT = 3
@@ -43,11 +43,17 @@ _FORM = "%x01" + "%x02".join(["%H", "%an", "%cI", "%s", _trailer("Wiki-By"), _tr
 
 def changes(repo: Repo, commit: str | None, paths: list[str] | None = None, limit: int = 200, only: str = "") -> list[Change]:
     """新しい順。paths を渡すと、そのファイルに触れたものだけ。only は、1 件だけを引くときの、そのコミット。"""
-    if not commit or only and repo.git("merge-base", "--is-ancestor", only, commit, check=False).code:
+    if not commit:
         return []
-    commit, limit = only or commit, 1 if only else limit
-    # -c で、人が手で合わせたとき(マージ)に、その中で直したファイルも出す
-    text = repo.log(f"-n{limit}", f"--format={_FORM}", "-c", "--raw", "--no-abbrev", "--no-renames", "-z", commit, "--", *(paths or [BUNDLE]))
+    try:
+        if only and repo.git("merge-base", "--is-ancestor", only, commit, check=False).code:
+            repo.git("rev-parse", "--verify", "--quiet", commit + "^{commit}")  # 無い変更を聞かれたのか、写しを読めないのか
+            return []
+        commit, limit = only or commit, 1 if only else limit
+        # -c で、人が手で合わせたとき(マージ)に、その中で直したファイルも出す
+        text = repo.log(f"-n{limit}", f"--format={_FORM}", "-c", "--raw", "--no-abbrev", "--no-renames", "-z", commit, "--", *(paths or [BUNDLE]), check=True)
+    except GitError as e:
+        raise WikiError(UNREADABLE) from e
     out = []
     for chunk in text.split("\x01")[1:]:
         number, user, at, title, by, review, layers, files = (chunk.split("\x02", 7) + [""] * 8)[:8]

@@ -4,7 +4,7 @@ import { fill, fresh, h, icon, keep, later, number, tool, typing } from './dom.j
 import { marks, mine, toggleMark } from './mine.js';
 import { go } from './nav.js';
 import { leaf, mark, needsCare, tally, typeName, zone } from './parts.js';
-import { alive, guess, site, to, wiki } from './store.js';
+import { alive, guess, site, to, unknown, wiki } from './store.js';
 
 const PLACES = [['', 'home', '入口'], ['map', 'map', '案内図'], ['list', 'list', '一覧'], ['tags', 'tag', 'タグ'], ['care', 'care', '見直し'], ['changes', 'changes', '変更の記録']];
 const collator = new Intl.Collator('ja', { numeric: true });
@@ -13,10 +13,10 @@ const collator = new Intl.Collator('ja', { numeric: true });
 const cutBy = () => Object.hasOwn(CUTS, mine.get('cut', 'place')) ? mine.get('cut', 'place') : 'place';
 const CUTS = {
   place: ['場所', null],
-  type: ['種類', row => row.type, typeName],
+  type: ['種類', row => row.type || unknown(row), typeName],
   state: ['状態', row => row.state, name => site.states[name]],
-  tag: ['タグ', row => row.tag.length ? row.tag : ['(タグなし)']],
-  user: ['書いた人', row => row.user || '(記録なし)'],
+  tag: ['タグ', row => row.tag.length ? row.tag : [unknown(row) || '(タグなし)']],
+  user: ['書いた人', row => row.user || unknown(row) || '(記録なし)'],
 };
 
 let tree, links, saved, current = '';

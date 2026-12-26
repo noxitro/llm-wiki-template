@@ -20,9 +20,11 @@ from ..search import meta_of
 from ..session import Session
 from .query import fold, folded
 
+UNREADABLE = "手元の写しを、いまは読めません"
 # 読む人が困る状態と印。どれか 1 つでもあれば、見直しが要る(入口・分類・一覧・検索の、どの画面でも同じ決まりで数える)
 TROUBLED = ("stale", "unchecked")
 TROUBLES = ("contradiction", "unreviewed", "broken", "unreadable")
+INDEX_PATH = f"{BUNDLE}/{INDEX}"
 # wiki/index.md にある、scope の行(`* [render](render/) - 描画まわり`)
 _SCOPE_RE = re.compile(r"^\s*[*+-]\s+\[([^\]]+)\]\([^)]*\)(?:\s*[-–—:]\s*(.*))?$")
 _TABLE_RE = re.compile(r"^ {0,3}\|?(?: *:?-+:? *\|)+ *(?::?-+:? *)?$", re.MULTILINE)
@@ -87,15 +89,22 @@ class Library:
             if tell and i % 100 == 0:
                 tell(i, len(paths))
         self.pending = set(layers_of(self.tree))
+        self.index = self.tree.read(INDEX_PATH)
+        # 中身を取り寄せられなかったもの
+        self.absent = {p for p, page in self.pages.items() if page.source is None} | ({INDEX_PATH} if self.index is None and INDEX_PATH in self.tree else set())
         self.tip = self.repo.tip()
+        self.heading = session.heading()
         # 審査を通らずに入ったページと、入った時刻
-        self.unreviewed = before.unreviewed if before and before.tip == self.tip else unreviewed(session, {p: page.meta for p, page in self.pages.items()})
+        same = before and before.tip == self.tip and before.absent == self.absent
+        self.unreviewed = before.unreviewed if same else unreviewed(session, {p: page.meta for p, page in self.pages.items()}, self.tip)
         self._link()
         self.states = {p: self._state(page) for p, page in self.pages.items()}
-        # 期限は時間がたつだけで切れるので、読む位置と、状態の両方から作る
-        self.version = hashlib.sha256(json.dumps([self.tree.commit, sorted(self.states.items())]).encode()).hexdigest()[:12]
+        # 期限は時間がたつだけで切れ、取り寄せられなかった中身は後から届き、読む人の登録も変わるので、読む位置だけからは作らない
+        self.version = hashlib.sha256(json.dumps([self.tree.commit, sorted(self.states.items()), sorted(self.absent), self.heading, session.registered, session.user]).encode()).hexdigest()[:12]
 
     def _state(self, page: Page) -> str:
+        if page.source is None:
+            return "away"
         status = page.meta["status"]
         return "stale" if status == "stable" and pages.is_stale(page.meta["stale_after"], self.now) else status
 
@@ -131,7 +140,7 @@ class Library:
     def scopes(self) -> list[dict]:
         """scope の名前と説明。common のほかは、`wiki/index.md` に足した順(後から増えても、色が変わらない)。"""
         listed = {}
-        for line in (self.tree.read(f"{BUNDLE}/{INDEX}") or "").splitlines():
+        for line in (self.index or "").splitlines():
             if m := _SCOPE_RE.match(line):
                 listed.setdefault(m[1].strip("/"), one_line(m[2] or ""))
         there = self.tree.scopes()
@@ -147,9 +156,11 @@ class Library:
         path, meta = page.path, page.meta
         links, back, state = len(+self.links[path]), len(self.back[path]), self.states[path]
         has = {"contradiction": meta["contradictions"], "unreviewed": path in self.unreviewed and meta["seen"] <= self.unreviewed[path], "broken": path in self.broken, "unreadable": not page.readable,
-               "orphan": not links and not back, "unused": meta["unused"], "pending": path in self.pending, "code": page.code, "table": page.table}
+               "orphan": not links and not back and not self.absent, "unused": meta["unused"], "pending": path in self.pending, "code": page.code, "table": page.table}
         if page.deprecated:  # 案内だけが残っているページは、直すものではない
             has |= dict.fromkeys((*TROUBLES, "orphan", "unused"), False)
+        if state == "away":  # まだ中身を見ていないだけで、ページが悪いのではない
+            has = {"pending": has["pending"]}
         flags = [name for name, there in has.items() if there]
         if state in TROUBLED or any(name in TROUBLES for name in flags):
             flags.insert(0, "care")

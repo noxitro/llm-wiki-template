@@ -283,6 +283,7 @@ h1 .plate { font-size: 1.5rem; padding: .3rem 1.1rem; border-radius: 8px; box-sh
 .spread-bar .stale { background: linear-gradient(to right, var(--ink) 50%, transparent 50%) 0 0 / 7px 100%; border-color: var(--ink); }
 .spread-bar .unchecked { border-color: var(--ink); }
 .spread-bar .draft { border-style: dashed; }
+.spread-bar .away { border-style: dotted; }
 .spread-bar .deprecated { background: var(--line); border-color: var(--line); }
 .spread-key { display: flex; flex-wrap: wrap; gap: .2rem 1.1rem; font-size: .875rem; }
 .spread-key a { display: inline-flex; align-items: center; gap: .35em; min-block-size: 1.5rem; color: var(--soft); text-decoration: none; }

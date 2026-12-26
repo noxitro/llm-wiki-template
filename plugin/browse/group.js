@@ -5,7 +5,7 @@ import { changeList } from './changes.js';
 import { mine } from './mine.js';
 import { counts, empty, meter, needsCare, newest, ORDER, paged, pageRow, part, plate, rows as rowsOf, sheet, shortRow, soon, stateBar, tally, typeName, zone } from './parts.js';
 import { markButton } from './query.js';
-import { alive, ask, Problem, site, term, to, wiki } from './store.js';
+import { alive, ask, Problem, site, term, to, unread, wiki } from './store.js';
 
 const KINDS = {
   scope: { of: r => r.scope, name: v => v, field: 'scope', label: 'scope' },
@@ -107,8 +107,8 @@ async function person(name, wrote, signal) {
 export async function tags() {
   const inside = new Map();
   for (const r of alive(wiki.rows)) for (const t of r.tag) inside.set(t, [...(inside.get(t) ?? []), r]);
-  if (!inside.size) return { title: 'タグ', body: empty('タグの付いたページは、まだありません') };
-  const none = alive(wiki.rows).filter(r => !r.tag.length);
+  if (!inside.size) return { title: 'タグ', body: unread() ? empty('タグは、まだ分かりません', '本文を取り寄せられていません。つながると、もう一度取り寄せます。') : empty('タグの付いたページは、まだありません') };
+  const none = alive(wiki.rows).filter(r => !r.tag.length && r.state !== 'away');
   const all = [...inside].sort((a, b) => b[1].length - a[1].length || collator.compare(a[0], b[0]));
   const top = all[0][1].length;
   const SORTS = { count: ['多い順', () => all], name: ['名前順', () => all.toSorted((a, b) => collator.compare(a[0], b[0]))], fresh: ['最近使われた順', () => all.map(e => [e, newest(e[1])[0].updated]).sort((a, b) => (b[1] > a[1]) - (b[1] < a[1])).map(([e]) => e)] };

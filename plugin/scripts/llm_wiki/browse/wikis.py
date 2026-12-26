@@ -17,12 +17,12 @@ from typing import Callable, NamedTuple
 
 from .. import setup
 from ..common import CONFIDENCES, WikiError, now, read_json, write_json
-from ..publish import refresh_view
-from ..repo import MAIN, VIEW, Busy, Repo, file_lock, wiki_key
+from ..publish import NOT_FETCHED, refresh_view
+from ..repo import MAIN, VIEW, Busy, Repo, file_lock, ssh_env, wiki_key
 from ..session import Session
 from . import find, history, process, query, views
 from .care import Checked
-from .library import Library
+from .library import UNREADABLE, Library
 from .related import Related, together
 
 WATCHED = 90.0     # 最後に画面から見られて、この間は、最新に保つ
@@ -114,11 +114,12 @@ class Wiki:
     def __init__(self, place: Place) -> None:
         self.place = place
         self.library: Library | None = None
-        self.step, self.done, self.total = "wait", 0, 0  # 読み込みの、いましていること・終わった数・全部の数
+        self.step, self.done, self.total = "wait", 0, 0  # 初めて読み込むときの、いましていること・終わった数・全部の数
         self.failed = ""   # 読めなかった理由
         self.problem = ""  # 最新を取り込めない理由(手元の分は読める)
         self._related: tuple[Library, Related, dict] | None = None
         self._care: tuple[Library, dict] | None = None
+        self._cared = 0.0  # 最後に点検を終えた時
         self._caring: Library | None = None
         self._checked = Checked()
         self.proofs = find.Proofs()
@@ -155,22 +156,25 @@ class Wiki:
                 if time.monotonic() >= due:
                     due = time.monotonic() + FETCH  # 途中で失敗しても、続けて何度も試さない
                     due = time.monotonic() + self._fetch()
+                    if self.library.absent and not self.problem:
+                        marks = None  # 中身を取り寄せられなかったページを、つながったところで読み直す
                     continue
                 if self.proofs.step(self.library):
                     time.sleep(REST)
                     continue
             except WikiError as e:
                 self.failed = str(e)
+                ssh_env.cache_clear()  # その人が git の設定を直せば、開いたままでも読めるように
             except Exception:  # noqa: BLE001 ここで止まると、開き直すまで更新されなくなる
                 _log()
                 self.failed = f"この PC の側で失敗しました。詳しいことは、{process.folder() / process.LOG} にあります"
             time.sleep(AGAIN if self.failed else LOOK)
 
     def _marks(self) -> list:
-        """読む位置が動いたかを、git を動かさずに見分ける印。"""
+        """読む位置か、その人の設定が動いたかを、git を動かさずに見分ける印。"""
         repo = Repo(self.place.url)
         out: list = []
-        for path in (repo.git_dir / MAIN, repo.git_dir / VIEW, repo.git_dir / "packed-refs", repo.git_dir / "reftable" / "tables.list"):
+        for path in (repo.git_dir / MAIN, repo.git_dir / VIEW, repo.git_dir / "packed-refs", repo.git_dir / "reftable" / "tables.list", setup.person_file()):
             try:
                 found = path.stat()
                 out.append((found.st_mtime_ns, found.st_size, found.st_ino))
@@ -180,6 +184,7 @@ class Wiki:
 
     def _read(self) -> None:
         session = Session(local=True, url=self.place.url)
+        session.repo.partial = True
         if not session.repo.exists():
             self.step = "clone"
             session.repo.ensure_clone()
@@ -191,11 +196,13 @@ class Wiki:
         if old is None:
             self.step = "read"
         fresh = Library(session, old, self._tell if old is None else None)
+        # 読んでいる途中で、写しを読めなくなった。空の wiki や、まだ取り込んでいないという注意を、次に変わるまで見せ続けない
+        if session.repo.unsure() and (not fresh.tree.commit or not fresh.tip or NOT_FETCHED in fresh.heading):
+            raise WikiError(UNREADABLE)
         # つながりだけが古いのは、前に計算の途中で失敗したとき
         if old is None or fresh.version != old.version or fresh.pending != old.pending or self._related is None or self._related[0] is not old:
             fresh.facts  # 最初の検索が待たされないように、当てる形を先に作る
             self.library = fresh
-            self.step = "ready"
             self.proofs.follow(fresh)
             related = Related(fresh, self._related[1] if self._related else None)
             changed = together(fresh.repo, fresh.tree.commit, fresh)
@@ -227,6 +234,8 @@ class Wiki:
         with session.repo.lock(timeout=wait):
             problem = session.repo.sync(shared=False)
             refresh_view(session.repo, session.config, now())
+        if problem:
+            ssh_env.cache_clear()
         return f"最新を取り込めません: {problem.splitlines()[-1]}" if problem else ""
 
     # -- 答える
@@ -234,7 +243,7 @@ class Wiki:
     def state(self) -> dict:
         self.look()
         library = self.library
-        return {"version": library.version if library else "", "step": self.step, "done": self.done, "total": self.total, "failed": self.failed, "problem": self.problem,
+        return {"version": library.version if library else "", "step": "ready" if library else self.step, "done": self.done, "total": self.total, "failed": self.failed, "problem": self.problem,
                 "fetched": float(library.repo.state().get("fetched") or 0) if library else 0, "proofs": self.proofs.left}
 
     def now(self) -> Library:
@@ -248,7 +257,7 @@ class Wiki:
         library = self.now()
         if self._all is None or self._all[0] is not library:
             session = library.session
-            found = {"version": library.version, "id": self.place.id, "key": session.repo.key, "registered": session.registered, "user": session.user, "heading": session.heading(), "scopes": library.scopes,
+            found = {"version": library.version, "id": self.place.id, "key": session.repo.key, "registered": session.registered, "user": session.user, "heading": library.heading, "scopes": library.scopes,
                      "types": library.config["types"], "needed": library.config["min_verifications"], "rows": library.rows, "edges": library.edges}
             self._all = (library, json.dumps(found, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
         return self._all[1]
@@ -282,11 +291,12 @@ class Wiki:
         """見直しの要るページ。全ページを点検するので、別のスレッドで計算し、できるまでは、前の分を返す。"""
         library = self.now()
         with self._changed:
-            if self._caring is None and (self._care is None or self._care[0] is not library):
+            failed = self._care is not None and "failed" in self._care[1] and time.monotonic() - self._cared > AGAIN
+            if self._caring is None and (self._care is None or self._care[0] is not library or failed):
                 self._caring = library
                 threading.Thread(target=self._check, args=(library,), daemon=True).start()
-        found = self._care
-        return {"ready": found is not None and found[0] is library, **(found[1] if found else {})}
+            found, ready = self._care, self._caring is None
+        return {"ready": ready, **(found[1] if found else {})}
 
     def _check(self, library: Library) -> None:
         try:
@@ -296,7 +306,8 @@ class Wiki:
         except Exception:  # noqa: BLE001
             _log()
             found = {"rows": [], "findings": [], "failed": "点検の途中で失敗しました"}
-        self._care, self._caring = (library, found), None
+        with self._changed:
+            self._care, self._cared, self._caring = (library, found), time.monotonic(), None
 
 
 class Shelf:
