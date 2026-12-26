@@ -63,6 +63,11 @@ def fence_open(text: str) -> bool:
 _INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 
 
+def mask_code(line: str) -> str:
+    """行の中のコードを、同じ長さの印に替える。リンクの文字の中にコードがあっても、コードの中の `[a](b)` は拾わずに、元の行と同じ位置でリンクを探せる。"""
+    return _INLINE_CODE_RE.sub(lambda m: "\0" * len(m.group(0)), line)
+
+
 def map_prose(text: str, fn: Callable[[str], str]) -> str:
     """コード(ブロックと行の中の両方)を除いた部分にだけ fn をかける。"""
     out = []
@@ -234,9 +239,7 @@ def rewrite_links(text: str, source: str, exists: Callable[[str], bool], old_sou
     out = []
     for in_code, line in mark_code(text):
         if not in_code and len(line) <= MAX_LINE:
-            # リンクの文字の中にコードがあってもよいように、コードを同じ長さの印に替えた行で探す
-            masked = _INLINE_CODE_RE.sub(lambda m: "\0" * len(m.group(0)), line)
-            for m in reversed(list(LINK_RE.finditer(masked))):
+            for m in reversed(list(LINK_RE.finditer(mask_code(line)))):
                 if "\0" not in m.group(3):
                     line = line[:m.start(3)] + one(line[m.start(3):m.end(3)]) + line[m.end(3):]
         out.append(line)
@@ -261,11 +264,11 @@ def authors_of(doc: Doc) -> set[str]:
     return {name.lower() for name in [text_of(info.get(X_USER)), *strings_of(info.get(X_WITH))] if name}
 
 
-def counted(doc: Doc) -> list[datetime]:
-    """今の文章への、書いた人とは別の人の「確かめた」記録(人ごとに最新の 1 件)の日時。新しい順。"""
+def confirmed(doc: Doc) -> dict[str, datetime]:
+    """今の文章を確かめた、書いた人とは別の人(小文字)と、その日時(人ごとに最新の 1 件)。"""
     written, author = generated_of(doc)
     if not written or not author:
-        return []
+        return {}
     authors, latest = authors_of(doc), {}
     for event in dicts_of(doc.get("verified")):
         at, user = parse_time(event.get("at")), text_of(event.get(X_USER)).lower()
@@ -274,7 +277,12 @@ def counted(doc: Doc) -> list[datetime]:
         # どの版を確かめたかが書いてあれば、それで決める(PC の時計がずれていても取り違えない)
         if (parse_time(event.get(X_READ)) == written) if event.get(X_READ) else (at >= written):
             latest[user] = max(at, latest.get(user, at))
-    return sorted(latest.values(), reverse=True)
+    return latest
+
+
+def counted(doc: Doc) -> list[datetime]:
+    """確かめた記録のうち、数えるものの日時。新しい順。"""
+    return sorted(confirmed(doc).values(), reverse=True)
 
 
 def valid_days(doc: Doc, config: dict) -> int:

@@ -5,6 +5,7 @@ import re
 import shutil
 import socket
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -460,6 +461,50 @@ class RepoTest(WikiTest):
                     pass
         with file_lock(path, 0.3):
             pass
+
+    def test_the_lock_is_held_by_one_thread(self) -> None:
+        """同じ Repo を 2 つのスレッドで使っても、片方が持っている間は、もう片方は待つ(持っているスレッドは、重ねて取れる)。"""
+        repo, got = self.repo(), []
+
+        def other() -> None:
+            try:
+                with repo.lock(0.3):
+                    got.append("取れた")
+            except Busy:
+                got.append("待った")
+        for held in (True, False):
+            thread = threading.Thread(target=other)
+            if held:
+                with repo.lock(), repo.lock():
+                    thread.start()
+                    thread.join()
+            else:
+                thread.start()
+                thread.join()
+        self.assertEqual(got, ["待った", "取れた"])
+
+    def test_missing_contents_come_in_one_trip(self) -> None:
+        """git の版が古くても新しくても、手元に無い中身を、1 件ずつでなく、まとめて取りに行く。"""
+        self.world.seed({f"wiki/raw/2026/12/01/log{i}-1111111{i}.md": f"出力 {i}\n" for i in range(6)})
+        for version in ((2, 31), repo_module.git_version()):
+            with self.subTest(version), swapped(LLM_WIKI_HOME=str(self.world.dir / f"home-{version[1]}")), mock.patch.object(repo_module, "git_version", return_value=version):
+                repo = Repo(self.world.url)
+                repo.ensure_clone()
+                with repo.lock():
+                    repo.sync()
+                tree, real, fetched = Tree(repo, repo.tip()), repo_module.run_git, []
+
+                def run_git(args, *more, **kwargs):
+                    fetched.extend(a for a in args if a == "fetch")
+                    return real(args, *more, **kwargs)
+                paths = [p for p in tree.paths() if "/raw/" in p]
+                with mock.patch.object(repo_module, "run_git", run_git):
+                    texts = tree.read_many(paths)
+                self.assertEqual(sorted(texts.values()), [f"出力 {i}\n" for i in range(6)])
+                self.assertEqual(len(fetched), 1)
+                with mock.patch.object(repo_module, "run_git", run_git):
+                    tree.read_many(paths)
+                self.assertEqual(len(fetched), 1, "手元にある分は、取りに行かない")
 
     def test_foreign_git_variables_are_ignored(self) -> None:
         repo = self.repo()

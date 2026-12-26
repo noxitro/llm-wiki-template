@@ -124,8 +124,8 @@ def query_tokens(words: Iterable[str]) -> list[str]:
 # 索引
 # ---------------------------------------------------------------------------
 
-def meta_of(path: str, text: str, config: dict) -> tuple[dict, str] | None:
-    """検索と一覧に使う項目と、本文。ページとして読めないものは None。"""
+def meta_of(path: str, text: str, config: dict) -> tuple[dict, Doc] | None:
+    """検索と一覧に使う項目と、読んだページ。ページとして読めないものは None。"""
     try:
         if len(text.encode("utf-8")) > MAX_PAGE_BYTES or max(map(len, text.split("\n"))) > MAX_LINE:
             return None
@@ -154,7 +154,7 @@ def meta_of(path: str, text: str, config: dict) -> tuple[dict, str] | None:
         }
         meta = {k: one_line(v) if isinstance(v, str) else [one_line(i) for i in v] if isinstance(v, list) else v for k, v in meta.items()}
         json.dumps(meta).encode("utf-8")
-        return meta, doc.body
+        return meta, doc
     except (YamlError, ValueError, OverflowError, RecursionError):
         return None  # 壊れたページ 1 件で、全員の検索を止めない
 
@@ -257,7 +257,7 @@ class Index:
     def _insert(self, path: str, oid: str, text: str) -> None:
         found = meta_of(path, text, self.config)
         # ページとして読めないものも番号だけは覚える(毎回読み直さない)
-        meta, body = found if found else ({}, "")
+        meta, body = (found[0], found[1].body) if found else ({}, "")
         rid = self.db.execute("INSERT INTO pages (path, oid, meta) VALUES (?, ?, ?)", (path, oid, json.dumps(meta, ensure_ascii=False))).lastrowid
         if found:
             columns = {"title": meta["title"], "terms": " ".join(meta["keywords"] + meta["tags"] + short(path).split("/")), "description": meta["description"], "body": body}
