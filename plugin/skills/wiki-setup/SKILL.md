@@ -1,6 +1,6 @@
 ---
 name: wiki-setup
-description: 「wiki を使えるようにして」「wiki をセットアップして」「scope を足して」「wiki の根拠を消して」と頼まれたときだけ使う。LLM Wiki を使うための、人ごと・プロジェクトごとの設定と、管理の操作をする。
+description: 「wiki を使えるようにして」「wiki のアイコンを置いて」「scope を足して」「wiki の根拠を消して」と頼まれたときだけ使う。LLM Wiki を使うための、人ごと・プロジェクトごとの設定と、管理の操作をする。
 ---
 
 LLM Wiki の設定をする。
@@ -14,6 +14,8 @@ LLM Wiki の設定をする。
 1. 人に 2 つ聞く: ページのリポジトリの URL / いつ公開するか(書き終わるたび = `auto`、既定。頼んだとき = `manual`)。
 2. `<admin> setup-user --wiki <URL> --submit <auto か manual>`。残す名前は、`gh` にログインしていれば自動で入る。入らなければ、GitHub のユーザー名を聞いて `--user` で渡す。
 3. つながらないと出たら、設定はまだ書かれていない。git の資格情報を用意してもらい(GitHub なら `gh auth login` のあと `gh auth setup-git`)、もう一度動かす。
+
+4. 人が wiki を読むためのアイコンを置くか聞き、置くなら `<admin> launcher`。ダブルクリックで、wiki がブラウザで開く(AI は使わない)。消すのは `<admin> launcher --remove`。
 
 公開の仕方は、後から `<admin> setup-user --submit <auto か manual>` で変えられる(登録してある wiki は変わらない)。`auto` に変えると、ためてあった分も、次に wiki を使うときに公開される(出したくない分は、先に取り消してもらう)。`manual` に変えると、通信できずに残っていた分も、頼まれるまで出なくなる。どちらも、どの書き込みのことかが下見に出る。
 

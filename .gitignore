@@ -2,3 +2,6 @@ __pycache__/
 .obsidian/
 Thumbs.db
 Desktop.ini
+.impeccable/*
+!.impeccable/surfaces/
+!.impeccable/design.json

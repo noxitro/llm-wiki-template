@@ -6,11 +6,12 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from llm_wiki import draft, report, save, search  # noqa: E402
-from llm_wiki.common import WikiError, plain_failures, unmangle  # noqa: E402
+from llm_wiki import draft, launcher, report, save, search  # noqa: E402
+from llm_wiki.common import WikiError, page_path, plain_failures, short, unmangle  # noqa: E402
 from llm_wiki.output import emit, setup_streams  # noqa: E402
 from llm_wiki.session import Session  # noqa: E402
 
@@ -48,6 +49,30 @@ def open_session(command: str) -> Session:
     # 探す・読むは待たせない(少し前に取り込んでいれば、それを使う)。ほかは、いつも最新から始める。
     # 審査は手元の分だけを読む(送り直しの知らせが、審査役にだけ出て、書いた AI に届かなくなるため)
     return Session(latest=command not in ("search", "show", "guide", "status", "packet"), local=command == "packet")
+
+
+def browse(args: argparse.Namespace) -> str:
+    """人がブラウザで読むための画面。動かし続けるサーバーは裏に残し、このコマンドは、すぐに戻る。"""
+    from llm_wiki.browse import process, wikis  # ほかのコマンドでは要らないので、ここで読む
+    if args.serve:
+        process.serve(args.serve)
+        return ""
+    if args.stop:
+        return "閲覧のサーバーを止めた" if process.stop() else "閲覧のサーバーは動いていない"
+    if reason := process.elsewhere():
+        if args.clicked:
+            raise WikiError(reason)
+        return reason
+    try:
+        session = Session(local=True)
+    except WikiError as e:
+        if args.clicked and e.state == "not_set_up":
+            raise WikiError("この PC では、まだ、使う wiki を決めていません。AI に「wiki のセットアップをして」と頼んでください。") from e
+        raise
+    place = f"/{wikis.place_of(session).id}/"
+    text = process.show(place + (f"page/{quote(short(page_path(args.page)))}" if args.page else ""), browser=not args.no_open)
+    launcher.prepare()
+    return text if args.clicked else f"{text}\n{launcher.hint()}"
 
 
 def run(session: Session, args: argparse.Namespace) -> str:
@@ -125,6 +150,12 @@ def parser() -> argparse.ArgumentParser:
     p = add("history", "だれが何を書いたかの履歴")
     p.add_argument("page", nargs="?")
     p.add_argument("--count", type=int, default=20)
+    p = add("browse", "人がブラウザで読むための画面を開く")
+    p.add_argument("page", nargs="?", default="", help="最初に開くページ(省くと、入口)")
+    p.add_argument("--no-open", action="store_true", help="ブラウザを開かず、URL だけを出す")
+    p.add_argument("--stop", action="store_true", help="裏で動いているサーバーを止める")
+    p.add_argument("--serve", default="", help=argparse.SUPPRESS)
+    p.add_argument("--clicked", action="store_true", help=argparse.SUPPRESS)  # アイコンから開いた。返事を読む人がいないので、開けなければ、いつも失敗として終わる
     return top
 
 
@@ -146,18 +177,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(keep_words(sys.argv[1:] if argv is None else argv))
     args.again = ""
     session = None
+    launcher.remember()
     try:
         with plain_failures():
-            session = open_session(args.command)
-            text = run(session, args)
-        emit(text, args.part, args.again, session.notes)
+            if args.command == "browse":
+                text = browse(args)
+            else:
+                session = open_session(args.command)
+                text = run(session, args)
+        emit(text, args.part, args.again, session.notes if session else [])
         return 0
     except WikiError as e:
         # 途中で止まっても、ほかの書き込みがどうなったかは伝える(もう一度は出ない)
         emit("\n".join([f"state: {e.state}", "", str(e), *(["", "人に頼まれた作業でなければ、何も言わずに元の作業を続ける"] if e.state == "git_error" else [])]),
              notes=session.notes if session else [])
         # 設定が無い・直して渡し直す・もう済んでいる、は失敗ではない
-        return 0 if e.state in ("not_set_up", "errors", "conflict", "stopped", "outdated", "busy", "published", "pending", "queued") else 1
+        return 0 if not getattr(args, "clicked", False) and e.state in ("not_set_up", "errors", "conflict", "stopped", "outdated", "busy", "published", "pending", "queued") else 1
 
 
 if __name__ == "__main__":

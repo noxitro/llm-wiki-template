@@ -1,0 +1,95 @@
+// 見直し: 読む人が困るページと、これから手を入れるとよいページを、理由ごとに。直すのは AI なので、頼む文をコピーできるようにする。
+
+import { copy, fill, h, icon, number, titled } from './dom.js';
+import { empty, needsCare, paged, pageRow, part, rows as rowsOf, waiting } from './parts.js';
+import { alive, ask, site, term, to, wiki } from './store.js';
+import { worst } from './trust.js';
+
+/** 読む人が困るもの。1 つのページは、いちばん重い理由の所にだけ出す。[見出し, 説明, AI に頼むこと] */
+const HARD = {
+  unreadable: ['ページの書き方が壊れています', '読み取れないので、AI が探しても出てきません。AI に書き直してもらいます。', '書き方が壊れていて読み取れない。根拠を取れることだけで、書き直して'],
+  unchecked: ['書いた記録がありません(未点検)', 'だれが何を根拠に書いたかが分かりません。確かめ直して、根拠を付けてもらいます。', 'だれが何を根拠に書いたかの記録が無い。手元で確かめ直して、根拠を付けて'],
+  unreviewed: ['審査を通らずに入りました', '根拠と読み比べて、合わない文を直してもらいます。', '審査を通らずに入った。根拠と読み比べて、合わない文を直して'],
+  contradiction: ['食い違う記述が残っています', '版や環境の違いなら、条件を付けて両方を残します。どちらかが違うなら、確かめて決めます。', '食い違う記述が残っている。条件を付けて両方を残すか、手元で確かめてどちらかに決めて'],
+  stale: ['期限を過ぎました(要再確認)', '今も正しいかを、手元で確かめ直してもらいます。', '確かめてから時間がたった。今も正しいかを、手元で確かめ直して'],
+  '': ['リンクが切れています', '行き先のページが消えたか、名前が変わっています。', '行き先の無いリンクがある。正しい行き先に直すか、外して'],
+};
+/** 急がないもの。見つけるのはサーバーで、理由の文の形で分ける。 */
+const SOFT = [
+  [/^点検のエラー/, '書き方が決まりに合っていません', 'AI に直してもらいます。', '点検のエラーが出ている。決まりに合うように直して'],
+  [/使われていない根拠/, 'まだ文章に使っていない根拠があります', '根拠を読んで、文章に足してもらいます。', '文章に使っていない根拠がある。読んで、足りない事実があれば文章に足して'],
+  [/同じ話題かもしれない/, '同じ話題のページがあるかもしれません', '読み比べて、同じ話なら 1 つにまとめてもらいます。', '似たページがある。読み比べて、同じ話なら 1 つにまとめて'],
+  [/^下書きのまま/, '下書きのまま、だれも確かめていません', '書いた人とは別の人の AI に、手元で確かめてもらいます。', '下書きのまま、だれも確かめていない。手元で確かめて、合っていれば確かめた記録を付けて'],
+  [/抜き取り/, '最近入ったページの抜き取り', '審査が効いているかを見るために、根拠と読み比べます。', '最近入ったページの抜き取り。文章を根拠と読み比べて、合わない文を直して'],
+];
+
+export async function care({ signal }) {
+  const hard = h('div');
+  const soft = h('div');
+  let timer = 0;
+  const load = async () => {
+    clearTimeout(timer);
+    const got = await ask('care', {}, signal);
+    if (got.rows) fill(soft, later(got));
+    if (got.ready || signal.aborted) return;
+    if (!got.rows) fill(soft, h('p', { role: 'status', class: 'soft' }, '全部のページを点検しています。初めてのときは、少し時間がかかります。'), waiting(5));
+    timer = setTimeout(look, 1200);
+  };
+  // 1 回聞けなくても、あきらめない(サーバーが止まっていることは、上の帯に出る)
+  const look = () => load().catch(error => {
+    if (signal.aborted) return;
+    if (!soft.querySelector('section')) fill(soft, h('p', { class: 'band' }, icon('caution'), error.message));
+    timer = setTimeout(look, 5000);
+  });
+  signal.addEventListener('abort', () => clearTimeout(timer));
+  fill(hard, now());
+  look();
+  const alone = alive(wiki.rows).filter(r => r.has.includes('orphan')).length;
+  const soon = alive(wiki.rows).filter(r => r.until && r.state === 'stable' && new Date(r.until) - new Date() < 30 * 86400_000).length;
+  return {
+    title: '見直し',
+    body: h('div', { class: 'care' }, hard, soft),
+    aside: part('進め方', [h('p', null, 'この画面は、見つけるだけです。直すのは AI に頼みます。'), h('p', null, '全体をまとめて見直すときは、Claude Code なら ', h('code', null, '/llm-wiki:wiki-lint'), '、Copilot CLI なら ', h('code', null, '/wiki-lint'), ' を呼びます。'),
+      soon ? h('p', null, h('a', { href: to('list', { q: `until:<30d state:${site.states.stable}`, sort: 'until' }) }, `あと 30 日で期限が来る ${number(soon)} ページ`)) : null,
+      alone ? h('p', null, h('a', { href: to('list', { q: term('has', site.signs.orphan) }) }, `どのページともつながらない ${number(alone)} ページ`)) : null]),
+  };
+}
+
+const section = ({ name, what, wish, pages, key, extra, like }) => h('section', null, h('h2', null, name, h('span', { class: 'count' }, number(pages.length))), h('p', { class: 'soft' }, what), asks(wish, pages, like),
+  paged(pages, r => pageRow(r, { about: false, extra: extra?.(r) }), { name: key, first: 10, step: 40, wrap: rowsOf }));
+
+/** 左の柱の「見直し」と同じ数になる分。 */
+function now() {
+  const all = wiki.rows.filter(needsCare);
+  if (!all.length) return empty('読む人が困るページは、ありません', '矛盾・期限切れ・リンク切れ・記録の無いページが出てくると、ここに並びます。');
+  const groups = Map.groupBy(all, r => Object.hasOwn(HARD, worst(r)) ? worst(r) : '');
+  return [h('p', { class: 'lead' }, `読む人が困るページが ${number(all.length)} あります。`), Object.entries(HARD).filter(([key]) => groups.has(key)).map(([key, [name, what, wish]]) => section({ name, what, wish, pages: groups.get(key), key: `care-${key}` }))];
+}
+
+function later(got) {
+  if (got.failed) return h('p', { class: 'band', role: 'alert' }, icon('caution'), got.failed);
+  const groups = new Map();
+  for (const row of got.rows) {
+    const page = wiki.by.get(row.path);
+    const [, name, what, wish] = SOFT.find(([re]) => re.test(row.why)) ?? [];
+    if (!page || !name || needsCare(page)) continue;
+    if (!groups.has(name)) groups.set(name, { name, what, wish, pages: [], why: new Map() });
+    groups.get(name).pages.push(page);
+    groups.get(name).why.set(page, row.why);
+  }
+  const others = got.findings.filter(f => !wiki.by.has(f.where));
+  const twin = text => (path => wiki.by.has(path) ? path : '')(/^(\S+) と同じ話題/.exec(text)?.[1]);
+  const why = text => {
+    const like = twin(text);
+    if (like) return h('p', { class: 'soft' }, '似ているページ: ', h('a', { href: to(`page/${like}`), data: { path: like } }, titled(wiki.by.get(like).title)));
+    return text.startsWith('点検のエラー') ? h('p', { class: 'soft' }, text) : null;
+  };
+  return [groups.size ? h('h2', { class: 'apart' }, '急がないもの') : null, [...groups.values()].map(({ why: said, ...rest }, i) => section({ ...rest, key: `later-${i}`, extra: page => why(said.get(page)), like: page => twin(said.get(page)) })),
+    others.length ? h('section', null, h('h2', null, 'ページのほかで見つかったこと', h('span', { class: 'count' }, number(others.length))), h('ul', { class: 'findings' }, others.slice(0, 50).map(f => h('li', null, h('code', null, f.where), ' ', f.message)))) : null];
+}
+
+/** まとめて頼む文。場所だけを入れる(題名や本文は、頼み文に混ぜない)。 */
+function asks(wish, pages, like) {
+  const some = pages.slice(0, 5).map(r => like?.(r) ? `- ${r.path}(似ているページ: ${like(r)})` : `- ${r.path}`);
+  return h('p', null, h('button', { type: 'button', class: 'small', on: { click: () => copy(`wiki の次のページは、${wish}:\n${some.join('\n')}`, `${some.length} ページ分の頼む文をコピーしました`) } }, icon('copy'), pages.length > some.length ? `AI に頼む文をコピー(初めの ${some.length} ページ)` : 'AI に頼む文をコピー'));
+}
