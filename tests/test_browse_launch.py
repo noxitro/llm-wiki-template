@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,15 @@ from llm_wiki.common import WikiError, read_json, write_json
 
 OPENER = PLUGIN / "launcher" / "open.pyw"
 HERE = {k: None for k in ("GITHUB_ACTIONS", "CLAUDE_CODE_REMOTE", "SANDBOX_RUNTIME", "SSH_CONNECTION", "SSH_TTY", "BROWSER")}  # 人の PC で動かしている形
+
+
+def _clear(folder: Path) -> None:
+    """止めたばかりのサーバーは、少しの間だけログをつかんでいて、Windows では消せない。"""
+    for _ in range(60):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            return
+        time.sleep(0.05)
 
 
 class _Mine(unittest.TestCase):
@@ -38,8 +48,8 @@ class _Mine(unittest.TestCase):
 class _Home(_Mine):
     def setUp(self) -> None:
         super().setUp()
-        self.dir = Path(tempfile.mkdtemp(prefix="llm-wiki & 閲覧 '1' "))
-        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.dir = Path(tempfile.mkdtemp(prefix="llm-wiki & 閲覧 한글 '1' "))  # どの国の Windows でも、その PC の文字コードに無い字が入る
+        self.addCleanup(_clear, self.dir)
         env = swapped(LLM_WIKI_HOME=str(self.dir))
         env.__enter__()
         self.addCleanup(env.__exit__, None, None, None)
@@ -310,10 +320,13 @@ class LauncherTest(_Home):
     def test_windows_link_opens(self) -> None:
         """空白・日本語・`&`・`'` の入ったフォルダでも、エクスプローラーと同じ読み方で、行き先と引数が取り出せる。"""
         launcher.put()
+        # WScript.Shell は、PC の文字コードに無い字がパスに入っていると、何も言わずに空を返すので使わない
+        code = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $env:LINK)); "
+                "$s = $folder.ParseName((Split-Path $env:LINK -Leaf)).GetLink; $icon = ''; $null = $s.GetIconLocation([ref]$icon); $s.Path; $s.Arguments; $icon")
         for path, _ in launcher.places():
-            code = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); [Console]::OutputEncoding = [Text.Encoding]::UTF8; $s.TargetPath; $s.Arguments; $s.IconLocation; $s.WorkingDirectory"
-            got = subprocess.run(["powershell", "-NoProfile", "-Command", code], env={**os.environ, "LINK": str(path)}, capture_output=True).stdout.decode("utf-8").split("\r\n")
-            self.assertEqual(got[0].lower(), launcher._python().lower())
+            done = subprocess.run(["powershell", "-NoProfile", "-Command", code], env={**os.environ, "LINK": str(path)}, capture_output=True)
+            got = done.stdout.decode("utf-8").split("\r\n")
+            self.assertEqual(got[0].lower(), launcher._python().lower(), done.stderr.decode("utf-8", "replace"))
             self.assertEqual(got[1], f'"{launcher.opener()}"')
             self.assertTrue(got[2].startswith(str(launcher.folder() / "icon.ico")))
         self.assertTrue((launcher.folder() / "icon.ico").read_bytes().startswith(b"\0\0\1\0"))
