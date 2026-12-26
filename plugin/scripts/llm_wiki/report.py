@@ -1,0 +1,327 @@
+"""読む: ページの表示・一覧・履歴・点検・見直しの候補・決まりの案内。"""
+from __future__ import annotations
+
+from typing import Iterable
+
+from . import pages
+from .check import DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, TITLE_MAX, WARN, Finding, check_page_path, check_tree, render as render_findings
+from .common import (BUNDLE, CLOCK_SKEW, COMMON, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
+                     path_of_resource, scope_of, short, unmangle)
+from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
+from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
+from .output import FENCE_NOTE, LIST_NOTE, fence
+from .publish import Outbox, base_of, names_of
+from .repo import Tree, is_page, wiki_key
+from .save import left_behind
+from .search import alike
+from .session import Session
+
+UNREADABLE = "中身を取り寄せられなかった。つながるときに、もう一度読む"
+
+
+def with_heading(session: Session, text: str, listed: bool = False) -> str:
+    """listed は、ページの題名や説明を、囲みを付けずに並べているとき。"""
+    head = "\n".join(p for p in (session.heading(), LIST_NOTE if listed else "") if p)
+    return f"{head}\n\n{text}" if head else text
+
+
+def forgotten(session: Session) -> str:
+    return "".join(f"\n{line}" for line in ["", *left_behind(session)]) if left_behind(session) else ""
+
+
+# ---------------------------------------------------------------------------
+# 1 ページを見せる
+# ---------------------------------------------------------------------------
+
+def show(session: Session, names: list[str]) -> str:
+    tree = session.open()
+    out = [FENCE_NOTE, ""]
+    for name in names:
+        path = page_path(name)
+        if is_evidence(path):
+            text = tree.read(path)
+            out += [f"# 根拠 {short(path)}", "", fence(short(path), text) if text is not None else UNREADABLE if path in tree else "無い", ""]
+            continue
+        out += [*_show_page(session, tree, path), ""]
+    return with_heading(session, "\n".join(out))
+
+
+def _person(user: str) -> str:
+    """囲みの外に出す名前。設定で受け取る形でない文字(文章など)は、スクリプトの言葉に見えないように、出さない。"""
+    return user if USER_RE.match(user) else "(名前として読めない)"
+
+
+def _show_page(session: Session, tree: Tree, path: str) -> list[str]:
+    def read(p: str) -> Doc | None:
+        text = tree.read(p)
+        try:
+            return Doc.parse(text) if text is not None else None
+        except YamlError:
+            return None
+
+    if path not in tree or not is_page(path):
+        return [f"# {short(path)}", "", "このページは無い。search で探す"]
+    target = pages.successor(path, read)
+    target = target if target in tree else path  # 代わりのページが消されていれば、案内だけのページを見せる
+    moved = [f"({short(path)} は {short(target)} に移った)"] if target != path else []
+    path = target
+    head = [f"# {short(path)}", *moved, f"base: {base_of(tree, path)}"]
+    doc = read(path)
+    if tree.read(path) is None:
+        return [f"# {short(path)}", "", UNREADABLE]
+    if doc is None:
+        return [*head, "frontmatter が壊れている。直すときは、全部の項目と本文を書く", "", fence(short(path), tree.read(path) or "")]
+    status, stale_after = pages.state_of(doc, session.config)
+    label = pages.label(status, pages.is_stale(stale_after, session.now))
+    written, user = pages.generated_of(doc)
+    head.append(f"状態: {label}" + (f"(期限 {stale_after[:10]})" if stale_after else "") + (f" / 書いた人: {_person(user)}({written:%Y-%m-%d})" if written and user else ""))
+    if label in ("下書き", "要再確認") and session.registered and session.user and session.user.lower() not in pages.authors_of(doc):
+        head.append("この主張を自分の作業で確かめられたら、wiki-ingest スキルの verify で記録を足せる")
+    elif label == "未点検":
+        head.append("だれが何を根拠に書いたかの記録が無い。正しいとみなさない")
+    fields = {"type": text_of(doc.get("type")), "title": text_of(doc.get("title")), "description": text_of(doc.get("description")), "tags": ", ".join(strings_of(doc.get("tags"))),
+              "keywords": ", ".join(strings_of(doc.get(X_KEYWORDS))), "confidence": text_of(doc.get(X_CONFIDENCE)), "valid_days": str(doc.get(X_VALID_DAYS) or "")}
+    body = [*(f"{k}: {v}" for k, v in fields.items() if v), "---", pages.clean_text(doc.body, fields["title"])]
+    sources = [f"[^{text_of(s.get('id'))}]: {text_of(s.get('title'))} — {text_of(s.get('resource')).lstrip('/')}" for s in dicts_of(doc.get("sources"))]
+    out = [*head, "", fence(short(path), "\n".join([*body, "", "根拠:", *sources]))]
+    unused = [u for u in strings_of(doc.get(X_UNUSED)) if pages.EVIDENCE_RESOURCE_RE.match(u)]
+    if unused:
+        out += ["", "まだ文章に使われていない根拠(引用するときは、ファイルの名前を [^名前] に書く):", *(f"- {u.lstrip('/')}" for u in unused)]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 一覧と履歴(頼まれたときだけ)
+# ---------------------------------------------------------------------------
+
+STATE_NAMES = {"draft": "下書き", "stable": "確定", "stale": "要再確認", "unchecked": "未点検", "deprecated": "廃止"}
+
+
+def listing(session: Session, scope: str = "", state: str = "", kind: str = "", user: str = "") -> str:
+    with session.index() as index:
+        metas = {**index.all(), **{p: {"status": "unchecked", "stale_after": "", "title": "(題名を読めない)", "type": "?", "user": "", "updated": ""} for p in index.unreadable()}}
+    rows: dict[str, list[str]] = {}
+    count = 0
+    for path, meta in sorted(metas.items()):
+        label = pages.label(meta["status"], pages.is_stale(meta["stale_after"], session.now))
+        if (scope and scope_of(path) != scope) or (kind and meta["type"].lower() != kind.lower()) or (user and meta["user"].lower() != user.lower()):
+            continue
+        if label != STATE_NAMES[state] if state else label == "廃止":
+            continue
+        count += 1
+        rows.setdefault(scope_of(path), []).append(f"- {meta['title']} — {short(path)}({label} / {meta['type']} / {meta['user'] or '?'} / {meta['updated'][:10] or '?'})")
+    lines = [f"{count} ページ"]
+    for name in sorted(rows, key=lambda n: (n != COMMON, n)):
+        lines += ["", f"## {name}", *rows[name]]
+    return with_heading(session, "\n".join(lines), listed=True)
+
+
+def history(session: Session, name: str = "", count: int = 20) -> str:
+    session.open()
+    commit = session.repo.view()
+    if not commit:
+        return with_heading(session, "履歴が無い")
+    path = [page_path(name)] if name else []
+    text = session.repo.log(f"-n{min(max(count, 1), 200)}", "--date=short", "--format=%ad%x09%an%x09%s", commit, "--", *(path or ["."]))
+    rows = [ln.split("\t", 2) for ln in text.splitlines() if ln.count("\t") >= 2]
+    return with_heading(session, "\n".join(f"- {when} {one_line(who)}: {one_line(what)}" for when, who, what in rows) or "履歴が無い", listed=True)
+
+
+# ---------------------------------------------------------------------------
+# 点検と、見直しの候補
+# ---------------------------------------------------------------------------
+
+def _commits(session: Session, *args: str) -> list[tuple[dict[str, str], list[str]]]:
+    """コミットごとの (末尾の行, 変わったファイル)。"""
+    tip = session.repo.tip()
+    form = "%x01%(trailers:key=Wiki-Review,valueonly,separator=%x2C)%x02%(trailers:key=Wiki-Change,valueonly,separator=%x2C)%x02%cI%x02"
+    text = session.repo.log(f"--format={form}", "--name-only", "--no-renames", "-z", *args, tip, "--", BUNDLE) if tip else ""
+    out = []
+    for chunk in text.split("\x01")[1:]:
+        review, change, at, files = (chunk.split("\x02", 3) + ["", "", ""])[:4]
+        out.append(({"review": review.strip(), "change": change.strip(), "at": at.strip()}, [f.strip("\n") for f in files.split("\0") if f.strip("\n")]))
+    return out
+
+
+def lint_findings(session: Session, with_evidence: bool = True) -> list[Finding]:
+    tree = Tree(session.repo, session.repo.tip()) if session.open() is not None else None
+    found = check_tree(tree, session.config, session.now, with_evidence=with_evidence)
+    for info, files in _commits(session, "--diff-filter=MD", "-n", "2000"):
+        for path in files:
+            if is_evidence(path) and not info["change"]:
+                found.append(Finding(WARN, short(path), "根拠が、後から直接書き換えられたか消された"))
+    return found
+
+
+def lint(session: Session) -> str:
+    return with_heading(session, render_findings(lint_findings(session)), listed=True)
+
+
+# 書いた本人の verify は数えないので、頼まない
+OWN = "書いた本人なので verify はできない。根拠と読み比べ、合っていれば seen、違えば page で直す"
+
+
+def candidates(session: Session, top: int | None = None) -> list[tuple[str, str, str]]:
+    """見直した方がよいページを、(パス, 理由, すること) で、急ぐ順に。
+
+    理由ごとに集める。理由の中では、長く見ていないものを先にし、同じページばかりが挙がらないようにする。
+    理由をまたいでも、前の見直しで見たページは、まだ見ていないページより後にする(期限切れなどは、見ただけでは無くならず、くり返し候補に戻る)。
+    """
+    config, now = session.config, session.now
+    recheck = days(config["maintain_recheck_days"])
+    with session.index() as index:
+        metas, unreadable = index.all(), index.unreadable()
+    latest = format_time(now + CLOCK_SKEW)
+    for meta in metas.values():  # 時計の進んだ PC が付けた「見た」印で、何年も隠れないように
+        meta["seen"] = "" if meta["seen"] > latest else meta["seen"]
+    live = {p: m for p, m in metas.items() if m["status"] in ("draft", "stable")}
+    seen_before: dict[str, str] = {}  # 候補にしたページと、前の見直しで見た日時(まだなら空)
+    groups: list[list[tuple[str, str, str]]] = []
+
+    def looked(meta: dict) -> str:
+        since = meta["stale_after"] if pages.is_stale(meta["stale_after"], now) else meta["updated"]
+        return meta["seen"] if meta["seen"] > since else ""
+
+    def collect(rows: Iterable[tuple[str, str, str]], skip_seen: bool = True) -> None:
+        group: list[tuple[str, str, str]] = []
+        for path, why, what in rows:
+            meta = metas.get(path)
+            seen = parse_time(meta["seen"]) if meta else None
+            if path not in seen_before and not (meta and meta["status"] == "deprecated") and not (skip_seen and seen and now - seen < recheck):
+                seen_before[path] = looked(meta) if meta and skip_seen else ""
+                group.append((path, why, what))
+        groups.append(group)
+
+    def oldest(found: Iterable[str]) -> list[str]:
+        return sorted(found, key=lambda p: (live[p]["seen"] or live[p]["updated"], p))
+
+    def check(path: str, otherwise: str) -> str:
+        return OWN if session.user.lower() in metas[path]["authors"] else otherwise
+
+    def fix(path: str, message: str) -> str:
+        if "wiki_admin.py purge" in message:
+            return "人に伝える(消せるのは、wiki-setup スキルの purge)"
+        misplaced = check_page_path(path, config)
+        if misplaced and path in unreadable:  # 名前のために page も、中身のために move も retire もできない
+            return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-setup スキルの purge)"
+        return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
+
+    unreviewed = _unreviewed(session, metas)
+    broken = [(page_path(f.where), f) for f in lint_findings(session, with_evidence=False) if f.level == ERROR]
+    collect(((p, f"点検のエラー: {one_line(f.message)}", fix(p, f.message)) for p, f in broken if is_page(p)), skip_seen=False)
+    collect((p, "審査を通らずに入った", "根拠と読み比べ、合わない文を直す。合っていれば seen")
+            for p in oldest(p for p, at in unreviewed.items() if p in live and live[p]["seen"] <= at))
+    collect(((p, "まだ文章に使われていない根拠がある", "根拠を読み、文章に足すか、要らなければ seen") for p in oldest(live) if live[p]["unused"]), skip_seen=False)
+    collect((p, "⚠️ 矛盾 が残っている", "版や環境の違いなら、条件を付けて両方を残す。違うなら、確かめて決着させる。決められなければ seen") for p in oldest(live) if live[p]["contradictions"])
+    # 期限の後に見たものは後ろへ。まだ見ていないものは、期限の古い順
+    stale = [p for p, m in live.items() if m["status"] == "stable" and pages.is_stale(m["stale_after"], now)]
+    stale.sort(key=lambda p: (live[p]["seen"] if live[p]["seen"] > live[p]["stale_after"] else "", live[p]["stale_after"], p))
+    collect((p, "期限が切れた(要再確認)", check(p, "確かめ直して verify。合わなければ page で直す")) for p in stale)
+    near = alike(live, 0.7)
+    # 2 つで 1 件(読み比べるときに、両方を見る)
+    pairs = [p for p in oldest(near) if near.get(near[p]) != p or p < near[p]]
+    collect((p, f"{short(near[p])} と同じ話題かもしれない", "読み比べ、同じなら 1 つにまとめて retire。別なら seen") for p in pairs)
+    waiting = [p for p in oldest(live) if live[p]["status"] == "draft" and (written := parse_time(live[p]["updated"])) and now - written > recheck]
+    collect((p, "下書きのまま、だれも確かめていない", check(p, "確かめて verify。確かめられなければ seen")) for p in waiting)
+    # 「見た」印を付けられず、片付くまで挙がり続けるので、最後にする
+    collect(((p, "ページの形になっていない(探しても出ない)", "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable), skip_seen=False)
+    # 最近入ったページから少しだけ抜き取り、審査が効いているかを見る。ほかの候補が多くても、枠を残す
+    recent = sorted((p for p, m in live.items() if p not in seen_before and (not m["seen"] or m["seen"] < m["updated"] <= latest)), key=lambda p: live[p]["updated"], reverse=True)
+    limit = top or config["maintain_items"]
+    samples = recent[:min(config["maintain_samples"], limit)]
+    room = max(limit - min(len(samples), limit // 4), 1)
+    # どの理由からも最低 1 件は出し、残りを急ぐ順に埋める。前に見たものは、その後に、見たのが古い順
+    first = {g[0][0] for g in [g for g in groups if g][:room]}
+    rest = sorted((row for g in groups for row in g if row[0] not in first), key=lambda row: seen_before[row[0]])[:max(room - len(first), 0)]
+    chosen = first | {row[0] for row in rest}
+    kept = [row for g in groups for row in g if row[0] in chosen]
+    return [*kept, *((path, "最近入ったページの抜き取り", "根拠と読み比べ、合わない文を直す。合っていれば seen") for path in samples)][:limit]
+
+
+def _unreviewed(session: Session, metas: dict[str, dict]) -> dict[str, str]:
+    """今の文章が審査を通らずに入ったページと、入った時刻。"""
+    out: dict[str, str] = {}
+    judged: set[str] = set()
+    for info, files in _commits(session):
+        if info["review"] == "not-needed":  # 文章を変えていない書き込みは、審査の有無を決めない
+            continue
+        for path in files:
+            # 新しい順に見て、今の文章を入れた書き込みだけで決める
+            if path not in judged and is_page(path) and not info["review"].startswith("pass"):
+                at = parse_time(info["at"])
+                out[path] = format_time(at) if at else ""
+            judged.add(path)
+    # 場所を移すだけなら審査は要らないので、移した先には、文章を入れた書き込みが無い。元の場所の案内を辿って、移した先のこととして数える
+    for path, at in list(out.items()):
+        target, passed = path, {path}
+        while target in metas and metas[target]["status"] == "deprecated":
+            target = path_of_resource(metas[target]["superseded_by"])
+            if target in judged or target in passed:
+                break
+            passed.add(target)
+        else:
+            out.setdefault(target, at)
+    return out
+
+
+def maintain(session: Session, top: int | None = None) -> str:
+    rows = candidates(session, top)
+    lines = [f"見直すページ {len(rows)} 件(急ぐ順)"] + [f"{i}. {short(path)}\n   理由: {why}\n   すること: {what}" for i, (path, why, what) in enumerate(rows, 1)]
+    return with_heading(session, "\n".join(lines) if rows else "見直すページは無い", listed=bool(rows))
+
+
+# ---------------------------------------------------------------------------
+# 状態と決まり
+# ---------------------------------------------------------------------------
+
+def status(session: Session) -> str:
+    waiting = Outbox(session.repo).load()
+    lines = [
+        f"wiki: {wiki_key(session.url)}", f"scope: {session.scope or '(未設定)'}", f"使う人: {session.user or '(未設定)'}",
+        f"書けるか: {'はい' if session.registered and session.user else 'いいえ(この人は登録していない)'}",
+        f"出すとき: {'頼んだとき(submit)' if session.manual else '書き終わるたび'}",
+        f"まだ出していない書き込み: {len(waiting)} 件" + ("(登録していないので、出さずに残してある。要らなければ `discard <番号>` で消す)" if waiting and not session.registered else ""),
+        *(f"- {(c.get('draft') or {}).get('id') or c['id']}: {names_of(c)}" for c in waiting),
+    ]
+    return "\n".join([*lines, "", *left_behind(session, 0)]).rstrip()
+
+
+GUIDES = {"query": ("query",), "ingest": ("ingest", "schema"), "review": ("review",), "maintain": ("maintain", "ingest", "schema")}
+
+
+def guide(session: Session, name: str) -> str:
+    """決まりの本文と、その時点の種類・タグ・scope・上限。"""
+    text = "\n\n".join((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in GUIDES[name])
+    if name in ("query", "review"):
+        return with_heading(session, text)
+    session.require_writable()
+    config = session.config
+    with session.index() as index:
+        metas = index.all()
+    tags: dict[str, int] = {}
+    for meta in metas.values():
+        if meta["status"] != "deprecated":
+            for tag in filter(SLUG_RE.match, meta["tags"]):
+                tags[tag] = tags.get(tag, 0) + 1
+    folders: dict[str, int] = {}
+    for path in metas:
+        folder = short(path).rpartition("/")[0]
+        if scope_of(path) in session.writable_scopes() and all(map(SLUG_RE.match, folder.split("/"))):
+            folders[folder] = folders.get(folder, 0) + 1
+    scopes, mark = "、".join(f"`{s}/`" for s in session.writable_scopes()), new_mark()
+    live = [
+        "# 今の wiki", "",
+        f"- 新しいページを置ける所: {scopes}" + ("" if session.scope else "(このプロジェクトには scope の設定が無い)"),
+        f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
+        "- type: " + " / ".join(f"`{k}`({v})" for k, v in config["types"].items()),
+        f"- 使われているタグ: {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))[:60]) or 'まだ無い'}",
+        f"- 上限: 1 回 {config['max_pages_per_save']} ページ、1 ページ {config['max_page_lines']} 行、title {TITLE_MAX} 文字、description {DESCRIPTION_MAX} 文字、タグ {config['max_tags']} 個、"
+        f"keywords {config['max_keywords']} 個(1 つ {KEYWORD_MAX} 文字)、決着していない矛盾 {config['max_contradictions']} 件、根拠 1 件 {config['max_evidence_chars']} 文字、パスは {DEPTH_MAX} 段まで、ページと根拠の名前は 1 つ {config['max_name_length']} 文字",
+        f"- 下書きの合い言葉: `{mark}`(1 行目は `===== <合い言葉> draft {ENCODING_CHECK}`)",
+    ]
+    # 見本を写しても、だれも知らない合い言葉になるように、見本の中も替えて出す
+    return with_heading(session, text.replace(SAMPLE_MARK, mark) + "\n\n" + "\n".join(live))
+
+
+def clean_words(words: list[str]) -> list[str]:
+    return [w for w in (unmangle(w).strip() for w in words) if w]

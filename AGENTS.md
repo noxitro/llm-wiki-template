@@ -1,15 +1,27 @@
-# llm-wiki テンプレートの開発
+# llm-wiki の開発
 
-このリポジトリは、LLM Wiki のテンプレートそのものを作る場所。ここ自体は vault ではない。
+このリポジトリは、LLM Wiki のプラグインを作って配る場所。ページは入っていない(ページのリポジトリは、使うチームが別に作る)。
 
 | 場所 | 中身 |
 | --- | --- |
-| `vault-template/` | vault の雛形。使う人が中身を新しいリポジトリにコピーする。**vault の規約はその中の `AGENTS.md`**。スキル 5 本は `vault-template/.claude/skills/`(setup がホームフォルダにリンクする) |
-| `tests/` | `vault-template/scripts/` の `wiki_lint.py`・`wiki_update.py`・`wiki_search.py`・`setup.py` のテスト |
+| `.claude-plugin/marketplace.json` | このリポジトリを marketplace として登録するためのマニフェスト |
+| `plugin/.claude-plugin/plugin.json` | プラグインの名前と版 |
+| `plugin/rules/` | 決まり 5 つ。`schema.md`(ページの形と下書きの渡し方)・`query.md`(探す)・`ingest.md`(書いてよい条件と手順)・`review.md`(審査の観点)・`maintain.md`(見直し) |
+| `plugin/skills/`・`plugin/agents/` | スキル 5 本と、審査するサブエージェント |
+| `plugin/scripts/wiki.py` | ふだんの入口(探す・読む・書く・点検)。スキルの許可はこれだけ |
+| `plugin/scripts/wiki_admin.py` | 設定と管理の入口。`--yes` を付けるまで、何をするかを見せるだけ |
+| `plugin/scripts/llm_wiki/` | 中身。`repo.py`(git)・`frontmatter.py`・`pages.py`(ページの形と状態)・`check.py`(点検)・`search.py`・`draft.py`(下書きの読み取り)・`apply.py`(変更を当てる・合わせる)・`publish.py`(公開と送り直し)・`save.py`(書く流れ)・`report.py`(読む・一覧・見直しの候補)・`session.py`・`setup.py`・`output.py`・`common.py` |
+| `plugin/wiki.config.json` | 種類の一覧、上限、日数 |
+| `plugin/page-repo/` | ページのリポジトリの最初の中身 |
+| `examples/` | 見直しを GitHub Actions で動かす見本 |
+| `tests/` | テスト。手元の bare リポジトリを相手に、実際に clone・push する |
 
-- vault の規約(`vault-template/AGENTS.md`)を変えたら、点検(`wiki_lint.py`)・スキル(`vault-template/.claude/skills/`)・README が同じ変更で揃っているかを確かめる。規約の中身はスキルに写さない(スキルは「vault の AGENTS.md を読んで従う」だけにする)。
-- 導入先の vault は、規約・スキル・設定・CI を自分で直して使う。テンプレートから導入先に写すのは `scripts/`・`.githooks/`・起動用のファイルだけ(`setup.py --update-scripts`)。スクリプトの直しはここで行い、テストを通す。
-- `index.md` と `log.md` は `wiki_update.py` の生成物なので、`vault-template/` に置かない。
-- テスト: `python -m unittest discover -s tests`。点検: `python vault-template/scripts/wiki_lint.py`。
-- スクリプトは Python 3.10 以上の標準ライブラリだけで書く(使う人の PC に追加のインストールを求めない)。
+- github copilot app/cli, claude codeを必須サポートする
+- スクリプトは Python 3.10 以上の標準ライブラリだけで書く
+- 決まりの中身はスキルに写さない(スキルは「`guide` で決まりを読む」だけにする)。決まり・点検(`check.py`)・スキル・README は同じ変更で揃える。
+- 機械で検査できることは `check.py` に入れ、決まりには AI が判断することだけを書く。
+- 決まりとスキルは公開される。特定のチームや使う場所に固有のことを書かない。
+- ページの形を、古い版が読み書きできない形に変えるときは、`common.py` の `FORMAT` と `plugin/page-repo/wiki/index.md` の `x-llm-wiki-format` を上げる。
+- `plugin/` を変えたら `plugin.json` の `version` を上げる(上げないと、入れてある人に届かない)。
+- テスト: `python tests/run.py`(同時に動かす。語を渡すと、名前に含むものだけ)。マニフェストの検査: `claude plugin validate .`
 - 機能を変えたら README.md(日本語)を同じ変更で直す。

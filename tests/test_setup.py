@@ -1,111 +1,925 @@
-"""setup.py(vault と作業ディレクトリの紐づけ)のテスト。"""
+"""設定・scope・最初の中身・消す、と、一覧や見直しの候補。"""
 from __future__ import annotations
 
 import json
+import re
 import unittest
+from unittest import mock
 
-from helpers import VaultCase, git
+from helpers import MARK, WikiTest, World, evidence, git, page, section
+from llm_wiki import report, setup
+from llm_wiki.common import WikiError
+from llm_wiki.repo import Repo
+from test_check import FAKE_KEY
+
+NOREPLY = "1+alice@users.noreply.github.com"
 
 
-class SetupTest(VaultCase):
-    def setUp(self) -> None:
-        super().setUp()
-        self.work = self.tmp / "app"
-        self.work.mkdir()
-        git(self.work, "init", "-q")
+def setup_of(pc) -> dict:
+    return json.loads((pc.home / ".llm-wiki.json").read_text(encoding="utf-8"))
 
-    def config(self) -> dict:
-        return json.loads(self.read(".llm-wiki.json", self.work))
 
-    def test_link_writes_config_block_and_exclude(self):
-        result = self.setup_script(str(self.work))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        config = self.config()
-        self.assertEqual(config["default"], "my-wiki")
-        self.assertEqual(config["vaults"]["my-wiki"]["path"], self.vault.as_posix())
-        self.assertTrue(config["$schema"].startswith("file:///"))
-        agents = self.read("AGENTS.md", self.work)
-        self.assertIn("<!-- llm-wiki:begin -->", agents)
-        self.assertIn("`my-wiki`(既定)", agents)
-        self.assertNotIn(str(self.vault.as_posix()), agents, "AGENTS.md に PC 固有のパスを書かない")
-        self.assertEqual(self.read("CLAUDE.md", self.work), "@AGENTS.md\n")
-        self.assertFalse((self.work / ".github" / "copilot-instructions.md").exists())
-        self.assertEqual(git(self.work, "check-ignore", "-q", ".llm-wiki.json").returncode, 0, "git の無視対象になっていない")
-        self.assertEqual(git(self.work, "status", "--porcelain", "--", ".llm-wiki.json").stdout, "")
+class EmptyTest(WikiTest):
+    started = False
 
-    def test_link_is_idempotent(self):
-        self.setup_script(str(self.work))
-        before = {p: self.read(p, self.work) for p in (".llm-wiki.json", "AGENTS.md", "CLAUDE.md")}
-        exclude = (self.work / ".git" / "info" / "exclude").read_text(encoding="utf-8")
-        result = self.setup_script(str(self.work))
-        self.assertEqual(result.returncode, 0)
-        self.assertNotIn("更新", result.stdout)
-        self.assertEqual(before, {p: self.read(p, self.work) for p in before})
-        self.assertEqual(exclude, (self.work / ".git" / "info" / "exclude").read_text(encoding="utf-8"))
+    def test_from_an_empty_repository_to_the_first_page(self) -> None:
+        a = self.world.pc("alice")
+        for path in (a.home, a.project):
+            path.joinpath(".llm-wiki.json").unlink()
+        self.assertEqual(a.wiki("search", "x").state, "not_set_up")
+        # --yes を付けるまでは、何も変えない
+        shown = a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url)
+        self.assertIn("まだ何も変えていない", shown)
+        self.assertFalse((a.home / ".llm-wiki.json").exists())
+        a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url, "--yes")
+        self.assertEqual(json.loads((a.home / ".llm-wiki.json").read_text(encoding="utf-8")), {"user": "alice", "email": NOREPLY, "submit": "auto", "wikis": [self.world.url]})
+        self.assertIn("まだ何も変えていない", a.admin("init-wiki"))
+        a.admin("init-wiki", "--yes")
+        self.assertEqual(self.world.files(), ["README.md", "wiki/common/.gitkeep", "wiki/index.md"])
+        self.assertIn("もうある", a.admin("init-wiki", "--yes"))
+        self.assertIn("無い", a.admin("setup-project", "--scope", "render", "--yes"))
+        self.assertIn("まだ何も変えていない", a.admin("add-scope", "render", "--description", "描画"))
+        self.assertIn("公開した", a.admin("add-scope", "render", "--description", "描画", "--yes"))
+        self.assertEqual(a.admin("scopes").split(), ["wiki:", self.world.url, "common", "render"])
+        self.assertIn("render", self.world.read("wiki/index.md"))
+        self.assertIn("まだ何も変えていない", a.admin("setup-project", "--scope", "render"))
+        self.assertFalse((a.project / ".llm-wiki.json").exists())
+        a.admin("setup-project", "--scope", "render", "--yes")
+        self.assertEqual(json.loads((a.project / ".llm-wiki.json").read_text(encoding="utf-8")), {"wiki": self.world.url, "scope": "render"})
+        self.assertIn("(変わらない)", a.admin("setup-project", "--scope", "render", "--yes"))
+        a.write(evidence(), page("render/foo"))
+        self.assertIn("wiki/render/foo.md", self.world.files())
+        self.assertIn("エラー 0 件 / 警告 0 件", a.wiki("lint"))
 
-    def test_existing_files_are_kept(self):
-        (self.work / "AGENTS.md").write_bytes("# 既存の規約\r\n\r\n- 決まり\r\n".encode("utf-8"))
-        self.write("CLAUDE.md", "# Claude 向け\n", self.work)
-        self.write(".github/copilot-instructions.md", "# Copilot 向け\n", self.work)
-        self.assertEqual(self.setup_script(str(self.work)).returncode, 0)
-        agents = (self.work / "AGENTS.md").read_bytes()
-        self.assertTrue(agents.startswith("# 既存の規約\r\n".encode("utf-8")))
-        self.assertNotIn(b"\n", agents.replace(b"\r\n", b""), "CRLF が保たれていない")
-        self.assertIn("llm-wiki:begin".encode(), agents)
-        self.assertEqual(self.read("CLAUDE.md", self.work), "# Claude 向け\n\n@AGENTS.md\n")
-        self.assertIn("llm-wiki:begin", self.read(".github/copilot-instructions.md", self.work))
+    def test_the_first_contents_go_out_even_if_the_copy_broke(self) -> None:
+        """空の wiki を見た後に写しが壊れても、1 回目で作り直して、最初の中身を公開する。"""
+        for name in ("config", "HEAD"):
+            world = World()
+            self.addCleanup(world.close)
+            with self.subTest(name):
+                a = world.pc("alice")
+                a.wiki("search", "x")
+                (a.repo.git_dir / name).write_bytes(b"")
+                self.assertIn("公開した", a.admin("init-wiki", "--yes"))
+                self.assertIn("wiki/index.md", world.files())
 
-    def test_copilot_instructions_on_request(self):
-        self.setup_script(str(self.work), "--copilot-instructions")
-        self.assertIn("llm-wiki:begin", self.read(".github/copilot-instructions.md", self.work))
+    def test_an_empty_repository_is_explained(self) -> None:
+        a = self.world.pc("alice")
+        got = a.wiki("search", "x")
+        self.assertIn("まだ空", got)
+        # つながらないだけのときに、空だとは言わない(最初の中身を作りに行かせない)
+        self.world.remote.rename(self.world.dir / "gone")
+        got = a.wiki("search", "x")
+        self.assertIn("まだ取り込めていない", got)
+        self.assertNotIn("まだ空", got)
+        self.assertIn("まだ取り込めていない", self.assertState(a.save(evidence(), page()), "git_error"))
+        for args in (("scopes",), ("setup-project", "--scope", "render"), ("add-scope", "render", "--description", "描画")):
+            with self.subTest(args=args):
+                self.assertIn("まだ取り込めていない", self.assertState(a.admin(*args), "git_error"))
 
-    def test_second_vault_keeps_default(self):
-        self.setup_script(str(self.work))
-        result = self.setup_script(str(self.work), "--id", "team-wiki")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.config()["default"], "my-wiki")
-        self.assertIn("`team-wiki`", self.read("AGENTS.md", self.work))
-        self.setup_script(str(self.work), "--id", "team-wiki", "--default")
-        self.assertEqual(self.config()["default"], "team-wiki")
+    def test_a_default_branch_that_is_not_there_is_not_an_empty_wiki(self) -> None:
+        self.world.start()
+        git("symbolic-ref", "HEAD", "refs/heads/gone", cwd=self.world.remote)
+        a = self.world.pc("alice")
+        a.fetch_interval = 20
+        got = a.wiki("search", "x")
+        self.assertIn("無いブランチを指している", got)
+        self.assertNotIn("まだ空", got)
 
-    def test_unlink_removes_what_setup_created(self):
-        self.setup_script(str(self.work))
-        result = self.setup_script(str(self.work), "--unlink")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for name in (".llm-wiki.json", "AGENTS.md", "CLAUDE.md"):
-            self.assertFalse((self.work / name).exists(), name)
+    def test_refused_first_contents_are_not_sent_at_every_search(self) -> None:
+        a = self.world.pc("alice")
+        with mock.patch.object(Repo, "push", return_value="! [remote rejected] main -> main (pre-receive hook declined)") as push:
+            self.assertIn("push が通らなかった", a.admin("init-wiki", "--yes"))
+            push.reset_mock()
+            self.assertIn("まだ空", a.wiki("search", "x"))
+            a.fetch_interval = 20
+            with mock.patch.object(Repo, "sync", side_effect=AssertionError("取り込み直した")):
+                self.assertIn("まだ空", a.wiki("search", "x"))
+            push.assert_not_called()
+            a.repo.update_state(retry_after=0)
+            self.assertIn("まだ空", a.wiki("search", "x"))
+            push.assert_called()
 
-    def test_unlink_keeps_other_content(self):
-        self.write("AGENTS.md", "# 既存の規約\n", self.work)
-        self.setup_script(str(self.work))
-        self.setup_script(str(self.work), "--unlink")
-        self.assertEqual(self.read("AGENTS.md", self.work), "# 既存の規約\n")
+    def test_only_a_readme_is_still_empty(self) -> None:
+        self.world.seed({"README.md": "# 見出しだけ\n"})
+        a = self.world.pc("alice")
+        self.assertIn("まだ空", a.wiki("search", "x"))
+        self.assertIn("まだ空", self.assertState(a.save(evidence(), page()), "not_set_up"))
 
-    def test_dry_run_writes_nothing(self):
-        result = self.setup_script(str(self.work), "--dry-run")
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("--dry-run", result.stdout)
-        self.assertEqual(sorted(p.name for p in self.work.iterdir()), [".git"])
+    def test_a_wiki_made_again_starts_from_the_first_contents(self) -> None:
+        """履歴を捨てるために空で作り直した後、前に使っていた PC から始められる。前の履歴は戻さない。"""
+        for files in ({}, {"README.md": "# 見出しだけ\n"}):
+            with self.subTest(files=files):
+                self.world.start()
+                a = self.world.pc("alice")
+                a.write(evidence(body="> x\n捨てる行"), page())
+                reply = a.save(evidence("two"), page("render/two", title="別の話", keywords="two", body="**要点**: 別。[^two]"))
+                token = a.review(reply)
+                with mock.patch.object(Repo, "push", return_value="通信できない"):
+                    self.assertState(a.approve(reply, token), "pending")
+                a.repo.update_state(retry_after=0)
+                self.world.make_remote()
+                if files:
+                    self.world.seed(files)
+                for _ in range(2):  # つながっていて、空だと分かっている。続けて使っても、次にすることを、残りの無い PC と同じように言う
+                    got = a.wiki("search", "x")
+                    self.assertIn("まだ出せていない書き込みがある: wiki がまだ空", got)
+                    self.assertIn("注意: wiki がまだ空", got)
+                self.assertIn("先に init-wiki で", self.assertState(a.admin("scopes"), "not_set_up"))
+                self.assertIn("まだ空", self.assertState(a.save(evidence("three"), page("common/three", title="三", keywords="three", body="**要点**: 三。[^three]")), "not_set_up"))
+                self.assertNotIn("もうある", a.admin("init-wiki"))
+                self.assertIn("公開した", a.admin("init-wiki", "--yes"))
+                self.assertIn("wiki/render/two.md", self.world.files())  # 出せずに残っていた分は、最初の中身の後に出る
+                self.assertIn("公開した", a.admin("add-scope", "render", "--description", "描画", "--yes"))  # その分が、フォルダを先に作っていても
+                self.assertIn("](render/)", self.world.read("wiki/index.md"))
+                self.assertNotIn("wiki/common/build/foo.md", self.world.files())
+                self.assertNotIn("捨てる行", git("log", "-p", "--all", cwd=self.world.remote))
 
-    def test_enables_hooks_when_vault_is_a_repository(self):
-        git(self.vault, "init", "-q")
-        self.setup_script(str(self.work))
-        self.assertEqual(git(self.vault, "config", "--get", "core.hooksPath").stdout.strip(), ".githooks")
+    def test_scopes_come_after_the_first_contents(self) -> None:
+        orders = (("scopes",), ("setup-project", "--scope", "render"), ("add-scope", "render", "--description", "描画"), ("add-scope", "render", "--description", "描画", "--yes"))
+        for files in ({}, {"README.md": "# 見出しだけ\n"}):  # GitHub の画面で README を付けて作ったときも
+            if files:
+                self.world.seed(files)
+            a = self.world.pc("alice")  # 少し前に取り込んだ分を見ないよう、新しい PC で始める
+            for args in orders:
+                with self.subTest(files=files, args=args):
+                    self.assertIn("先に init-wiki で", self.assertState(a.admin(*args), "not_set_up"))
+        a.admin("init-wiki", "--yes")
+        self.assertIn("公開した", a.admin(*orders[-1]))
+        self.assertEqual(a.admin("scopes").split()[2:], ["common", "render"])
 
-    def test_generates_index_and_log(self):
-        self.assertEqual(self.setup_script(str(self.work)).returncode, 0)
-        self.assertIn('okf_version: "0.2"', self.read("index.md"))
-        self.assertTrue((self.vault / "log.md").is_file())
 
-    def test_prompts_for_path_when_missing(self):
-        result = self.setup_script(stdin="")
-        self.assertEqual(result.returncode, 2, "標準入力が端末でないときは使い方を出して止まる")
+class SetupTest(WikiTest):
+    def test_only_the_noreply_address(self) -> None:
+        a = self.world.pc("alice")
+        self.assertIn("noreply", a.admin("setup-user", "--user", "alice", "--email", "alice@example.com", "--yes"))
+        self.assertIn("使えない", a.admin("setup-user", "--user", "a b", "--email", NOREPLY, "--yes"))
 
-    def test_rejects_bad_input(self):
-        self.assertEqual(self.setup_script(str(self.tmp / "none")).returncode, 2)
-        self.assertEqual(self.setup_script(str(self.vault)).returncode, 2)
-        self.assertEqual(self.setup_script(str(self.work), "--id", "Bad Name").returncode, 2)
-        self.assertEqual(self.setup_script(str(self.work), "--unlink").returncode, 1)
+    def test_changing_one_setting_keeps_the_others(self) -> None:
+        a = self.world.pc("alice")
+        with mock.patch.object(setup, "guess_user", return_value={}):
+            a.admin("setup-user", "--submit", "manual", "--yes")
+        self.assertEqual(json.loads((a.home / ".llm-wiki.json").read_text(encoding="utf-8")), {"user": "alice", "email": "alice@users.noreply.github.com", "submit": "manual", "wikis": [self.world.url]})
+
+    def test_another_user_does_not_inherit_the_address(self) -> None:
+        a = self.world.pc("alice")
+        with mock.patch.object(setup, "guess_user", return_value={}):
+            a.admin("setup-user", "--user", "Alice", "--yes")
+            self.assertEqual(setup_of(a)["email"], "alice@users.noreply.github.com")
+            a.admin("setup-user", "--user", "bob", "--yes")
+        self.assertEqual((setup_of(a)["user"], setup_of(a)["email"]), ("bob", "bob@users.noreply.github.com"))
+
+    def test_a_new_destination_is_pointed_out(self) -> None:
+        a = self.world.pc("alice")
+        other = self.world.dir / "other.git"
+        git("init", "-q", "--bare", str(other), cwd=self.world.dir)
+        got = a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", other.as_uri())
+        self.assertIn("別の場所", got)
+        self.assertIn("まだ空", got)
+
+    def test_the_default_wiki_changes_only_when_asked(self) -> None:
+        """プロジェクトの設定が無い所からの書き先が、黙って別の wiki に替わらないこと。"""
+        a = self.world.pc("alice", scope=None)
+        other = self.other()
+        user = ("setup-user", "--user", "alice", "--email", NOREPLY)
+        self.assertIn(f"wiki: {self.world.url}(既定", a.admin(*user, "--wiki", other))
+        a.admin(*user, "--wiki", other, "--yes")
+        self.assertEqual(setup_of(a)["wikis"], [self.world.url, other])
+        # 別の wiki のプロジェクトの中で、公開の仕方だけを変える
+        a.project.joinpath(".llm-wiki.json").write_text(json.dumps({"wiki": other}), encoding="utf-8")
+        a.admin(*user, "--submit", "manual", "--yes")
+        a.admin(*user, "--submit", "auto", "--wiki", other, "--yes")
+        self.assertEqual(setup_of(a)["wikis"], [self.world.url, other])
+        self.assertIn("--wiki に", a.admin(*user, "--default", "--yes"))
+        self.assertIn(f"{self.world.url} から {other} に替わる", a.admin(*user, "--wiki", other, "--default"))
+        self.assertEqual(setup_of(a)["wikis"], [self.world.url, other])
+        a.admin(*user, "--wiki", other, "--default", "--yes")
+        self.assertEqual(setup_of(a)["wikis"], [other, self.world.url])
+
+    def test_a_second_wiki_is_prepared_without_touching_the_first(self) -> None:
+        a = self.world.pc("alice", scope=None)
+        other = self.other()
+        self.assertIn(f"`init-wiki --wiki {other}`", a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", other, "--yes"))
+        self.assertIn(f"wiki: {self.world.url}\n最初の中身は、もうある", a.admin("init-wiki"))
+        self.assertIn(f"公開した({other})", a.admin("init-wiki", "--wiki", other, "--yes"))
+
+    def test_what_was_left_is_told_when_the_wiki_is_registered_again(self) -> None:
+        a = self.world.pc("alice")
+        reply = a.save(evidence(), page())
+        token = a.review(reply)
+        gone = self.world.dir / "gone"
+        self.world.remote.rename(gone)
+        self.assertState(a.approve(reply, token), "pending")
+        gone.rename(self.world.remote)
+        a.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": "alice", "email": NOREPLY, "submit": "auto", "wikis": []}), encoding="utf-8")
+        again = ("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url)
+        self.assertIn("まだ出していない書き込み 1 件(common/build/foo)は、次に wiki を使うときに公開する", a.admin(*again))
+        self.assertIn("頼まれるまで出さない", a.admin(*again, "--submit", "manual", "--yes"))
+        self.assertTrue(json.loads(a.outbox()[0].read_text(encoding="utf-8"))["held"])
+
+    def other(self) -> str:
+        """もう 1 つの、空の wiki。"""
+        path = self.world.dir / "other.git"
+        git("init", "-q", "--bare", str(path), cwd=self.world.dir)
+        return path.as_uri()
+
+    def test_a_project_of_a_wiki_that_is_not_registered(self) -> None:
+        """既定の wiki に落として、読んでいるのとは別の wiki を変えないこと。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        a.project.joinpath(".llm-wiki.json").write_text(json.dumps({"wiki": "https://example.com/team/wiki.git", "scope": "render"}), encoding="utf-8")
+        before = self.world.commits()
+        for args in (("purge", "common/build/foo", "--yes"), ("add-scope", "gpu", "--description", "計算", "--yes"), ("scopes",), ("setup-project", "--scope", "render", "--yes")):
+            with self.subTest(args=args):
+                self.assertIn("example.com/team/wiki)は、この人が登録していない", a.admin(*args))
+        self.assertEqual(self.world.commits(), before)
+        # 選べば動き、どの wiki のことかが出る
+        self.assertIn(f"wiki: {self.world.url}", a.admin("purge", "common/build/foo", "--wiki", self.world.url))
+        self.assertIn(f"消した({self.world.url})", a.admin("purge", "common/build/foo", "--wiki", self.world.url, "--yes"))
+
+    def test_a_broken_personal_setting_can_be_made_again(self) -> None:
+        a = self.world.pc("alice")
+        file = a.home / ".llm-wiki.json"
+        good = file.read_text(encoding="utf-8")
+        for bad in ("[]", good[:-20], "", '{"wikis": 5}', '{"wikis": [5]}', json.dumps({**json.loads(good), "user": 5})):
+            with self.subTest(bad=bad):
+                file.write_text(bad, encoding="utf-8")
+                for args in (("search", "x"), ("status",)):
+                    self.assertIn("setup-user", a.wiki(*args))
+                told = a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url)
+                self.assertIn(".llm-wiki.json.bak に残して、作り直す", told)
+                self.assertEqual(file.read_text(encoding="utf-8"), bad)
+                a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url, "--yes")
+                self.assertEqual(setup_of(a)["wikis"], [self.world.url])
+                self.assertEqual((a.home / ".llm-wiki.json.bak").read_text(encoding="utf-8"), bad)
+        # 開けないだけなら、中身を捨てない
+        with mock.patch("llm_wiki.setup.read_json", side_effect=WikiError("読めない")) as failing:
+            failing.side_effect.__cause__ = PermissionError()
+            self.assertIn("読めない", a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url, "--yes"))
+        self.assertEqual(setup_of(a)["wikis"], [self.world.url])
+
+    def test_a_broken_project_setting_can_be_made_again(self) -> None:
+        a = self.world.pc("alice")
+        file = a.project / ".llm-wiki.json"
+        for bad in ('<<<<<<< HEAD\n{"scope": "net"}\n', "[]", "{}", '{"scope": "net"}', '{"places": {"x": "D:/x"}}', '{"wiki": 123}', '{"wiki": ["x"]}', '{"wiki": "https://example.com:x/y"}'):
+            with self.subTest(bad=bad):
+                file.write_text(bad, encoding="utf-8")
+                self.assertRegex(a.wiki("search", "x"), "作り直す|bad_url")
+                told = a.admin("setup-project", "--scope", "render", "--wiki", self.world.url, "--yes")
+                self.assertRegex(told, r"- \.llm-wiki\.json: (今の中身は使えないので、作り直す|wiki と scope を書き換える)")
+                self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {"wiki": self.world.url, "scope": "render"})
+
+    def test_setting_up_a_project_again_keeps_or_tells(self) -> None:
+        a = self.world.pc("alice")
+        a.admin("setup-project", "--scope", "render", "--yes")
+        file, guide = a.project / ".llm-wiki.json", a.project / setup.CLAUDE_GUIDE
+        file.write_text(json.dumps({"note": "x", "scope": "render", "wiki": self.world.url}), encoding="utf-8")
+        self.assertIn("(変わらない)", a.admin("setup-project", "--scope", "render"))
+        guide.write_bytes(guide.read_bytes() + "- 足した注意\n".encode("cp932"))
+        told = a.admin("setup-project", "--scope", "net")
+        self.assertIn(f"書く場所: {a.project.resolve()}", told)
+        self.assertIn(f"{setup.CLAUDE_GUIDE}: 今の中身と違うので、上書きする", told)
+        self.assertIn("ほかの項目は残す", told)
+        a.admin("setup-project", "--scope", "net", "--yes")
+        self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {"note": "x", "scope": "net", "wiki": self.world.url})
+
+    def test_setting_up_in_a_subfolder_is_pointed_out(self) -> None:
+        a = self.world.pc("alice")
+        (a.project / "src").mkdir()
+        self.assertNotIn("注意", a.admin("setup-project", "--scope", "net"))
+        told = a.admin("setup-project", "--scope", "net", "--dir", "src")
+        self.assertIn(f"git のルート({a.project.resolve()})ではない", told)
+        self.assertIn("もう設定がある", told)
+
+    def test_a_place_that_cannot_be_reached_is_not_registered(self) -> None:
+        a = self.world.pc("alice")
+        before = (a.home / ".llm-wiki.json").read_text(encoding="utf-8")
+        got = a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", (self.world.dir / "none.git").as_uri(), "--yes")
+        self.assertIn("つながらない", got)
+        self.assertEqual((a.home / ".llm-wiki.json").read_text(encoding="utf-8"), before)
+
+    def test_both_harnesses_read_the_same_text(self) -> None:
+        a = self.world.pc("alice")
+        a.admin("setup-project", "--scope", "render", "--yes")
+        claude = (a.project / setup.CLAUDE_GUIDE).read_text(encoding="utf-8")
+        copilot = (a.project / setup.COPILOT_GUIDE).read_text(encoding="utf-8")
+        for name in ("wiki-query", "wiki-ingest"):  # 違うのは、スキルの呼び方だけ
+            self.assertIn(f"`llm-wiki:{name}`", claude)
+            self.assertIn(f"`{name}`", copilot)
+        self.assertEqual(copilot, '---\napplyTo: "**"\n---\n' + claude.replace("`llm-wiki:", "`"))
+        self.assertIn("scope: `render`", claude)
+
+    def test_the_project_is_found_from_a_subfolder_only_up_to_the_repository(self) -> None:
+        a = self.world.pc("alice")
+        deep = a.project / "x" / "y"
+        deep.mkdir(parents=True)
+        self.assertEqual(setup.find_project(deep)[0], a.project.resolve())
+        (a.project / "x" / ".git").mkdir()
+        self.assertEqual(setup.find_project(deep), (None, {}))
+
+    def test_a_project_without_a_scope_writes_to_common_only(self) -> None:
+        a = self.world.pc("alice", scope=None)
+        self.assertIn("scope の設定が無い", a.wiki("guide", "ingest"))
+        self.assertIn("置けるのは common だけ", a.save(evidence(), page("render/x")))
+        a.write(evidence(), page())
+
+    def test_scope_names(self) -> None:
+        a = self.world.pc("alice")
+        for name in ("Raw", "raw", "common", "aux", "a/b", "日本語", "-x", "a" * 81):
+            with self.subTest(name=name):
+                try:
+                    got = a.admin("add-scope", "--description", "d", "--yes", "--", name)
+                except SystemExit:
+                    continue
+                self.assertNotIn("公開した", got)
+        self.assertIn("もうある", a.admin("add-scope", "render", "--description", "d", "--yes"))
+
+
+class PurgeTest(WikiTest):
+    def test_the_contents_go_and_the_file_stays(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(title="消したい題名", body="消したい行"), page())
+        path = next(f for f in self.world.files() if "/raw/" in f)
+        self.assertIn("まだ何も変えていない", a.admin("purge", path))
+        self.assertIn("消したい行", self.world.read(path))
+        self.assertIn("消したい題名", self.world.read("common/build/foo"))
+        self.assertIn("消した(", a.admin("purge", path, "--yes"))
+        self.assertIn(f"{path[5:-3]} を消す", a.wiki("history"))
+        for name in (path, "common/build/foo"):  # 題名は、引用しているページにも写してある
+            self.assertNotIn("消したい", self.world.read(name))
+        self.assertIn("エラー 0 件 / 警告 0 件", a.wiki("lint"))
+
+    def test_the_same_text_in_the_other_half_is_pointed_out(self) -> None:
+        """根拠とページのどちらかだけを消したのに、全部消えたと思わせない。"""
+        a = self.world.pc("alice")
+        a.write(evidence(body="> x\n暗証 77312"), page(body="**要点**: 暗証は 77312。[^log]"))
+        a.write(evidence("two"), page("common/two", title="別の話", keywords="two", body="**要点**: 別。[^two]"))
+        path = self.world.doc("common/build/foo").get("sources")[0]["resource"]
+        for args in ((), ("--yes",)):
+            told = a.admin("purge", path, *args)
+            self.assertIn("そのまま残る、この根拠を引用しているページ: common/build/foo(", told)
+            self.assertNotIn("common/two", told)
+        self.assertIn("77312", self.world.read("common/build/foo"))
+        for args in ((), ("--yes",)):
+            told = a.admin("purge", "common/build/foo", *args)
+            self.assertIn(f"そのまま残る、このページの根拠: {path[1:-3]}(", told)
+        self.assertNotIn("そのまま残る", a.admin("purge", path))
+
+    def test_a_name_that_is_not_utf8(self) -> None:
+        """lint が「purge で消す」と案内したものを、そのとおりに消せる。"""
+        bad = b"wiki/common/\x83\x81\x83\x82.md"
+        stream = b"commit refs/heads/main\ncommitter x <x@example.com> 1798000000 +0000\ndata 1\nx\nfrom refs/heads/main^0\nM 100644 inline " + bad + b"\ndata 1\nx\n\n"
+        git("fast-import", "--quiet", cwd=self.world.remote, data=stream)
+        a = self.world.pc("alice")
+        name = re.search(r"wiki/common/\S*udc83\S*\.md", a.wiki("lint")).group(0)
+        with mock.patch.object(Repo, "push", return_value="通信できない"):
+            self.assertIn("まだ消せていない", a.admin("purge", name, "--yes"))
+        self.assertIn("消した(", a.admin("purge", name, "--yes"))
+        self.assertEqual((a.outbox(), len(self.world.files())), ([], 5))
+        self.assertIn("udc83", a.wiki("history"))
+
+    def test_an_extra_file(self) -> None:
+        self.world.seed({"why?.txt": "x"})
+        a = self.world.pc("alice")
+        self.assertIn("消した(", a.admin("purge", "why?.txt", "--yes"))
+        self.assertNotIn("why?.txt", self.world.files())
+        self.assertIn("が無い", a.admin("purge", "none.txt", "--yes"))
+
+    def pending(self, a, *sections: str):
+        """圏外で書いた後、つながって、送り直しの待ち時間も過ぎた状態。"""
+        reply = a.save(*sections)
+        token = a.review(reply) if reply.state == "review" else ""
+        with mock.patch.object(Repo, "push", return_value="通信できない"):
+            a.approve(reply, token) if token else a.save_again(reply.id)
+        self.assertEqual(len(a.outbox()), 1)
+        a.repo.update_state(retry_after=0)
+
+    def test_it_looks_again_right_after_a_failure(self) -> None:
+        """取り込んだばかりでも、つながらなかった直後でも、手元の古い分だけを見て「無い」と答えない。"""
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        b.fetch_interval = 20
+        b.wiki("search", "foo")
+        a.write(evidence(), page())
+        with mock.patch.object(Repo, "sync", return_value="つながらない"):
+            self.assertIn("最新を取り込めない", b.admin("purge", "common/build/foo"))
+        self.assertIn("ファイルを消す", b.admin("purge", "common/build/foo"))
+
+    def test_a_page_published_by_someone_else_with_the_same_name(self) -> None:
+        a, m = self.world.pc("alice"), self.world.pc("mia", submit="manual")
+        self.assertState(m.approve(m.save(evidence(), page(body="**要点**: 自分の文。[^log]"))), "queued")
+        a.write(evidence(), page())
+        told = m.admin("purge", "common/build/foo")
+        self.assertIn("公開せずに取り消す", told)
+        self.assertIn("ファイルを消す", told)
+        self.assertIn("そのまま残る、このページの根拠", told)
+        self.assertNotIn("どこにも公開していない", m.admin("purge", "common/build/foo", "--yes"))
+        self.assertNotIn("wiki/common/build/foo.md", self.world.files())
+
+    def test_what_stays_is_told_for_unpublished_changes_too(self) -> None:
+        a, m = self.world.pc("alice"), self.world.pc("mia", submit="manual")
+        a.write(evidence(), page())
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        self.assertState(m.approve(m.save(page("common/bar", title="bar", keywords="bar", body=f"**要点**: 別の文。[^{stem}]"))), "queued")
+        for args in ((), ("--yes",)):
+            self.assertIn(f"そのまま残る、このページの根拠: raw/2026/12/22/{stem}(", m.admin("purge", "common/bar", *args))
+        # 根拠が、公開を待っている別の書き込みの中にあるときも(その書き込みは残り、後で公開される)
+        self.assertState(m.approve(m.save(evidence("mine"), page("common/first", title="描画の順番", keywords="draw", body="**要点**: 先。[^mine]"))), "queued")
+        mine = json.loads(m.outbox()[0].read_text(encoding="utf-8"))["evidence"][0]["path"][len("wiki/"):-len(".md")]
+        self.assertState(m.approve(m.save(evidence("own"), page("common/second", title="音の遅れ", keywords="sound", body=f"**要点**: 後。[^own][^{mine.rsplit('/', 1)[1]}]"))), "queued")
+        for args in ((), ("--yes",)):
+            self.assertIn(f"そのまま残る、このページの根拠: {mine}(", m.admin("purge", "common/second", *args))
+
+    def test_an_unpublished_merge_does_not_take_the_old_page_along(self) -> None:
+        a, m = self.world.pc("alice"), self.world.pc("mia", submit="manual")
+        a.write(evidence(), page("common/old", title="古い方", keywords="old"))
+        a.write(evidence(), page("common/zed", title="新しい方", keywords="new", different_from="common/old"))
+        self.assertState(m.approve(m.save(section("retire", "common/old", base=m.base("common/old"), to="common/zed", to_base=m.base("common/zed")))), "queued")
+        self.assertIn("消した(", m.admin("purge", "common/zed", "--yes"))
+        self.assertIn("wiki/common/old.md", self.world.files())
+
+    def test_a_removal_that_failed_is_not_done_later(self) -> None:
+        """消せなかった purge を手元に残して後で出すと、その間にほかの人が同じ名前で書いたページまで消してしまう。"""
+        a, b, name = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo"
+        b.write(evidence(), page())
+        for lost in (mock.patch.object(Repo, "push", return_value="error: 403"), mock.patch.object(Repo, "sync", return_value="つながらない")):
+            with lost:
+                told = a.admin("purge", name, "--yes")
+            self.assertIn("まだ消せていない(公開されたまま)", told)
+            self.assertRegex(told, "403|つながらない")
+            self.assertEqual(a.outbox(), [])
+            self.assertIn("ファイルを消す", a.admin("purge", name))  # まだ公開されているので、「無い」と答えない
+        b.admin("purge", name, "--yes")
+        b.write(evidence("two"), page(title="別の話", body="**要点**: 後から書いた文。[^two]"))
+        self.assertIn("後から書いた文。", a.wiki("show", name))
+        self.assertIn("後から書いた文。", self.world.read(name))
+        self.assertIn("消した(", a.admin("purge", name, "--yes"))
+        self.assertNotIn(f"wiki/{name}.md", self.world.files())
+
+    def test_a_removal_that_failed_leaves_what_was_waiting(self) -> None:
+        """消せなかったのに、消すページを指す書き込みを「そのページが無い」と下書きに戻さない。消せたときに戻し、そう伝える。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page("common/old", title="古い方", keywords="old"))
+        a.write(evidence(), page("common/zed", title="新しい方", keywords="new", different_from="common/old"))
+        self.pending(a, section("retire", "common/old", base=a.base("common/old"), to="common/zed", to_base=a.base("common/zed")))
+        with mock.patch.object(Repo, "push", return_value="error: 403"):
+            told = a.admin("purge", "common/zed", "--yes")
+        self.assertIn("まだ消せていない", told)
+        self.assertNotIn("下書きに戻した", told)
+        self.assertEqual(len(a.outbox()), 1)
+        told = a.admin("purge", "common/zed", "--yes")
+        self.assertIn("消した(", told)
+        self.assertIn("公開せずに下書きに戻した", told)
+        self.assertEqual(a.outbox(), [])
+
+    def test_what_is_read_later_is_true_even_if_the_removal_failed(self) -> None:
+        """下書きに戻した理由は、後のセッションの search と status にも出る。消せていないのに、消したと読ませない。"""
+        a, name = self.world.pc("alice"), "common/build/foo"
+        a.write(evidence(), page())
+        raw = next(f for f in self.world.files() if "/raw/" in f)
+        self.pending(a, page(base=a.base(name), body=f"**要点**: 直した文。[^{self.world.doc(name).get('sources')[0]['id']}]"))
+        with mock.patch.object(Repo, "push", return_value="error: 403"):
+            self.assertIn("まだ消せていない", a.admin("purge", raw, "--yes"))
+        for told in (a.wiki("search", "x"), a.wiki("status")):
+            self.assertIn("消すために、公開せずに戻した", told)
+            self.assertNotIn("を消した", told)
+        self.assertNotIn("中身は消した", self.world.read(raw))
+
+    def test_what_was_waiting_does_not_change_what_is_removed(self) -> None:
+        """出せずに残っていた分を先に出すと、下見に無いページまで消え、切れたリンクも公開される。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page("common/old", title="古い方", keywords="old"))
+        a.write(evidence(), page("common/zed", title="新しい方", keywords="new", different_from="common/old"))
+        self.pending(a, section("retire", "common/old", base=a.base("common/old"), to="common/zed", to_base=a.base("common/zed")))
+        self.assertNotIn("common/old", a.admin("purge", "common/zed"))
+        self.assertIn("下書きに戻した", a.admin("purge", "common/zed", "--yes"))
+        self.assertEqual(self.world.doc("common/old").get("status"), "draft")
+        self.pending(a, evidence("two"), page("common/link", title="別の話題", keywords="z", body="**要点**: [old](/common/old.md) を見る。[^two]"))
+        self.assertIn("下書きに戻した", a.admin("purge", "common/old", "--yes"))
+        self.assertIn("エラー 0 件", a.wiki("lint"))
+
+    def test_reading_what_stays_does_not_publish_what_goes(self) -> None:
+        """下見の「そのまま残る」を、消す前に読みに行っても、取り消すはずの書き込みは公開されない。"""
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        b.write(evidence(), page())
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        self.pending(a, page("common/bar", title="bar", keywords="bar", body=f"**要点**: 消したい文。[^{stem}]"))
+        self.assertIn(f"そのまま残る、このページの根拠: raw/2026/12/22/{stem}(", a.admin("purge", "common/bar"))
+        a.wiki("show", f"raw/2026/12/22/{stem}")
+        (a.repo.git_dir / "HEAD").write_bytes(b"")  # その間に写しが壊れて、作り直しても
+        for _ in range(2):
+            self.assertIn("common/build/foo", a.wiki("search", "LNK2019"))
+        self.assertIn("どこにも公開していない", a.admin("purge", "common/bar", "--yes"))
+        self.assertNotIn("消したい文", git("log", "-p", "--all", cwd=self.world.remote))
+
+    def test_a_search_that_was_waiting_does_not_publish_what_goes(self) -> None:
+        """下見が取り込んでいる間に、別の AI が検索を始めている。下見の後に順番が来ても、出さない。"""
+        a, lock, seen = self.world.pc("alice"), Repo.lock, []
+        self.pending(a, evidence(), page(body="**要点**: 消したい文。[^log]"))
+
+        def shown(repo: Repo, timeout: float = 90):
+            if not seen:
+                seen.append(True)
+                with mock.patch.object(Repo, "lock", lock):
+                    self.assertIn("公開せずに取り消す", a.admin("purge", "common/build/foo"))
+            return lock(repo, timeout)
+
+        with mock.patch.object(Repo, "lock", shown):
+            a.wiki("search", "LNK2019")
+        self.assertIn("どこにも公開していない", a.admin("purge", "common/build/foo", "--yes"))
+        self.assertNotIn("消したい文", git("log", "-p", "--all", cwd=self.world.remote))
+
+    def test_nothing_is_claimed_while_the_copy_cannot_be_read(self) -> None:
+        """写しが壊れて、つながらない。公開済みのページを「無い」「どこにも公開していない」と答えない。"""
+        a = self.world.pc("alice", submit="manual")
+        self.world.pc("bob").write(evidence(), page())
+        self.assertState(a.save(evidence("chk", "> build\nもう一度"), section("verify", "common/build/foo", base=a.base("common/build/foo"), evidence="chk")), "queued")
+        (a.repo.git_dir / "HEAD").write_bytes(b"")
+        self.world.remote.rename(self.world.dir / "gone")
+        for command in (("purge", "common/build/foo"), ("purge", "common/build/foo", "--yes"), ("init-wiki",), ("scopes",)):
+            told = self.assertState(a.admin(*command), "git_error")
+            self.assertIn("まだ取り込めていない", told)
+            self.assertNotIn("discard", told)  # 頼まれるまで出さない分は、search をしても公開されない
+        self.assertIn("まだ取り込めていない", a.wiki("history"))
+        self.assertEqual(len(a.outbox()), 1)
+
+    def test_what_can_still_be_done_is_told_while_the_copy_cannot_be_read(self) -> None:
+        """消せなかった返事だけを見て検索すると、消したい書き込みが公開される。公開せずに取り消す方法を伝える。"""
+        a = self.world.pc("alice")
+        reply = a.save(evidence(), page(body="**要点**: 消したい文。[^log]"))
+        token = a.review(reply)
+        self.world.remote.rename(self.world.dir / "gone")
+        self.assertState(a.approve(reply, token), "pending")
+        (a.repo.git_dir / "HEAD").write_bytes(b"")
+        self.assertIn("`discard <番号>` で取り消す", self.assertState(a.admin("purge", "common/build/foo", "--yes"), "git_error"))
+        self.assertIn(reply.id, a.wiki("status"))
+        self.assertIn("取り消した", a.wiki("discard", reply.id))
+        self.assertEqual(a.outbox(), [])
+
+    def test_a_copy_that_waits_is_not_published_by_the_removal(self) -> None:
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        b.write(evidence(body="> x\n暗証 77312"), page(body="**要点**: 暗証が要る。[^log]"))
+        entry = self.world.doc("common/build/foo").get("sources")[0]
+        self.pending(a, page(base=a.base("common/build/foo"), body=f"**要点**: 暗証は 77312。[^{entry['id']}]"))
+        self.assertIn("これを引用している、まだ公開していない書き込み(common/build/foo)は、下書きに戻す", a.admin("purge", entry["resource"]))
+        self.assertRegex(a.admin("purge", entry["resource"], "--yes"), r"この根拠を引用していた、まだ公開していない書き込み \w+\(common/build/foo\)は、下書きに戻した")
+        self.assertNotIn("77312", self.world.read("common/build/foo"))
+
+    def test_a_page_that_was_never_published(self) -> None:
+        """「消して」と頼まれた操作が、消したい中身を公開してしまわないこと。"""
+        a = self.world.pc("alice")
+        self.pending(a, evidence(), page(body="**要点**: 消したい文。[^log]"))
+        told = a.admin("purge", "common/build/foo")
+        self.assertIn("公開せずに取り消す", told)
+        self.assertNotIn("公開済み", told)
+        self.assertEqual(self.world.commits(), 1)
+        told = a.admin("purge", "common/build/foo", "--yes")
+        self.assertIn("どこにも公開していない", told)
+        self.assertIn(f"この PC の `~/.llm-wiki/{a.repo.dir.name}/` に残る", told)
+        self.assertEqual((a.outbox(), self.world.commits()), ([], 1))
+        self.assertEqual(a.repo.state()["retry_after"], 0)  # 残りの書き込みを、待たせない
+
+    def test_what_is_only_in_a_draft_is_pointed_out(self) -> None:
+        """「無い」とだけ答えて、消したい中身が手元に残っていることを黙っていない。"""
+        a = self.world.pc("alice")
+        reply = self.assertState(a.save(evidence(body="> x\n消したい行"), page()), "review")
+        place = re.search(r"raw/2026/12/22/log-\w{8}", a.wiki("packet", reply.id)).group(0)
+        for name in ("common/build/foo", place, f"/{place}.md"):
+            told = a.admin("purge", name, "--yes")
+            self.assertIn("が無い", told)
+            self.assertIn(f"下書き {reply.id}(common/build/foo)にもある", told)
+            self.assertIn(f"`discard {reply.id}`", told)
+        self.assertNotIn("下書き", a.admin("purge", "common/build/none"))
+        a.wiki("discard", reply.id)
+        self.assertNotIn("下書き", a.admin("purge", "common/build/foo"))
+
+    def test_a_published_page_that_is_being_rewritten(self) -> None:
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        a.write(evidence(), page())
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        mine = self.assertState(b.save(page(base=b.base("common/build/foo"), body=f"**要点**: 直した文。[^{stem}]")), "review")
+        for args in ((), ("--yes",)):
+            self.assertIn(f"下書き {mine.id}(common/build/foo)にもある", b.admin("purge", "common/build/foo", *args))
+        self.assertNotIn("wiki/common/build/foo.md", self.world.files())
+
+    def test_a_published_page_with_an_unpublished_check(self) -> None:
+        a, m = self.world.pc("alice"), self.world.pc("mia", submit="manual")
+        a.write(evidence(), page())
+        base = m.base("common/build/foo")
+        self.assertState(m.save(evidence("chk"), section("verify", "common/build/foo", base=base, evidence="chk")), "queued")
+        self.assertIn("公開済みのファイルも消す", m.admin("purge", "common/build/foo"))
+        self.assertIn("消した(", m.admin("purge", "common/build/foo", "--yes"))
+        self.assertEqual(m.outbox(), [])
+        self.assertNotIn("wiki/common/build/foo.md", self.world.files())
+
+    def test_the_first_push_did_not_go_through(self) -> None:
+        self.world.seed({path: None for path in self.world.files()})
+        a = self.world.pc("alice")
+        with mock.patch.object(Repo, "push", return_value="error: failed to push some refs"):
+            self.assertIn("push が通らなかった", a.admin("init-wiki", "--yes"))
+            self.assertIn("まだ公開できていない", a.admin("init-wiki", "--yes"))
+            # 上に重ねた分も、一緒に待つ
+            self.assertIn("push が通らなかった", a.admin("add-scope", "gpu", "--description", "計算", "--yes"))
+            self.assertIn("もうある。ただし、まだ公開できていない", a.admin("add-scope", "gpu", "--description", "計算", "--yes"))
+        a.repo.update_state(retry_after=0)
+        self.assertEqual(a.admin("scopes").split()[-2:], ["common", "gpu"])
+        self.assertEqual(self.world.files(), ["README.md", "wiki/common/.gitkeep", "wiki/gpu/.gitkeep", "wiki/index.md"])
+        self.assertEqual(a.outbox(), [])
+
+    def test_the_place_an_unpublished_page_moved_to(self) -> None:
+        a, m = self.world.pc("alice"), self.world.pc("mia", submit="manual")
+        a.write(evidence(), page())
+        self.assertState(m.save(section("move", "common/build/foo", base=m.base("common/build/foo"), to="common/bar")), "queued")
+        for args in ((), ("--yes",)):  # 文章が公開されたまま残ることを、黙っていない
+            told = m.admin("purge", "common/bar", *args)
+            self.assertIn("元の文章は common/build/foo に公開されていて、そのまま残る", told)
+            self.assertNotIn("どこにも公開していない", told)
+        self.assertEqual(m.outbox(), [])
+
+    def test_a_new_page_that_moved_before_it_was_published(self) -> None:
+        m = self.world.pc("mia", submit="manual")
+        self.assertState(m.approve(m.save(evidence(), page(body="**要点**: 消したい文。[^log]"))), "queued")
+        self.assertState(m.save(section("move", "common/build/foo", base=m.base("common/build/foo"), to="common/bar")), "queued")
+        self.assertIn("どこにも公開していない", m.admin("purge", "common/bar", "--yes"))
+        self.assertEqual((m.outbox(), self.world.commits()), ([], 1))
+
+    def test_another_page_written_in_the_same_change_is_kept(self) -> None:
+        a, m = self.world.pc("alice"), self.world.pc("mia", submit="manual")
+        a.write(evidence(), page("common/old", title="古い話", keywords="old"))
+        a.write(evidence(), page("common/keep", title="残す話", keywords="keep"))
+        s, t = (self.world.doc(n).get("sources")[0]["id"] for n in ("common/old", "common/keep"))
+        reply = m.save(page("common/old", base=m.base("common/old"), body=f"**要点**: 直し。[^{s}]"), page("common/keep", base=m.base("common/keep"), body=f"**要点**: 残す事実。[^{t}]"))
+        self.assertState(m.approve(reply), "queued")
+        self.assertIn("下書きに戻す", m.admin("purge", "common/old"))
+        self.assertIn(f"{reply.id}(common/old, common/keep)は、下書きに戻した", m.admin("purge", "common/old", "--yes"))
+        self.assertNotIn("wiki/common/old.md", self.world.files())
+        self.assertState(m.approve(m.save(f"===== {MARK} remove page common/old", draft=reply.id)), "queued")
+        self.assertState(m.wiki("submit"), "published")
+        self.assertIn("残す事実", self.world.read("common/keep"))
+
+    def test_pages_that_point_at_the_removed_page(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        a.write(evidence("two"), page("common/link", title="別の話題", keywords="z", body="**要点**: [foo](/common/build/foo.md) を見る。[^two]"))
+        self.assertState(a.save(section("move", "common/build/foo", base=a.base("common/build/foo"), to="common/zed")), "published")
+        told = a.admin("purge", "common/zed")
+        self.assertIn("案内だけのページも、一緒に消す: common/build/foo", told)
+        self.assertIn("リンクが切れるページ: common/link", told)
+        a.admin("purge", "common/zed", "--yes")
+        self.assertFalse({"wiki/common/zed.md", "wiki/common/build/foo.md"} & set(self.world.files()))
+        # 案内の先が無いページが残っていても、読める
+        guide = "---\ntype: Finding\ntitle: x\nstatus: deprecated\nsuperseded_by: /common/none.md\n---\n\n# x\n"
+        self.world.seed({"wiki/common/lost.md": guide})
+        self.assertIn("# common/lost", a.wiki("show", "common/lost"))
+
+    def test_the_wiki_of_the_project_comes_first(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        file = a.home / ".llm-wiki.json"
+        person = json.loads(file.read_text(encoding="utf-8"))
+        file.write_text(json.dumps({**person, "wikis": ["https://example.com/other/wiki.git", *person["wikis"]]}), encoding="utf-8")
+        self.assertIn("render", a.admin("scopes"))
+
+    def test_a_file_whose_name_cannot_be_shown(self) -> None:
+        self.world.seed({"wiki/common/a\nb.md": "x", "wiki/common/two\nlines/x.md": "x", "wiki/common/two\nlines/y.md": "y"})
+        a = self.world.pc("alice")
+        for name in ("wiki/common/a\\nb.md", "wiki/common/two\\nlines/x.md", "wiki/common/two\\nlines/y.md"):
+            self.assertIn(name, a.wiki("lint"))
+            self.assertIn("消した(", a.admin("purge", name, "--yes"))
+        self.assertNotIn("表示できない", a.wiki("lint"))
+
+
+class MaintainTest(WikiTest):
+    def test_pages_are_picked_with_a_reason(self) -> None:
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        a.write(evidence(), page())
+        a.write(evidence(), page("common/build/two", title="二つ目の題", keywords="two", body="**要点**: b。[^log]\n\n> ⚠️ 矛盾: 甲と乙。[^log]"))
+        a.write(evidence(), page("render/three", title="描画が毎回おそい", description="毎回作り直していた。", keywords="three"))
+        b.save(evidence("x"), section("verify", "render/three", base=b.base("render/three"), evidence="x"))
+        b.now = "2027-08-01T00:00:00Z"
+        got = b.wiki("maintain")
+        for expected in ("矛盾", "期限が切れた", "だれも確かめていない"):
+            self.assertIn(expected, got)
+        self.assertLess(got.index("矛盾"), got.index("期限が切れた"))
+        # 見直した印を付けると、しばらく出てこない
+        self.assertState(b.save(section("seen", "common/build/foo", base=b.base("common/build/foo")), args=("--maintain",)), "published")
+        self.assertNotIn("common/build/foo", b.wiki("maintain"))
+        self.assertEqual(self.world.doc("common/build/foo").get("status"), "draft")
+        self.assertEqual(len(b.wiki("maintain", "--top", "1").split("理由:")), 2)
+
+    def test_a_few_recent_pages_are_always_sampled(self) -> None:
+        a = self.world.pc("alice")
+        titles = ("描画が遅い", "リンクで止まる", "証明書の期限", "文字が化ける", "音が出ない")
+        for i, title in enumerate(titles):
+            a.now = f"2026-12-22T1{i}:00:00Z"
+            a.write(evidence(), page(f"common/p{i}", title=title, description=f"{title}ときの直し方。", keywords=f"k{i}"))
+        got = a.wiki("maintain")
+        self.assertEqual(got.count("抜き取り"), self.config["maintain_samples"])
+        self.assertIn("common/p4", got)
+        self.assertNotIn("common/p0", got)
+        # 根拠と読み比べて印を付けたら、書き換わるまで選ばれない
+        a.now = "2026-12-22T20:00:00Z"
+        self.assertState(a.save(section("seen", "common/p4", base=a.base("common/p4")), args=("--maintain",)), "published")
+        self.assertNotIn("common/p4", a.wiki("maintain"))
+
+    def test_a_clock_that_runs_ahead_hides_nothing(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        ahead = self.world.pc("bob")
+        ahead.now = "2036-12-22T10:00:00Z"
+        self.assertState(ahead.save(section("seen", "common/build/foo", base=ahead.base("common/build/foo")), args=("--maintain",)), "published")
+        a.now = "2027-03-01T00:00:00Z"
+        self.assertIn("common/build/foo", a.wiki("maintain"))
+
+    def test_a_page_from_the_future_does_not_keep_the_sample(self) -> None:
+        a, ahead = self.world.pc("alice"), self.world.pc("bob")
+        ahead.now = "2028-12-22T10:00:00Z"
+        ahead.write(evidence(), page())
+        self.assertState(a.save(section("seen", "common/build/foo", base=a.base("common/build/foo")), args=("--maintain",)), "published")
+        self.assertNotIn("抜き取り", a.wiki("maintain"))
+
+    def test_every_page_gets_its_turn(self) -> None:
+        """見直しきれないほど候補があっても、いつも同じページばかりにはならない。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        text = self.world.read("common/build/foo")
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        event = f'{{ by: "claude-code/x", at: "2026-01-02T00:00:00Z", x-llm-wiki-user: "bob", x-llm-wiki-read: "2026-01-01T00:00:00Z", x-llm-wiki-evidence: ["{stem}"] }}'
+        old = re.sub(r'at: "[^"]+"', 'at: "2026-01-01T00:00:00Z"', text)
+        files = {f"wiki/common/s{i:02}.md": old.replace("foo のリンクが止まる", f"題{i}番{i * 7}号").replace("LNK2019", f"k{i}").replace('status: "draft"', 'status: "stable"\nstale_after: "2026-07-01T00:00:00Z"')
+                 .replace("generated:", f"verified:\n  - {event}\ngenerated:") for i in range(14)}
+        self.world.seed({**files, "wiki/common/draft.md": old.replace("foo のリンクが止まる", "古い下書きの題").replace("LNK2019", "zz")})
+        shown: set[str] = set()
+        with mock.patch.object(report, "_unreviewed", return_value={}):
+            for week in range(5):
+                a.now = f"2026-12-{23 + week}T00:00:00Z"
+                rows = re.findall(r"^\d+\. (\S+)", a.wiki("maintain", "--top", "5"), re.MULTILINE)
+                if not rows:
+                    break
+                self.assertFalse(shown & set(rows))
+                shown |= set(rows)
+                self.assertState(a.save(*(section("seen", p, base=a.base(p)) for p in rows), args=("--maintain",)), "published")
+        self.assertEqual({p for p in shown if p != "common/build/foo"}, {"common/draft", *(f"common/s{i:02}" for i in range(14))})
+
+    def test_a_page_that_skipped_the_review(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        self.assertNotIn("審査を通らずに", a.wiki("maintain"))
+        self.world.seed({"wiki/common/build/foo.md": self.world.read("common/build/foo").replace("bar.lib が要る。[", "baz.lib が要る。[")})
+        self.assertIn("審査を通らずに入った", a.wiki("maintain"))
+        # 確かめた記録を足しても残り、審査を通して書き直せば消える
+        b = self.world.pc("bob")
+        b.save(evidence("x"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="x"))
+        self.assertIn("審査を通らずに入った", a.wiki("maintain"))
+        # 読み比べて印を付けたら、日がたっても挙がり直さない
+        c = self.world.pc("carol")
+        c.now = "2027-12-22T00:00:00Z"
+        self.assertState(c.save(section("seen", "common/build/foo", base=c.base("common/build/foo")), args=("--maintain",)), "published")
+        c.now = "2028-03-22T00:00:00Z"
+        self.assertNotIn("審査を通らずに入った", c.wiki("maintain"))
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        a.write(page(base=a.base("common/build/foo"), body=f"**要点**: 直した。[^{stem}]"))
+        self.assertNotIn("審査を通らずに入った", a.wiki("maintain"))
+
+    def test_moving_does_not_hide_that_it_skipped_the_review(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        self.world.seed({"wiki/common/build/foo.md": self.world.read("common/build/foo").replace("bar.lib が要る。[", "baz.lib が要る。[")})
+        for old, new in (("common/build/foo", "common/two"), ("common/two", "common/three")):
+            self.assertState(a.save(section("move", old, base=a.base(old), to=new)), "published")
+        self.assertRegex(a.wiki("maintain"), r"common/three\n   理由: 審査を通らずに入った")
+        # 審査を通して書き直した後は、移しても挙がらない
+        stem = self.world.doc("common/three").get("sources")[0]["id"]
+        a.write(page("common/three", base=a.base("common/three"), body=f"**要点**: 直した。[^{stem}]"))
+        self.assertState(a.save(section("move", "common/three", base=a.base("common/three"), to="common/four")), "published")
+        self.assertNotIn("審査を通らずに入った", a.wiki("maintain"))
+
+    def test_a_page_that_skipped_the_review_long_ago(self) -> None:
+        """その後にどれだけ書き込みがあっても、だれも見ていないままなら挙がる。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        self.world.seed({"wiki/common/build/foo.md": self.world.read("common/build/foo").replace("bar.lib が要る。[", "baz.lib が要る。[")})
+        note = "wiki: x を書く\n\nWiki-Change: 20261222000000-aaaaaaaa\nWiki-Review: pass a/b\n"
+        stream = "".join(f"commit refs/heads/main\ncommitter b <b@x.y> {1798000000 + i} +0000\ndata {len(note.encode())}\n{note}" + ("from refs/heads/main^0\n" if not i else "")
+                         + f"M 100644 inline wiki/net/n{i % 9}.txt\ndata {len(str(i))}\n{i}\n\n" for i in range(700))
+        git("fast-import", "--quiet", cwd=self.world.remote, data=stream.encode())
+        self.assertIn("審査を通らずに入った", a.wiki("maintain"))
+
+    def test_files_that_are_not_pages(self) -> None:
+        self.world.seed({"wiki/common/plain.md": "# 手で置いたメモ\n", "wiki/common/untyped.md": "---\ntitle: x\n---\n# x\n"})
+        a = self.world.pc("alice")
+        for text in (a.wiki("maintain"), a.wiki("list", "--state", "unchecked"), a.wiki("list")):
+            self.assertIn("common/plain", text)
+            self.assertIn("common/untyped", text)
+        self.assertNotIn("common/plain", a.wiki("list", "--scope", "net"))
+        a.write(evidence(), page("common/plain", base=a.base("common/plain"), title="手で置いた話", type="Finding", description="d", tags="build", confidence="◎"))
+        self.assertNotIn("common/plain", a.wiki("list", "--state", "unchecked"))
+
+    def test_a_name_that_breaks_the_rules_is_moved(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        text = self.world.read("common/build/foo")
+        self.world.seed({"wiki/common/build/Foo_Bar.md": text.replace("foo のリンク", "別のリンク"), "wiki/common/Both_Wrong.md": text.replace("foo のリンク", "二重に違う話").replace("**要点**: ", "")})
+        self.assertRegex(a.wiki("maintain"), r"common/build/Foo_Bar\n   理由: 点検のエラー: 名前.*\n   すること: move")
+        self.assertState(a.save(section("move", "common/build/Foo_Bar", base=a.base("common/build/Foo_Bar"), to="common/build/foo-bar")), "published")
+        # ほかの誤りもあれば、新しい場所に書いて、元を案内にする
+        move = a.save(section("move", "common/Both_Wrong", base=a.base("common/Both_Wrong"), to="common/both"))
+        self.assertState(move, "errors")
+        a.wiki("discard", move.id)
+        a.write(evidence(), page("common/both", title="二重に違う話", keywords="both"), section("retire", "common/Both_Wrong", base=a.base("common/Both_Wrong"), to="common/both"))
+        got = a.wiki("lint")
+        self.assertIn("エラー 0 件 / 警告 2 件", got)
+        self.assertEqual(got.count("purge で消す"), 2)
+        self.assertNotIn("点検のエラー", a.wiki("maintain"))
+
+    def test_names_that_cannot_simply_be_moved(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        text = self.world.read("common/build/foo")
+        self.world.seed({"wiki/common/a b.md": text.replace("foo のリンク", "空白の話"), "wiki/common/Setup.md": text.replace("foo のリンク", "準備の手順"), "wiki/common/Memo.md": "# 手で置いたメモ\n"})
+        self.assertState(a.save(section("move", "common/a b", base=a.base("common/a b"), to="common/a-b")), "published")
+        # 大文字と小文字だけが違う案内が残ると、Windows で両方を置けない
+        self.assertIn("大文字と小文字だけが違う common/Setup がある", self.assertState(a.save(section("move", "common/Setup", base=a.base("common/Setup"), to="common/setup")), "errors"))
+        self.assertState(a.save(section("move", "common/Setup", base=a.base("common/Setup"), to="common/set-up")), "published")
+        # frontmatter が無ければ、移すことも、廃止することもできない
+        self.assertRegex(a.wiki("maintain"), r"common/Memo\n   理由: 点検のエラー: 名前.*\n   すること: 根拠を取れることだけを、決まりに合う新しい場所に page で書く")
+
+    def test_pages_seen_before_wait_for_the_others(self) -> None:
+        """期限の切れたページは、見ただけでは候補から無くならない。戻ってきても、まだ見ていないページより後にする。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        text = re.sub(r'at: "[^"]+"', 'at: "2026-01-01T00:00:00Z"', self.world.read("common/build/foo"))
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        event = f'{{ by: "claude-code/x", at: "2026-01-02T00:00:00Z", x-llm-wiki-user: "bob", x-llm-wiki-read: "2026-01-01T00:00:00Z", x-llm-wiki-evidence: ["{stem}"] }}'
+        other = lambda i, name: text.replace("foo のリンクが止まる", f"題{i}番{i * 7}号{name}").replace("LNK2019", f"{name}{i}")
+        old = {f"wiki/common/old{i}.md": other(i, "old").replace('status: "draft"', 'status: "stable"\nstale_after: "2026-07-01T00:00:00Z"').replace("generated:", f"verified:\n  - {event}\ngenerated:")
+               .replace("x-llm-wiki-created", 'x-llm-wiki-seen: "2026-10-01T00:00:00Z"\nx-llm-wiki-created') for i in range(6)}
+        self.world.seed({**old, **{f"wiki/common/draft{i}.md": other(i, "draft") for i in range(4)}})
+        with mock.patch.object(report, "_unreviewed", return_value={}):
+            rows = re.findall(r"^\d+\. common/([a-z]+)", a.wiki("maintain", "--top", "6"), re.MULTILINE)
+        self.assertEqual((rows.count("draft"), rows.count("old")), (4, 1), rows)
+
+    def test_the_writer_is_not_asked_to_verify(self) -> None:
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        a.write(evidence(), page())
+        a.now = b.now = "2027-03-01T00:00:00Z"
+        self.assertIn("verify はできない", a.wiki("maintain"))
+        self.assertIn("確かめて verify", b.wiki("maintain"))
+        reply = a.save(evidence("x"), section("verify", "common/build/foo", base=a.base("common/build/foo"), evidence="x"), args=("--maintain",))
+        self.assertIn("seen を渡す", reply)
+
+    def test_evidence_added_after_reading_is_kept(self) -> None:
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        a.write(evidence(), page())
+        text = self.world.read("common/build/foo")
+        raw = "/raw/2026/12/22/late-1.md"
+        base = b.base("common/build/foo")
+        self.world.seed({"wiki" + raw: "---\ntype: Evidence\ntitle: t\n---\nx\n", "wiki/common/build/foo.md": text.replace("x-llm-wiki-created", f'x-llm-wiki-unused: ["{raw}"]\nx-llm-wiki-created')})
+        self.assertState(b.save(section("seen", "common/build/foo", base=base), args=("--maintain",)), "published")
+        self.assertEqual(self.world.doc("common/build/foo").get("x-llm-wiki-unused"), [raw])
+
+    def test_one_evidence_is_used_and_the_other_is_not(self) -> None:
+        """使う分を文章に足すのと、要らない分の印を外すのを、一緒に渡せる。直した文章は、見直したことにならない。"""
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        a.write(evidence(), page())
+        raws = ["/raw/2026/12/22/late-1.md", "/raw/2026/12/22/late-2.md"]
+        head = '---\ntype: "Evidence"\ntitle: "t"\ngenerated: { by: "a/b", at: "2026-12-22T09:00:00Z", x-llm-wiki-user: "carol" }\nx-llm-wiki-kind: "command"\n---\nx\n'
+        self.world.seed({**{"wiki" + raw: head for raw in raws}, "wiki/common/build/foo.md": self.world.read("common/build/foo").replace("x-llm-wiki-created", f"x-llm-wiki-unused: {json.dumps(raws)}\nx-llm-wiki-created")})
+        stem, base = self.world.doc("common/build/foo").get("sources")[0]["id"], b.base("common/build/foo")
+        b.write(page(base=base, body=f"**要点**: a。[^{stem}]\n\n- 足した。[^late-1]"), section("seen", "common/build/foo", base=base), args=("--maintain",))
+        doc = self.world.doc("common/build/foo")
+        self.assertEqual((len(doc.get("sources")), doc.get("x-llm-wiki-unused"), doc.get("x-llm-wiki-seen")), (2, None, None))
+        self.assertIn("抜き取り", b.wiki("maintain"))
+
+    def test_evidence_not_used_yet_follows_a_merge(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page("common/old", title="古い方の話", keywords="old"))
+        a.write(evidence(), page("common/new", title="別の新しい方", keywords="new", different_from="common/old"))
+        raw = "/raw/2026/12/22/later-1.md"
+        self.world.seed({"wiki" + raw: "---\ntype: Evidence\ntitle: t\n---\nx\n", "wiki/common/old.md": self.world.read("common/old").replace("x-llm-wiki-created", f'x-llm-wiki-unused: ["{raw}"]\nx-llm-wiki-created')})
+        self.assertState(a.approve(a.save(section("retire", "common/old", base=a.base("common/old"), to="common/new", to_base=a.base("common/new")))), "published")
+        self.assertEqual(self.world.doc("common/new").get("x-llm-wiki-unused"), [raw])
+
+    def test_evidence_that_was_rewritten(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        path = next(f for f in self.world.files() if "/raw/" in f)
+        self.world.seed({path: self.world.read(path).replace("LNK2019", "LNK2020")})
+        self.assertIn("直接書き換えられたか消された", a.wiki("lint"))
+        self.assertNotIn("AWS のアクセスキー", a.wiki("lint"))
+        self.world.seed({path: self.world.read(path).replace("LNK2020", FAKE_KEY)})
+        self.assertIn("AWS のアクセスキー", a.wiki("lint"))
+
+    def test_lists_and_history(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        a.write(evidence(), page("render/three", title="描画が毎回おそい", description="毎回作り直していた。", keywords="three", type="Trap"))
+        self.assertIn("\n2 ページ\n", a.wiki("list"))
+        for args, count in ((("--scope", "render"), 1), (("--type", "trap"), 1), (("--user", "ALICE"), 2), (("--user", "bob"), 0), (("--state", "stable"), 0), (("--state", "draft"), 2)):
+            with self.subTest(args=args):
+                self.assertRegex(a.wiki("list", *args), rf"(?m)^{count} ページ")
+        got = a.wiki("history", "render/three")
+        self.assertEqual(len(re.findall(r"^- ", got, re.MULTILINE)), 1)
+        self.assertIn("alice: wiki: render/three を書く", got)
 
 
 if __name__ == "__main__":

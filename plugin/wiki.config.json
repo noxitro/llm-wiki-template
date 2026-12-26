@@ -1,0 +1,26 @@
+{
+  "types": {
+    "Finding": "確かめた事実と振る舞い。どの種類か迷ったらこれ",
+    "Trap": "はまりどころ。症状と原因と避け方",
+    "Recipe": "手順。上から順に行えば同じ結果になるもの",
+    "QA": "問いと答え。「なぜこうなっているか」のように、問いの形で探されるもの"
+  },
+  "min_verifications": 1,
+  "valid_days": 180,
+  "max_pages_per_save": 5,
+  "max_page_lines": 150,
+  "max_contradictions": 3,
+  "max_evidence_chars": 6000,
+  "max_name_length": 80,
+  "max_tags": 6,
+  "max_keywords": 20,
+  "similar_threshold": 0.5,
+  "search_results": 10,
+  "search_other_scopes": 3,
+  "max_reviews": 5,
+  "push_attempts": 8,
+  "fetch_interval_seconds": 20,
+  "maintain_items": 10,
+  "maintain_samples": 2,
+  "maintain_recheck_days": 30
+}

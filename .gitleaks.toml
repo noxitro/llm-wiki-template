@@ -1,0 +1,16 @@
+# gitleaks の既定の決まりに、点検のテストが使う架空の値だけを例外として足す
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "tests/test_check.py の、点検を確かめるための架空の値"
+regexes = [
+  '''^9f8e7d6c5b4a39281706(abcd)?$''',
+  '''^(admin:)?S3cretPassw0rd(99)?$''',
+  '''^b2N0b2NhdDpTM2NyZXRQYXNzdzByZDk5$''',
+  '''^Hunter2\.Summer\.Holiday9$''',
+  '''^bitwarden2024$''',
+  '''^abcd1234efgh5678$''',
+  '''"Ab1c" \* 12, ''',
+  '''^\S+ RSA \S+ KEY-----` と `-----''',
+]

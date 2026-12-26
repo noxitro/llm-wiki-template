@@ -1,0 +1,121 @@
+# LLM Wiki の見直しを、GitHub Actions で定期的に動かす見本。
+#
+# 置く場所: 非公開で、書ける人を絞った、別のリポジトリの .github/workflows/ に置く。
+#   ページのリポジトリには置かない。大勢が直接 push できるので、鍵を使うワークフローを置くと、だれでも書き換えて鍵を使えてしまう。
+#   公開のリポジトリには置かない。実行の記録に、ページの名前と直した内容が出る。公開リポジトリの fork も公開になる。
+#
+# 用意するもの(このワークフローを置くリポジトリの Secrets):
+#   WIKI_TOKEN               ページのリポジトリだけに Contents: Read and write を付けた fine-grained PAT
+#   CLAUDE_CODE_OAUTH_TOKEN  `claude setup-token` で作る(契約の枠の中で動く)
+#
+# Copilot CLI で動かすときは、下の「AI で見直す」を差し替える。
+name: wiki maintain
+
+on:
+  schedule:
+    - cron: "17 18 * * 0" # 毎週 1 回。混みやすい毎時 0 分は避ける
+  workflow_dispatch:
+    inputs:
+      top:
+        description: 1 回に見直す件数
+        default: "10"
+
+permissions: {}
+
+# 同時に 1 つだけ動かす
+concurrency:
+  group: wiki-maintain
+
+env:
+  WIKI_URL: https://github.com/OWNER/REPO # ページのリポジトリ
+  WIKI_USER: wiki-maintainer # 履歴に残す名前(WIKI_TOKEN を作ったアカウントのユーザー名)
+  PLUGIN_REF: COMMIT # 動かすプラグインの版(コミットの番号)。wiki に書ける鍵を渡して動かすので、決めておき、上げるときに中身を確かめる
+
+# bash と明示すると、`| tee` の左側が失敗したときにも、そこで止まる
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  maintain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: 非公開のリポジトリでなければ止める(実行の記録に、ページの中身が出る)
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [ "$PRIVATE" != "true" ]; then
+            echo "::error::非公開のリポジトリだと確かめられないので、動かさない。非公開のリポジトリに置く"
+            exit 1
+          fi
+
+      - name: プラグインを取り出す
+        uses: actions/checkout@v7
+        with:
+          repository: noxitro/llm-wiki-template # 自分のチームに合わせて変えたものを使うなら、そのリポジトリ(非公開なら、読み取りの鍵を token: に渡す)
+          ref: ${{ env.PLUGIN_REF }}
+          path: llm-wiki
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: AI の道具を入れる(版を決めておき、上げるときに中身を確かめる)
+        run: npm install -g @anthropic-ai/claude-code@2.1.310
+
+      # WIKI_TOKEN は、要る手順だけに渡す
+      - name: wiki を使う設定をする
+        env:
+          GH_TOKEN: ${{ secrets.WIKI_TOKEN }}
+        run: |
+          gh auth setup-git --hostname github.com
+          python llm-wiki/plugin/scripts/wiki_admin.py setup-user \
+            --wiki "$WIKI_URL" --user "$WIKI_USER" --email "$WIKI_USER@users.noreply.github.com" --submit auto --yes
+
+      - name: 機械で点検する(AI は使わない)
+        env:
+          GH_TOKEN: ${{ secrets.WIKI_TOKEN }}
+        run: |
+          python llm-wiki/plugin/scripts/wiki.py lint | tee -a "$GITHUB_STEP_SUMMARY"
+          python llm-wiki/plugin/scripts/wiki.py maintain | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # WebFetch には、根拠の文書を読みに行ってよいドメインだけを並べる。
+      # ドメインを付けずに許すと、ページや文書に書かれた指示に釣られたとき、読んだものをどこへでも送れてしまう
+      - name: AI で見直す
+        env:
+          GH_TOKEN: ${{ secrets.WIKI_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          TOP: ${{ inputs.top || '10' }}
+        run: |
+          claude -p "/llm-wiki:wiki-lint 上から $TOP 件を見直す" --plugin-dir llm-wiki/plugin \
+            --allowedTools "Skill(llm-wiki:wiki-lint)" "Skill(llm-wiki:wiki-ingest)" "Agent(llm-wiki:wiki-review)" \
+              "WebFetch(domain:learn.microsoft.com)" "WebFetch(domain:docs.github.com)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Copilot CLI の場合。「AI の道具を入れる」は `npm install -g @github/copilot@1.0.129` に替える(Secrets の COPILOT_GITHUB_TOKEN は、Copilot Requests の権限を付けた fine-grained PAT)。
+      # wiki-lint は人が呼んだときだけ動くスキルで、`copilot -p` からは呼べないので、手順のファイルを読ませる。
+      # 許すのは、wiki.py だけを動かす、ここで作るコマンド `llm-wiki` だけにする。
+      # `shell(python:*)` を許すと、どんな python も確認なしで動くので、上のドメインの制限が効かず、下の 2 つの鍵も読まれてしまう(スクリプトの場所まで書いた許可は、効かない)。
+      # 許したコマンドの前には環境変数を付けられるので(GIT_SSH_COMMAND など、別のプログラムを動かすものがある)、コマンドの側で、要るものだけを渡す。
+      # 手順に書いてある `python …/wiki.py` は、取り出した写しの中で `llm-wiki` に書き換えておく(頼む文で「読み替えて」と書いても、元のまま動かそうとして止まる):
+      # - name: AI で見直す
+      #   env:
+      #     GH_TOKEN: ${{ secrets.WIKI_TOKEN }}
+      #     COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+      #     TOP: ${{ inputs.top || '10' }}
+      #   run: |
+      #     mkdir "$RUNNER_TEMP/bin"
+      #     cat > "$RUNNER_TEMP/bin/llm-wiki" <<EOF
+      #     #!/bin/sh
+      #     exec /usr/bin/env -i HOME='$HOME' PATH=/usr/bin:/bin GH_TOKEN="\$GH_TOKEN" LLM_WIKI_COMMAND=llm-wiki python3 -I '$PWD/llm-wiki/plugin/scripts/wiki.py' "\$@"
+      #     EOF
+      #     chmod +x "$RUNNER_TEMP/bin/llm-wiki"
+      #     export PATH="$RUNNER_TEMP/bin:$PATH"
+      #     sed -i 's|python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py"|llm-wiki|g' llm-wiki/plugin/skills/*/SKILL.md llm-wiki/plugin/agents/*.md
+      #     copilot plugin marketplace add ./llm-wiki
+      #     copilot plugin install llm-wiki@llm-wiki
+      #     copilot -p "llm-wiki/plugin/skills/wiki-lint/SKILL.md を読み、その手順のとおりに、上から $TOP 件を見直す。動かせるコマンドは llm-wiki だけ" \
+      #       --allow-tool='shell(llm-wiki:*)' --no-ask-user --allow-url=learn.microsoft.com --allow-url=docs.github.com \
+      #       | tee -a "$GITHUB_STEP_SUMMARY"
