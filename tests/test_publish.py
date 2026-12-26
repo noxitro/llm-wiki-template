@@ -14,7 +14,7 @@ from helpers import BY, MARK, NOW, SCRIPTS, WikiTest, evidence, git, page, repo_
 import wiki_admin
 from llm_wiki import publish as publish_module, save
 from llm_wiki.common import write_text
-from llm_wiki.repo import VIEW, Done, Repo, file_lock
+from llm_wiki.repo import MAIN, VIEW, Done, Repo, file_lock
 
 THREE = "**要点**: a。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^log]"
 # wiki.py を動かす別のプロセス。渡された分を手元のページに当て終えたら、印のファイルを置く
@@ -279,6 +279,73 @@ class RaceTest(PublishCase):
         self.assertTrue(all("state: published" in t for t in out), out)
         self.assertEqual(len([f for f in self.world.files() if f.startswith("wiki/common/p")]), 4)
 
+    def test_rests_before_fetching_again(self) -> None:
+        """取り込んだ後に休むと、休んでいる間に、また先を越される。"""
+        a = self.world.pc("alice")
+        reply = a.save(evidence(), page())
+        token = a.review(reply)
+        real, tried, others = Repo.push, [], []
+
+        def write(_seconds: float = 0) -> None:
+            others.append(1)
+            with mock.patch.object(Repo, "push", real):
+                self.world.seed({f"wiki/raw/2026/12/22/other-{len(others)}.md": "x"})
+
+        def push(repo: Repo, commit: str) -> str | None:
+            if not tried:
+                write()
+            tried.append(commit)
+            return real(repo, commit)
+
+        with mock.patch.object(Repo, "push", push), mock.patch.object(publish_module, "time", mock.Mock(wraps=time, sleep=write)):  # 休むたびに、ほかの人が書く
+            self.assertState(a.approve(reply, token), "published")
+        self.assertEqual((len(tried), len(others)), (2, 2))
+
+    def test_reading_does_not_wait_long_for_a_crowd(self) -> None:
+        a, b, real = self.world.pc("alice"), self.world.pc("bob"), Repo.push
+        reply = a.save(evidence(), page())
+        with mock.patch.object(Repo, "push", return_value="! [rejected] (stale info)") as push, mock.patch.object(publish_module, "time", mock.Mock(wraps=time, sleep=mock.Mock())) as clock:
+            self.assertIn("順番が来なかった", self.assertState(a.approve(reply), "pending"))
+            self.assertEqual((push.call_count, clock.sleep.call_count), (self.config["push_attempts"], self.config["push_attempts"] - 1))
+            self.retry_now(a)
+            push.reset_mock()
+            self.assertIn("まだ出せていない書き込みがある", a.wiki("search", "LNK2019"))
+            self.assertEqual(push.call_count, 2)
+            # 続けて休むのは、出すことだけ。ほかの人が書いたものは、すぐに見える
+            push.reset_mock()
+            with mock.patch.object(Repo, "push", real):
+                b.write(evidence(), page("common/other", title="別の話", keywords="zebra", description="別の話。", body="**要点**: 別。[^log]"))
+            for command in (["search", "zebra"], ["list"]):
+                self.assertIn("common/other", a.wiki(*command))
+            push.assert_not_called()
+        self.retry_now(a)
+        self.assertIn("前に出せなかった分を出した", a.wiki("search", "LNK2019"))
+
+    def test_what_was_asked_for_is_tried_as_usual(self) -> None:
+        """回数を減らすのは、探すついでに出すときだけ。出し終えたら、その前に出せなかったことは言わない。"""
+        a, real, most = self.world.pc("alice"), Repo.push, self.config["push_attempts"]
+        scope = ("add-scope", "gpu", "--description", "計算", "--yes")
+
+        def crowd(times: int):
+            lost = iter(["! [rejected] (stale info)"] * times)
+            return mock.patch.object(Repo, "push", lambda repo, commit: next(lost, None) or real(repo, commit))
+
+        with mock.patch.object(publish_module, "time", mock.Mock(wraps=time, sleep=mock.Mock())):
+            with crowd(99):
+                self.assertIn("まだ公開できていない", a.admin(*scope))
+            with crowd(most - 1):
+                self.assertRegex(a.admin(*scope), "もうある$")
+            for n in ("one", "two"):
+                replies = [a.save(evidence(f"{n}{m}"), page(f"common/{n}{m}", title=f"{n}{m} の題", keywords=f"{n}{m}", body=f"**要点**: {n}{m}。[^{n}{m}]")) for m in "ab"]
+                tokens = [a.review(r) for r in replies]
+                with crowd(99):
+                    self.assertState(a.approve(replies[0], tokens[0]), "pending")
+                self.retry_now(a)
+                with crowd(most):
+                    told = self.assertState(a.wiki("submit") if n == "one" else a.approve(replies[1], tokens[1]), "published")
+                self.assertNotIn("まだ出せていない", told)
+                self.assertIn(f"wiki/common/{n}a.md", self.world.files())
+
 
 class OfflineTest(PublishCase):
     def test_it_is_sent_at_the_next_search(self) -> None:
@@ -447,6 +514,160 @@ class OfflineTest(PublishCase):
                 self.assertState(a.wiki("submit"), "published")
                 self.assertIn(f"wiki/common/{submit}.md", self.world.files())
 
+    def test_a_copy_broken_by_a_power_failure_is_made_again(self) -> None:
+        """出せなかった直後の、つなぎに行かない間でも、「まだ空」と答えない。写しの設定が壊れると、待っていても直らない。"""
+        for n, (name, left) in enumerate((("HEAD", b""), ("config", b"\0" * 300), ("config", b""), ("packed-refs", b"\0" * 300), (VIEW, b""), (VIEW, b"\0" * 41))):
+            with self.subTest(name=name, left=left):
+                a = self.world.pc("alice")
+                a.write(evidence(), page(f"common/p{n}", title=f"題 {n}{n}{n}", keywords=f"p{n}", body=f"**要点**: 公開した文 {n}。[^log]"))
+                reply = a.save(evidence("two"), page(f"common/q{n}", title=f"別 {n}{n}{n}", keywords=f"q{n}", description="別の話。", body="**要点**: 残った文。[^two]"))
+                token = a.review(reply)
+                with mock.patch.object(Repo, "push", return_value="通信できない"):
+                    self.assertState(a.approve(reply, token), "pending")
+                (a.repo.git_dir / name).write_bytes(left)
+                self.assertIn(f"公開した文 {n}", a.wiki("show", f"common/p{n}"))
+                self.retry_now(a)
+                a.wiki("search", "x")
+                self.assertEqual(a.outbox(), [])
+                self.assertIn(f"wiki/common/q{n}.md", self.world.files())
+        # 取り込んだばかりで、つなぎに行かない間も同じ
+        a.fetch_interval = self.config["fetch_interval_seconds"]
+        a.wiki("search", "x")
+        (a.repo.git_dir / "HEAD").write_bytes(b"")
+        self.assertIn(f"公開した文 {n}", a.wiki("show", f"common/p{n}"))
+
+    def test_a_broken_copy_is_not_an_empty_wiki(self) -> None:
+        """作り直せない間も「まだ空」とは答えない。つながらなかった直後は、つなぎにも行かない。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        a.fetch_interval = self.config["fetch_interval_seconds"]
+        (a.repo.git_dir / "HEAD").write_bytes(b"")
+        with file_lock(a.repo.dir / "lock", 1), mock.patch.object(repo_module, "file_lock", lambda path, timeout, real=file_lock: real(path, 0.2)):  # ほかの AI が、作り直している
+            self.assertIn("まだ取り込めていない", a.wiki("search", "LNK2019"))
+        self.offline(True)
+        self.assertIn("まだ取り込めていない", a.wiki("search", "LNK2019"))
+        with mock.patch.object(Repo, "sync", side_effect=AssertionError("つなぎに行った")):
+            self.assertIn("まだ取り込めていない", a.wiki("search", "LNK2019"))
+        self.offline(False)
+        self.retry_now(a)
+        self.assertIn("common/build/foo", a.wiki("search", "LNK2019"))
+
+    def test_a_copy_that_cannot_be_read_for_a_moment(self) -> None:
+        """別のセッションが写しを入れ替える一瞬や、PC のメモリが足りないときは、git が動かない。「まだ空」とも「そのページは無い」とも答えない。"""
+        a, real = self.world.pc("alice"), repo_module.run_git
+        a.write(evidence(), page())
+        for times in (1, 2):  # 続けて 2 回なら、読み直してもだめ
+            for skip in range(20):
+                asked: list[int] = []
+
+                def run_git(args, *rest, **kwargs):
+                    args = list(args)
+                    if args[-1].startswith(MAIN) and "rev-parse" in args:
+                        asked.append(1)
+                        if skip < len(asked) <= skip + times:
+                            return Done(128, b"", b"fatal: not a git repository")
+                    return real(args, *rest, **kwargs)
+
+                with self.subTest(times=times, skip=skip), mock.patch.object(repo_module, "run_git", run_git), mock.patch.object(repo_module.time, "sleep"):
+                    for args, right in ((("show", "common/build/foo"), "bar.lib が要る"), (("guide", "ingest"), "書いてよい")):
+                        got = a.wiki(*args)
+                        self.assertTrue(right in got or times > 1 and "まだ取り込めていない" in got, got)
+                        self.assertNotIn("まだ空", got)
+                if len(asked) <= skip:
+                    break
+            self.assertGreater(skip, 3)
+        # 出すときに読めなかったものも、残しておいて後で出す
+        reply = a.save(evidence("two"), page("common/two", title="別の題", keywords="two", description="別の話。", body="**要点**: 別。[^two]"))
+        token, tip, already_in, blind = a.review(reply), Repo.tip, publish_module._already_in, []
+        with (mock.patch.object(publish_module, "_already_in", lambda *args: (already_in(*args), blind.append(1))[0]),
+              mock.patch.object(Repo, "tip", lambda repo: None if blind and blind.pop() else tip(repo))):
+            self.assertIn("まだ取り込めていない", self.assertState(a.approve(reply, token), "pending"))
+        self.retry_now(a)
+        a.wiki("search", "x")
+        self.assertIn("wiki/common/two.md", self.world.files())
+
+    def tear(self, pc) -> None:
+        """写しの pack を全部、途中で切れた形にする。"""
+        for file in (pc.repo.git_dir / "objects/pack").glob("*.pack"):
+            file.chmod(0o600)
+            file.write_bytes(file.read_bytes()[:20])
+
+    def test_sessions_wait_for_the_one_that_mends_the_copy(self) -> None:
+        """壊れた写しを、いくつものセッションが同時に使う。1 つが作り直す間、ほかは待ち、もう一度は作り直さない。"""
+        a, lock, waits = self.world.pc("alice"), Repo.lock, []
+        a.write(evidence(), page())
+        self.tear(a)
+
+        def mended(repo: Repo, timeout: float = 90):
+            if not waits:
+                waits.append(timeout)
+                a.repo.sync()  # 待つ間に、別のセッションが作り直した
+            return lock(repo, timeout)
+
+        with mock.patch.object(Repo, "lock", mended), mock.patch.object(Repo, "_clone", autospec=True, side_effect=Repo._clone) as clone:
+            self.assertIn("common/build/foo", a.wiki("search", "LNK2019"))
+        self.assertEqual(clone.call_count, 1)
+        self.assertGreater(waits[0], 10)  # 作り直すのは、3 秒では終わらないことがある
+
+    def test_the_reviewer_can_read_after_the_copy_broke(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        reply = a.save(evidence("two"), page("common/two", title="別の題", keywords="two", description="別の話。", body="**要点**: 別。[^two]"))
+        self.tear(a)
+        self.assertIn("審査する束", a.wiki("packet", reply.id))
+
+    def test_unsent_changes_do_not_hide_the_published_pages(self) -> None:
+        """先端の印が壊れ、つながらない。未公開の分だけを空の所に重ねて、公開済みのページを「無い」と答えない。"""
+        a, real = self.world.pc("alice"), publish_module.refresh_view
+        a.write(evidence(), page())
+        a.fetch_interval = self.config["fetch_interval_seconds"]
+        reply = a.save(evidence("two"), page("common/two", title="別の題", keywords="two", description="別の話。", body="**要点**: 別。[^two]"))
+        token = a.review(reply)
+
+        def blind(*args) -> None:
+            with mock.patch.object(Repo, "tip", return_value=None):
+                real(*args)
+
+        with mock.patch.object(Repo, "push", return_value="通信できない"), mock.patch.object(publish_module, "refresh_view", blind):
+            self.assertState(a.approve(reply, token), "pending")
+        self.assertIn("common/two", a.wiki("search", "two"))  # 重ねられなかった分は、次のコマンドがすぐに重ねる
+        (a.repo.git_dir / MAIN).write_bytes(b"")
+        self.offline(True)
+        self.retry_now(a)
+        for _ in range(2):
+            self.assertIn("common/build/foo", a.wiki("search", "LNK2019"))
+        self.offline(False)
+        self.retry_now(a)
+        a.wiki("search", "x")
+        self.assertIn("wiki/common/two.md", self.world.files())
+
+    def test_others_are_seen_again_after_being_offline_once(self) -> None:
+        """つながらなかった印は、つながったら消す。残ると、push だけが断られた後にも、取り込みまで休んでしまう。"""
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        reply = a.save(evidence(), page())
+        self.offline(True)
+        a.wiki("search", "x")
+        self.offline(False)
+        self.retry_now(a)
+        with mock.patch.object(Repo, "push", return_value="! [remote rejected] (declined)"):
+            self.assertState(a.approve(reply), "pending")
+        b.write(evidence(), page("common/other", title="別の話", keywords="zebra", description="別の話。", body="**要点**: 別。[^log]"))
+        self.assertIn("common/other", a.wiki("search", "zebra"))
+
+    def test_cut_off_while_sending(self) -> None:
+        """出している途中でつながらなくなったら、その後しばらくは、取り込むのも休む。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        reply = a.save(evidence("two"), page("common/two", title="別の題", keywords="two", description="別の話。", body="**要点**: 別。[^two]"))
+        token = a.review(reply)
+        with mock.patch.object(Repo, "push", lambda repo, commit: self.offline(True) or "つながらない"):
+            self.assertState(a.approve(reply, token), "pending")
+        with mock.patch.object(Repo, "sync", side_effect=AssertionError("つなぎに行った")):
+            self.assertIn("common/build/foo", a.wiki("search", "LNK2019"))
+        self.offline(False)
+        self.retry_now(a)
+        self.assertIn("前に出せなかった分を出した", a.wiki("search", "x"))
+
     def test_a_broken_page_that_is_not_published_yet(self) -> None:
         """手元だけのものは、取り寄せられない。写しを作り直し、次に読むときに重ね直す。"""
         a = self.world.pc("alice", submit="manual")
@@ -455,6 +676,7 @@ class OfflineTest(PublishCase):
         file = a.repo.git_dir / "objects" / oid[:2] / oid[2:]
         file.chmod(0o600)
         file.write_bytes(b"")
+        a.repo.update_state(unsynced=True, retry_after=time.time() + 100)  # つながらなかった直後でも。作り直せたなら、もうつながっている
         a.wiki("show", "common/build/foo")
         self.assertIn("bar.lib が要る", a.wiki("show", "common/build/foo"))
 
@@ -1111,9 +1333,24 @@ class RefusedTest(PublishCase):
             self.assertIn("push が通らなかった", self.assertState(a.approve(bad), "pending"))
             self.assertEqual(len(tried), 2)
             self.retry_now(a)
-            self.assertState(a.approve(good), "published")
+            told = self.assertState(a.approve(good), "published")
+        self.assertIn("下書きに戻した: common/bad", told)
+        self.assertNotIn("この PC に残してある", told)  # 始めに試したときの知らせは、もう古い
         self.assertLessEqual(len(tried), 7)  # 前は、先を越されたと取り違えて、毎回 push_attempts の回数まで出し直していた
         self.assertIn(f"{bad.id}(errors): common/bad — サーバーが受け取らなかった", a.wiki("status"))
+
+    def test_what_came_back_before_the_new_one_went_out_is_told(self) -> None:
+        """下書きに戻った知らせは 1 回しか出ない。その後に今回の分を出し終えても、消さない。"""
+        a, real = self.world.pc("alice"), Repo.push
+        for name, body in (("bad", "NGWORD"), ("good", "> ok")):
+            reply = a.save(evidence(body=body), page(f"common/{name}", title=f"{name} の話", keywords=name, description=f"{name}。"))
+            with mock.patch.object(Repo, "push", return_value="通信できない"):
+                self.assertState(a.approve(reply), "pending")
+        own = a.save(evidence("own"), page("common/own", title="今回の分", keywords="own", description="今回。", body="**要点**: 今回。[^own]"))
+        token = a.review(own)
+        self.retry_now(a)
+        with mock.patch.object(Repo, "push", lambda repo, commit: "! [remote rejected] (declined)" if "NGWORD" in repo.git("log", "-p", f"{repo.tip()}..{commit}").text() else real(repo, commit)):
+            self.assertIn("下書きに戻した: common/bad", self.assertState(a.approve(own, token), "published"))
 
     def test_losing_by_a_moment_is_a_race(self) -> None:
         """GitHub は、少しの差で負けた push を [remote rejected] (cannot lock ref …) と返す。取り込んでも先端が同じに見えることがある。"""

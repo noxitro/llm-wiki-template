@@ -22,7 +22,7 @@ from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark,
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import (Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, layers_of, left_on_pc, names_of, publish, read_base, refresh_view, refused_hint,
-                      why_returned, withdraw)
+                      settle, why_returned, withdraw)
 from .repo import Busy, Repo, Tree, is_page
 from .search import similar
 from .session import Session
@@ -593,6 +593,7 @@ def _summary(change: dict, outcome: Outcome) -> list[str]:
 
 
 def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Reply:
+    settle(session.notes, result)
     session.notes += result.notes(skip=change["id"])
     for returned, outcome, problems in result.returned:
         if returned["id"] == change["id"]:
@@ -630,6 +631,7 @@ def submit(session: Session) -> Reply:
     for change, outcome in result.published:
         lines += _summary(change, outcome)
     back = [f"- {change['draft']['id']}: {names_of(change)} — {one_line(why_returned(outcome, problems))}" for change, outcome, problems in result.returned]
+    settle(session.notes, result)
     session.notes += result.troubles()
     if back:
         return Reply("conflict", ["次の分は、今のページに合わなかったので、公開せずに下書きに戻した。1 件ずつ、`save --id <番号>` で中身を読み、直して渡し直す。", "", *back, *(["", "出せた分:", *lines] if lines else [])])

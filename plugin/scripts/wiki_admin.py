@@ -21,10 +21,9 @@ from llm_wiki import pages, setup  # noqa: E402
 from llm_wiki.common import BUNDLE, PAGE_REPO_DIR, WikiError, format_time, is_evidence, load_config, now, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
 from llm_wiki.frontmatter import Doc, YamlError, text_of  # noqa: E402
 from llm_wiki.output import emit, setup_streams  # noqa: E402
-from llm_wiki.publish import RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, refresh, sources_of, why_returned, withdraw  # noqa: E402
+from llm_wiki.publish import NOT_FETCHED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, refresh, settle, sources_of, why_returned, withdraw  # noqa: E402
 from llm_wiki.repo import Busy, Repo, Tree, check_url, run_git, ssh_env, wiki_key  # noqa: E402
 from llm_wiki.save import drafts_with  # noqa: E402
-from llm_wiki.session import NOT_FETCHED  # noqa: E402
 
 DRY = "まだ何も変えていない。人に見せて、よければ同じコマンドに `--yes` を付けて動かす。"
 
@@ -60,14 +59,14 @@ def _open(url: str, person: dict, notes: list[str], send: bool = True) -> tuple[
         notes += refresh(repo, load_config(), now(), send=send and setup.registered(person, url) is not None, latest=True)
         if not send and any(not c.get("held") for c in Outbox(repo).load()):  # 人に見せている間に、wiki.py のついでに、取り消すはずの書き込みを出してしまわない
             repo.update_state(retry_after=time.time() + RETRY_SECONDS)
+        if repo.unsure() and not repo.tip():  # 公開済みかどうかが分からないまま、「無い」「公開していない」と答えない
+            raise WikiError(NOT_FETCHED, state="git_error")
         return repo, Tree(repo, repo.view())
 
 
 def _started(repo: Repo, tree: Tree) -> Tree:
     """scope を選ぶのも足すのも、最初の中身(init-wiki)の後にする。"""
     if f"{BUNDLE}/index.md" not in tree:
-        if repo.unfetched():
-            raise WikiError(NOT_FETCHED, state="git_error")
         raise WikiError("wiki のリポジトリに、最初の中身がまだ無い。先に init-wiki で入れる", state="not_set_up")
     return tree
 
@@ -77,12 +76,13 @@ def _unsent(repo: Repo, path: str) -> str:
     return "" if tip and path in Tree(repo, tip) else "。ただし、まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
 
 
-def _publish(repo: Repo, person: dict, *ops: dict, done: str = "公開した") -> str:
+def _publish(repo: Repo, person: dict, notes: list[str], *ops: dict, done: str = "公開した") -> str:
     if not person.get("user") or setup.registered(person, repo.url) is None:
         raise WikiError("先に setup-user で、この wiki を登録する")
     moment = now()
     change = {"id": f"{moment:%Y%m%d%H%M%S}-admin{secrets.token_hex(3)}", "by": "llm-wiki/wiki_admin", "user": person["user"], "email": person["email"], "at": format_time(moment), "evidence": [], "ops": list(ops)}
     result = publish(repo, load_config(), moment, own=change)
+    settle(notes, result)
     others = "".join(f"\n- {n}" for n in result.notes(skip=change["id"]))  # できなかったときも、ほかの書き込みがどうなったかは伝える
     for _, outcome, problems in result.returned:
         raise WikiError(f"できなかった: {why_returned(outcome, problems)}{others}")
@@ -93,8 +93,7 @@ def _publish(repo: Repo, person: dict, *ops: dict, done: str = "公開した") -
         later = "まだ消せていない(公開されたまま)。後で自動では消えないので、出せるようになったら、もう一度 `purge` を行う(もう消えていることもある。ページなら「無い」と出る)" if ops[0]["op"] == "purge" else \
             "まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
         raise WikiError(f"{later}。理由: {result.pending}{others}")
-    notes = [n for c, o in result.published if c["id"] == change["id"] for n in o.notes]
-    return "\n".join([f"{done}({repo.url})", *notes]) + others
+    return "\n".join([f"{done}({repo.url})", *(n for c, o in result.published if c["id"] == change["id"] for n in o.notes)]) + others
 
 
 def _switched(wikis: list[str], added: list[str], manual: bool, yes: bool) -> list[str]:
@@ -143,7 +142,7 @@ def _purge_unpublished(url: str, person: dict, name: str, yes: bool, notes: list
         plan = [*([f"{page_path(name)}: まだ公開していない書き込み({' / '.join(map(names_of, dropped))})を、公開せずに取り消す"] if dropped else []),
                 *([f"{page_path(name)}: {'これを引用している' if citing else '別のページも書いている'}、まだ公開していない書き込み({' / '.join(map(names_of, kept))})は、下書きに戻す"] if kept else []), *left,
                 *([f"この上に重ねて書いた分は、公開せずに下書きに戻す: {' / '.join(map(names_of, above))}"] if above else []),
-                *(["`--yes` で動かすまで、`wiki.py` の `show` や `search` は使わない(使うと、この書き込みが先に公開されることがある)"] if any(c.get("draft") and not c.get("held") for c in changes) else [])]
+                *(["`--yes` で動かすまで、`wiki.py` は使わず、ほかの AI にもこの wiki に書かせない(この書き込みが、先に公開されることがある)"] if any(c.get("draft") and not c.get("held") for c in changes) else [])]
         if published:  # 公開済みの分をどう消すかは、この後の下見に出る
             notes += [*plan, "公開済みのファイルも消す。履歴には残る"]
             return None
@@ -248,7 +247,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         new = [f for f in files if f not in tree]
         if not args.yes:
             return "\n".join([f"{url} の {repo.branch} に、次のファイルを push する:", *(f"- {f}" for f in new), "", DRY])
-        return _publish(repo, person, {"op": "init", "path": BUNDLE, "files": files})
+        return _publish(repo, person, notes, {"op": "init", "path": BUNDLE, "files": files})
     if args.command == "add-scope":
         setup.check_scope_name(args.name, load_config()["max_name_length"])
         if f"{BUNDLE}/{args.name}/.gitkeep" in _started(repo, tree):
@@ -256,7 +255,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         description = " ".join(args.description.split())
         if not args.yes:
             return "\n".join([f"{url} に scope `{args.name}`({description})を足す。この名前は、wiki を読める人全員に見える。", "", DRY])
-        return _publish(repo, person, {"op": "scope", "path": f"{BUNDLE}/{args.name}/.gitkeep", "name": args.name, "description": description, "needs": layers_of(tree).get(f"{BUNDLE}/index.md", [])})
+        return _publish(repo, person, notes, {"op": "scope", "path": f"{BUNDLE}/{args.name}/.gitkeep", "name": args.name, "description": description, "needs": layers_of(tree).get(f"{BUNDLE}/index.md", [])})
     main = Tree(repo, repo.tip())  # 消すのは公開済みの分。未公開の分を重ねて見ると、案内だけのページも、残る根拠も違ってくる
     path = next((p for p in main.paths() if visible(p) in (args.path, name)), page_path(name))
     if path not in main:
@@ -270,7 +269,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         return "\n".join([f"wiki: {url}", f"{visible(path)}: {what}", *([f"このページへの案内だけのページも、一緒に消す: {', '.join(map(short, guides))}"] if guides else []),
                           *([f"リンクが切れるページ: {', '.join(map(short, linking))}(消した後に、wiki-ingest スキルでリンクを直す)"] if linking else []), kept, "", DRY])
     also = f"このページへの案内だけのページも、一緒に消した: {', '.join(map(short, guides))}\n" if guides else ""  # 下見の後に増えていることがある
-    return _publish(repo, person, *({"op": "purge", "path": p} for p in (path, *guides)), done="消した") + "\n" + also + kept
+    return _publish(repo, person, notes, *({"op": "purge", "path": p} for p in (path, *guides)), done="消した") + "\n" + also + kept
 
 
 def parser() -> argparse.ArgumentParser:

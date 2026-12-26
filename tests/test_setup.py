@@ -65,6 +65,29 @@ class EmptyTest(WikiTest):
             with self.subTest(args=args):
                 self.assertIn("まだ取り込めていない", self.assertState(a.admin(*args), "git_error"))
 
+    def test_a_default_branch_that_is_not_there_is_not_an_empty_wiki(self) -> None:
+        self.world.start()
+        git("symbolic-ref", "HEAD", "refs/heads/gone", cwd=self.world.remote)
+        a = self.world.pc("alice")
+        a.fetch_interval = 20
+        got = a.wiki("search", "x")
+        self.assertIn("無いブランチを指している", got)
+        self.assertNotIn("まだ空", got)
+
+    def test_refused_first_contents_are_not_sent_at_every_search(self) -> None:
+        a = self.world.pc("alice")
+        with mock.patch.object(Repo, "push", return_value="! [remote rejected] main -> main (pre-receive hook declined)") as push:
+            self.assertIn("push が通らなかった", a.admin("init-wiki", "--yes"))
+            push.reset_mock()
+            self.assertIn("まだ空", a.wiki("search", "x"))
+            a.fetch_interval = 20
+            with mock.patch.object(Repo, "sync", side_effect=AssertionError("取り込み直した")):
+                self.assertIn("まだ空", a.wiki("search", "x"))
+            push.assert_not_called()
+            a.repo.update_state(retry_after=0)
+            self.assertIn("まだ空", a.wiki("search", "x"))
+            push.assert_called()
+
     def test_only_a_readme_is_still_empty(self) -> None:
         self.world.seed({"README.md": "# 見出しだけ\n"})
         a = self.world.pc("alice")
@@ -470,8 +493,38 @@ class PurgeTest(WikiTest):
         self.pending(a, page("common/bar", title="bar", keywords="bar", body=f"**要点**: 消したい文。[^{stem}]"))
         self.assertIn(f"そのまま残る、このページの根拠: raw/2026/12/22/{stem}(", a.admin("purge", "common/bar"))
         a.wiki("show", f"raw/2026/12/22/{stem}")
+        (a.repo.git_dir / "HEAD").write_bytes(b"")  # その間に写しが壊れて、作り直しても
+        for _ in range(2):
+            self.assertIn("common/build/foo", a.wiki("search", "LNK2019"))
         self.assertIn("どこにも公開していない", a.admin("purge", "common/bar", "--yes"))
         self.assertNotIn("消したい文", git("log", "-p", "--all", cwd=self.world.remote))
+
+    def test_a_search_that_was_waiting_does_not_publish_what_goes(self) -> None:
+        """下見が取り込んでいる間に、別の AI が検索を始めている。下見の後に順番が来ても、出さない。"""
+        a, lock = self.world.pc("alice"), Repo.lock
+        self.pending(a, evidence(), page(body="**要点**: 消したい文。[^log]"))
+
+        def shown(repo: Repo, timeout: float = 90):
+            with mock.patch.object(Repo, "lock", lock):
+                self.assertIn("公開せずに取り消す", a.admin("purge", "common/build/foo"))
+            return lock(repo, timeout)
+
+        with mock.patch.object(Repo, "lock", shown):
+            a.wiki("search", "LNK2019")
+        self.assertIn("どこにも公開していない", a.admin("purge", "common/build/foo", "--yes"))
+        self.assertNotIn("消したい文", git("log", "-p", "--all", cwd=self.world.remote))
+
+    def test_nothing_is_claimed_while_the_copy_cannot_be_read(self) -> None:
+        """写しが壊れて、つながらない。公開済みのページを「無い」「どこにも公開していない」と答えない。"""
+        a = self.world.pc("alice", submit="manual")
+        self.world.pc("bob").write(evidence(), page())
+        self.assertState(a.save(evidence("chk", "> build\nもう一度"), section("verify", "common/build/foo", base=a.base("common/build/foo"), evidence="chk")), "queued")
+        (a.repo.git_dir / "HEAD").write_bytes(b"")
+        self.world.remote.rename(self.world.dir / "gone")
+        for command in (("purge", "common/build/foo"), ("purge", "common/build/foo", "--yes"), ("init-wiki",), ("scopes",)):
+            self.assertIn("まだ取り込めていない", self.assertState(a.admin(*command), "git_error"))
+        self.assertIn("まだ取り込めていない", a.wiki("history"))
+        self.assertEqual(len(a.outbox()), 1)
 
     def test_a_copy_that_waits_is_not_published_by_the_removal(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")

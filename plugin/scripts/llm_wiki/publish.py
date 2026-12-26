@@ -23,6 +23,8 @@ from .repo import Busy, Repo, Tree, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
 RETRY_SECONDS = 120
+# 探す・読むついでに出すときに、続けて試す回数の上限。急がないので、混んでいるときに、探す人を長く待たせない
+QUICK_ATTEMPTS = 2
 # 先を越されたときの返事。GitHub は、少しの差で負けると [remote rejected] (cannot lock ref …) と返す(実測)
 _RACE_RE = re.compile(r"\[rejected\]|cannot lock ref|failed to update ref|failed to lock|incorrect old value|reference already exists")
 # 手元だけのコミットに書く、ページごとの、重なっている未公開の書き込み
@@ -32,6 +34,7 @@ _CHANGE_ID = r"[0-9]{14}-[0-9a-z]{8,12}"
 _BASE_RE = re.compile(r"^(u?)([0-9a-f]{40}(?:[0-9a-f]{24})?)((?:\+" + _CHANGE_ID + ")*)$")
 OUTDATED = "プラグインが古いので、この wiki には書けない。人に、プラグインの更新を頼む"
 EMPTY = "wiki がまだ空。先に、人が wiki-setup スキルで最初の中身を作る"
+NOT_FETCHED = "この PC には、wiki の中身をまだ取り込めていない(空なのかどうかは分からない)。つながるときに、もう一度動かす"
 
 
 def not_started(tree: Tree) -> bool:
@@ -160,6 +163,10 @@ def names_of(change: dict) -> str:
     return ", ".join(dict.fromkeys(map(_name, change["ops"])))
 
 
+class Unsent(str):
+    """出せずに残っている、という知らせ。後で全部を出し終えたら、もう古いので外す(settle)。"""
+
+
 class Result:
     def __init__(self) -> None:
         self.published: list[tuple[dict, Outcome]] = []
@@ -191,14 +198,14 @@ class Result:
         back = [f"前に出せなかった書き込みが、今のページに合わなくなっていたので、公開せずに{'下書きに戻した' if c.get('draft') else 'やめた'}({one_line(reason)})。"
                 + (f"wiki-ingest スキルで `save --id {c['draft']['id']}` を動かして、続きを直す" if c.get("draft") else "")
                 for c, reason in self.put_back if c["id"] != skip]
-        rows = [(c, reason, "下書きに戻した") for c, reason in self.refused] + [(c, reason, "この PC に残してある") for c, reason in self.stuck]
-        same: dict[tuple[str, str], list[dict]] = {}
-        for change, reason, what in rows:
+        rows = [(c, reason, str, "下書きに戻した") for c, reason in self.refused] + [(c, reason, Unsent, "この PC に残してある") for c, reason in self.stuck]
+        same: dict[tuple[str, type[str], str], list[dict]] = {}
+        for change, reason, kind, what in rows:
             if change["id"] != skip:
-                same.setdefault((one_line(reason), what), []).append(change)
+                same.setdefault((one_line(reason), kind, what), []).append(change)
         # 権限が無いときなどは、たまった分が全部同じ理由になる。1 行にまとめる
-        return back + [f"push が通らない書き込みがあり、{what}: {names_of(found[0])}{f' など {len(found)} 件' if len(found) > 1 else ''}(理由: {reason})。"
-                       + (refused_hint(found[0]) if len(found) == 1 else "人に伝える。どれのことかは `status` に出る") for (reason, what), found in same.items()]
+        return back + [kind(f"push が通らない書き込みがあり、{what}: {names_of(found[0])}{f' など {len(found)} 件' if len(found) > 1 else ''}(理由: {reason})。"
+                            + (refused_hint(found[0]) if len(found) == 1 else "人に伝える。どれのことかは `status` に出る")) for (reason, kind, what), found in same.items()]
 
 
 def refused_hint(change: dict) -> str:
@@ -326,7 +333,7 @@ def publish(repo: Repo, config: dict, now: datetime, own: dict | None = None, he
         if own and not result.has(own):
             outbox.save(own)
         # まだ空なだけなら、つながってはいるので、待たずに次も見る
-        repo.update_state(retry_after=time.time() + RETRY_SECONDS if result.pending not in ("", EMPTY) else 0, unsynced=bool(problem))
+        repo.update_state(retry_after=time.time() + RETRY_SECONDS if result.pending not in ("", EMPTY) else 0)
         refresh_view(repo, config, now)
     return result
 
@@ -366,7 +373,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
         if not_started(tree):  # 空で作り直されたリポジトリに、残っていた書き込みを、最初の中身より先に入れない
             batch = [c for c in batch if c["ops"][0]["op"] == "init"]
             if not batch:
-                result.pending = EMPTY
+                result.pending = NOT_FETCHED if tip is None and repo.unsure() else EMPTY
                 break
         if one_by_one or _removes(batch[0]):
             batch = batch[:1]
@@ -396,20 +403,23 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
                 outbox.save(change)
             reason = repo.push(tree.commit)
             if reason:
+                beaten = bool(_RACE_RE.search(reason))  # 先を越された。取り込んで、当て直す
+                races += beaten
+                if beaten and races < config["push_attempts"]:  # 取り込む前に休む。取り込んだ後に休むと、その間に、また先を越される
+                    time.sleep(random.uniform(0.1, 0.5) * min(2 ** races, 12))
                 problem = repo.sync()
                 if problem:
                     result.pending = problem
                     break
+                if beaten:
+                    if races < config["push_attempts"]:
+                        continue
+                    result.pending = "同時に書いている人が多く、順番が来なかった"
+                    break
                 # サーバーが別の理由を付けて断ったのに、その間にほかの人が書いただけで「先を越された」と取り違えない。
                 # 知らない言い方の「先を越された」かもしれないので、1 回だけは当て直す
-                unsure = repo.tip() != tip and "[remote rejected]" in reason and not doubted
-                if _RACE_RE.search(reason) or unsure:  # 先を越された。取り込んで、当て直す
-                    doubted = doubted or not _RACE_RE.search(reason)
-                    races += 1
-                    if races >= config["push_attempts"]:
-                        result.pending = "同時に書いている人が多く、順番が来なかった"
-                        break
-                    time.sleep(random.uniform(0.1, 0.5) * min(2 ** races, 12))
+                if repo.tip() != tip and "[remote rejected]" in reason and not doubted:
+                    doubted = True
                 elif len(made) > 1:
                     one_by_one = True  # どれが断られたのかを、1 件ずつ出して確かめる
                 else:
@@ -487,6 +497,9 @@ def back_notes(back: list[dict]) -> list[str]:
 def refresh_view(repo: Repo, config: dict, now: datetime) -> None:
     """読む位置を、最新の main に、まだ出していない変更を重ねたものにする(ロックの中で呼ぶ)。"""
     changes, tip = Outbox(repo).load(), repo.tip()
+    if tip is None and repo.unsure():  # 先端が読めない。空の木に重ねると、公開済みのページが「無い」ことになる
+        repo.update_state(view="", fetched=0)  # 次のコマンドが、取り込んで重ね直す
+        return
     key = hashlib.sha256(json.dumps([tip, [c["id"] for c in changes]]).encode()).hexdigest()
     if repo.state().get("view") == key and (not changes or repo.view() != tip):  # 重ねたコミットが壊れて読めないときは、重ね直す
         return
@@ -554,6 +567,11 @@ def is_published(repo: Repo, number: str) -> bool:
                 and repo.log("-n1", "--format=%H", "--extended-regexp", f"--grep=^Wiki-Change: ([0-9]+-)?{number}$", tip).strip())
 
 
+def _resting(repo: Repo) -> bool:
+    """少し前に出せなかったので、休んでいる。時計が戻った PC で、いつまでも待ち続けない。"""
+    return 0 < float(repo.state().get("retry_after") or 0) - time.time() <= RETRY_SECONDS
+
+
 def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = False) -> list[str]:
     """探す・読む前に、最新を取り込み、出せていなかった分を出す。待たせないよう、だめなら手元の分で続ける。
 
@@ -561,28 +579,36 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
     latest なら、少し前に取り込んだばかりでも、もう一度取り込む。できなければ、いつも知らせる。
     """
     repo.ensure_clone()
-    state = repo.state()
-    waiting = send and any(not c.get("held") for c in Outbox(repo).load())
-    # 時計が戻った PC で、いつまでも待ち続けない
-    if 0 < float(state.get("retry_after") or 0) - time.time() <= RETRY_SECONDS:
-        return ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest and state.get("unsynced") else []
-    if not latest and repo.fresh(config["fetch_interval_seconds"]) and not waiting:
+    resting = _resting(repo)
+    if resting and repo.state().get("unsynced"):  # つながらなかった直後は、取り込むのも休む
+        return ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest else []
+    # つながるのに出せなかった直後は、出すのだけを休む。取り込みまで休むと、古い中身で答えたり、同じ話題のページを重ねて書いたりする
+    waiting = send and not resting and any(not c.get("held") for c in Outbox(repo).load())
+    # 先端が読めなければ、間を空けずに取り込む。写しが壊れているなら、そこで作り直される
+    if not latest and not waiting and repo.fresh(config["fetch_interval_seconds"]) and (repo.tip() or not repo.unsure()):
         return []
     notes: list[str] = []
     try:
-        with repo.lock(timeout=3):
-            if waiting:
-                result = publish(repo, config, now)
+        with repo.lock(timeout=30 if repo.torn() else 3):  # 写しが壊れていれば、別のセッションが作り直すのを待つ
+            if waiting and not _resting(repo):  # ロックを待つ間に、purge の下見が、出すのを止めていることがある
+                result = publish(repo, config if latest else {**config, "push_attempts": min(config["push_attempts"], QUICK_ATTEMPTS)}, now)
                 notes += result.notes()
                 problem = "" if result.synced else result.pending
                 if result.synced and result.pending and not result.stuck:
-                    notes.append(f"まだ出せていない書き込みがある: {result.pending}")
+                    notes.append(Unsent(f"まだ出せていない書き込みがある: {result.pending}"))
             else:
                 problem = repo.sync()
-                repo.update_state(retry_after=time.time() + RETRY_SECONDS if problem else 0, unsynced=bool(problem))
+                if problem:  # 取り込めたときも、出すのを休んでいる間なら、その残りは変えない
+                    repo.update_state(retry_after=time.time() + RETRY_SECONDS)
                 refresh_view(repo, config, now)
             if problem:
                 notes.append(f"最新を取り込めないので、手元にある分で答える: {problem.splitlines()[-1]}")
     except Busy:
         notes += ["この PC で、ほかの AI が書いているので、最新を取り込まずに、手元にある分を読んだ"] if latest else []
     return notes
+
+
+def settle(notes: list[str], result: Result) -> None:
+    """refresh の後に、全部を出し終えた。その時の、出せずに残っているという知らせは、もう古いので外す。"""
+    if not result.pending:
+        notes[:] = [n for n in notes if not isinstance(n, Unsent)]

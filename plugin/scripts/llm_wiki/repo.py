@@ -376,6 +376,7 @@ class Repo:
         self.state_file = self.dir / "state.json"
         self.outbox = self.dir / "outbox"
         self._locked = False
+        self._torn: bool | None = None  # まだ見ていない
 
     # -- 手元の状態
 
@@ -421,6 +422,8 @@ class Repo:
     def _clone(self) -> None:
         """写しを作る。今の写しがあれば、新しい方ができてから入れ替える(途中で通信が切れても、今の写しで読める)。"""
         check_git_version()
+        # 相手が返事をしないと、写しを作るのは何分も待つ。先に、短く確かめる
+        run_git(["ls-remote", "--", self.url, "HEAD"], cwd=self.dir, env=ssh_env(self.url), timeout=30)
         for left in self.dir.glob("clone-*"):
             shutil.rmtree(left, onerror=_force_remove)
         tmp = Path(tempfile.mkdtemp(prefix="clone-", dir=self.dir))
@@ -439,7 +442,9 @@ class Repo:
                 if old.exists():
                     _rename(old, self.git_dir)
                 raise
-            self.update_state(branch=branch, fetched=time.time(), view="", url=self.url)
+            self._torn = None
+            # 先端が無くても、空とは決めない(既定ブランチの指す先が無いだけのことがある)。空かどうかは、sync が確かめる
+            self.update_state(branch=branch, fetched=time.time(), empty=False, view="", url=self.url)
         finally:
             shutil.rmtree(tmp, onerror=_force_remove)
 
@@ -448,18 +453,44 @@ class Repo:
         """既定ブランチの名前(最後に確かめた時のもの)。"""
         return self.state().get("branch") or self.git("symbolic-ref", "--short", "HEAD").text()
 
+    def torn(self) -> bool:
+        """pack が、電源断などで壊れている。
+
+        git は、壊れた pack の中のものを読むと、同じものの取り寄せを繰り返して、戻らないことがある(2.43 と 2.53 で実測)。git に読ませる前に見る。
+        """
+        if self._torn is None:
+            with suppress(OSError):  # Python 3.11 までは、探している間に別のセッションが写しを入れ替えると、エラーになる
+                self._torn = any(map(_torn, (self.git_dir / "objects/pack").glob("pack-*.idx")))
+        return bool(self._torn)
+
+    def _at(self, name: str) -> str:
+        """印(ref)の指すコミット。無ければ空。
+
+        git が 0 と 1 のほかを返すのは、無いのではなく、見られなかったとき(別のセッションが写しを入れ替える一瞬、PC のメモリ不足など)。
+        「まだ空」「そのページは無い」と取り違えないように、少し待って、もう一度だけ見る。
+        """
+        if self.torn():
+            return ""
+        for wait in (0, 0.3):
+            time.sleep(wait)
+            done = self.git("rev-parse", "--verify", "--quiet", name + "^{commit}", check=False)
+            if done.code in (0, 1):
+                break
+        return done.text()
+
     def tip(self) -> str | None:
         """既定ブランチの、手元で分かっている先端。まだ何も無いリポジトリなら None。"""
-        return self.git("rev-parse", "--verify", "--quiet", MAIN + "^{commit}", check=False).text() or None
+        return self._at(MAIN) or None
 
-    def unfetched(self) -> bool:
-        """手元に何も無いのに、最後の取り込みに失敗している。wiki が空なのかどうかは、分からない。"""
-        return self.tip() is None and bool(self.state().get("unsynced"))
+    def unsure(self) -> bool:
+        """先端が読めなくても、wiki がまだ空だとは言えない。最後の取り込みに失敗しているか、手元の写しが壊れている。"""
+        state = self.state()
+        return bool(state.get("unsynced") or not state.get("empty"))
 
     def view(self) -> str | None:
         """読む位置。まだ公開していない書き込みがあれば、それを重ねたもの。"""
         layered = any(self.outbox.glob("*.json"))
-        return (self.git("rev-parse", "--verify", "--quiet", VIEW + "^{commit}", check=False).text() if layered else "") or self.tip()
+        return (self._at(VIEW) if layered else "") or self.tip()
 
     def set_view(self, commit: str | None) -> None:
         """ロックの中で呼ぶ。"""
@@ -472,25 +503,40 @@ class Repo:
         """git が途中で落ちると、鍵のファイル(.lock)が残り、いつまでも書き換えられない。
 
         呼ぶのはロックの中なので、古い鍵は残りもの。新しいものは、裏で動く git の片付け(gc)が今使っているかもしれないので、消さない。
+        電源断で印の中身が壊れたときも、git は書き換えない。読めない印は、消してから書く。
         """
         if self.git("update-ref", name, commit, check=False).code:
             left = self.git_dir / f"{name}.lock"
             with suppress(OSError):
                 if abs(time.time() - left.stat().st_mtime) > LEFT_SECONDS:
                     left.unlink()
+            if self.git("rev-parse", "--verify", "--quiet", name, check=False).code:
+                with suppress(OSError):
+                    (self.git_dir / name).unlink()
             self.git("update-ref", name, commit)
 
     def sync(self) -> str | None:
         """最新を取り込む(ロックの中で呼ぶ)。取り込めなければ理由を返す(手元にある分で続けられる)。"""
+        problem = self._sync()
+        if problem:
+            self.update_state(unsynced=True)
+        return problem
+
+    def _sync(self) -> str | None:
+        if self._torn:
+            self._torn = None  # ロックを待つ間に、別のセッションが作り直しているかもしれない
+        if self.torn():
+            return self._remake()
         if self.state().get("url") != self.url:  # 写しを作った後で、登録した URL が変わった(https から ssh へ、など)
-            self.git("remote", "set-url", "origin", self.url)
+            if self.git("remote", "set-url", "origin", self.url, check=False).code:  # 写しの設定が壊れているか、途中で止まった git の鍵が残っている
+                return self._remake()
             self.update_state(url=self.url)
         try:
             listed = self.git("ls-remote", "--symref", "origin", "HEAD", "refs/heads/*", timeout=30, check=False)
+            if listed.code:
+                return self._remake() if self._unusable() else _tail(listed.error()) or "つながらない"
         except GitError as e:
             return e.stderr
-        if listed.code:
-            return _tail(listed.error()) or "つながらない"
         text = listed.text()
         branch = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", text, re.MULTILINE)
         tip = re.search(r"^([0-9a-f]{40,64})\s+HEAD$", text, re.MULTILINE)
@@ -507,8 +553,12 @@ class Repo:
             problem = self._remake()
             if problem:
                 return problem
-        self.update_state(fetched=time.time())
+        self.update_state(fetched=time.time(), empty=not tip, unsynced=False)
         return None
+
+    def _unusable(self) -> bool:
+        """電源断などで、写しの設定か印(ref)の一覧が壊れている。つながっていても git が相手に聞けず、待っていても直らない。"""
+        return self.git("config", "--get", "remote.origin.url", check=False).text() != self.url or bool(self.git("for-each-ref", "--format=%(refname)", check=False).code)
 
     def _remake(self) -> str | None:
         """手元の写しを、リモートから作り直す(ロックの中で呼ぶ)。未公開の分は outbox にあるので、無くならない。できなければ理由。"""
@@ -516,7 +566,9 @@ class Repo:
             self._clone()
         except (OSError, WikiError) as e:
             return str(e) or type(e).__name__
-        self.update_state(fetched=0, retry_after=0)  # 未公開の分を重ねたコミットは、手元だけのものなので無くなった。次のコマンドが、すぐに重ね直す
+        ssh_env.cache_clear()  # 壊れた設定からは、その人が決めた ssh を読めていない
+        # 未公開の分を重ねたコミットは、手元だけのものなので無くなった。次のコマンドが、すぐに重ね直す。出すのを休んでいる間なら、その残りは変えない
+        self.update_state(fetched=0, unsynced=False)
         return None
 
     def _fetch(self) -> str | None:
@@ -706,7 +758,11 @@ class Repo:
     def push(self, commit: str) -> str | None:
         """既定ブランチへ出す。出せなければ理由。先を越されたのか断られたのかは、呼んだ側が先端を見て決める。"""
         branch, tip = self.branch, self.tip()
-        if tip and self.git("merge-base", "--is-ancestor", tip, commit, check=False).code:  # 下の印は、上に積んでいないコミットだと、ほかの人の分を消して出せてしまう
+        # 下の印は、上に積んでいないコミットだと、ほかの人の分を消して出せてしまう
+        off = self.git("merge-base", "--is-ancestor", tip, commit, check=False).code if tip else 0
+        if off not in (0, 1):  # 手元の履歴が壊れていて、比べられない。作り直した写しに、当て直してもらう
+            self._remake()
+        if off:
             return "! [rejected] 手元の先端が、当てた後に進んだ"
         # PC の push 前の検査(フック)には、作業フォルダがある前提で書かれたものがある。検査が動くように、空のフォルダを渡す
         desk = self.dir / "worktree"
@@ -720,7 +776,7 @@ class Repo:
             return e.stderr or "終わらなかった"
         if not done.code:
             self._set_ref(MAIN, commit)
-            self.update_state(fetched=time.time())
+            self.update_state(fetched=time.time(), empty=False)
             return None
         lines = [ln.strip() for ln in (done.stdout + b"\n" + done.stderr).decode("utf-8", "replace").splitlines()]
         # 断られた印の行(`! <番号>:refs/heads/main [remote rejected] (…)`)は、サーバーの説明がどれだけ長くても残す。番号は毎回違うので、同じ理由をまとめられるように外す
@@ -739,6 +795,16 @@ def _tail(text: str) -> str:
     lines = [ln for ln in lines if ln not in _ALWAYS_SAID] or lines
     end = max((i for i, ln in enumerate(lines, 1) if ln.startswith(("fatal:", "error:"))), default=len(lines))
     return "\n".join(lines[max(end - 3, 0):end])
+
+
+def _torn(idx: Path) -> bool:
+    """pack と索引(idx)の終わりには、その前の中身全部から作った検査の値が書いてある。1 万回分の書き込みで 10 ミリ秒ほどなので、全部を見る。"""
+    size = (len(idx.stem) - len("pack-")) // 2  # ファイルの名前は 16 進の番号で、検査の値と同じ長さ
+    try:
+        files = [file.read_bytes() for file in (idx, idx.with_suffix(".pack"))]
+    except OSError:
+        return False  # git の片付け(gc)で消えたところ、など
+    return any(hashlib.new("sha1" if size == 20 else "sha256", data[:-size], usedforsecurity=False).digest() != data[-size:] for data in files)
 
 
 def _tree_row(mode: str, oid: str, name: bytes) -> bytes:

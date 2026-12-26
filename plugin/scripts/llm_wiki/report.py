@@ -120,7 +120,7 @@ def history(session: Session, name: str = "", count: int = 20) -> str:
     session.open()
     commit = session.repo.view()
     if not commit:
-        return "まだ何も無い"
+        return with_heading(session, "履歴が無い")
     path = [page_path(name)] if name else []
     text = session.repo.log(f"-n{min(max(count, 1), 200)}", "--date=short", "--format=%ad%x09%an%x09%s", commit, "--", *(path or ["."]))
     rows = [ln.split("\t", 2) for ln in text.splitlines() if ln.count("\t") >= 2]

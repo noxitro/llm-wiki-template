@@ -6,11 +6,9 @@ from pathlib import Path
 
 from . import setup
 from .common import COMMON, FORMAT, WikiError, load_config, now
-from .publish import EMPTY, OUTDATED, not_started, refresh, release, wiki_format
+from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, refresh, release, wiki_format
 from .repo import Repo, Tree, wiki_key
 from .search import Index
-
-NOT_FETCHED = "この PC には、wiki の中身をまだ取り込めていない(空なのかどうかは分からない)。つながるときに、もう一度動かす"
 
 
 class Session:
@@ -51,6 +49,8 @@ class Session:
         if self._tree is None:
             if self.local:
                 self.repo.ensure_clone()
+                if not self.repo.tip() and self.repo.unsure():  # 写しが壊れている。ほかの書き込みは出さずに、作り直すだけ
+                    self.notes += refresh(self.repo, self.config, self.now, send=False)
             else:
                 if self.registered and not self.manual:
                     release(self.repo)
@@ -69,16 +69,20 @@ class Session:
         """読んだ結果の先頭に付ける注意。1 回しか出ない知らせ(notes)は、出すときに別に付ける。"""
         tree = self.open()
         lines = [] if self.registered else [f"注意: この人が登録していない wiki({wiki_key(self.url)})を、プロジェクトの設定に従って読んでいる。書くことはできない"]
-        if self._empty():
-            lines.append(f"注意: {NOT_FETCHED}" if self.repo.unfetched() else "注意: wiki がまだ空。使い始めるときは、人が wiki-setup スキルで最初の中身を作る")
+        missing = self._missing()
+        if missing:
+            lines.append(f"注意: {NOT_FETCHED}" if missing == NOT_FETCHED else "注意: wiki がまだ空。使い始めるときは、人が wiki-setup スキルで最初の中身を作る")
         if wiki_format(tree) > FORMAT:
             lines.append(f"注意: {OUTDATED}")
         return "\n".join(lines)
 
-    def _empty(self) -> bool:
-        """まだ使い始めていない(手元に、出していない書き込みが残っていても)。"""
-        tree, tip = self.open(), self.repo.tip()
-        return tip is None or not_started(tree if tree.commit == tip else Tree(self.repo, tip))
+    def _missing(self) -> str:
+        """まだ使い始めていなければ(手元に、出していない書き込みが残っていても)、その知らせ。読めなかっただけかもしれないときは、空だと言わない。"""
+        tree = self.open()
+        tip = tree.commit and self.repo.tip()
+        if not tip:
+            return NOT_FETCHED if self.repo.unsure() else EMPTY
+        return EMPTY if not_started(tree if tree.commit == tip else Tree(self.repo, tip)) else ""
 
     # -- 書く
 
@@ -86,8 +90,9 @@ class Session:
         if not self.registered or not self.user:
             raise WikiError(f"この人は、まだ {wiki_key(self.url)} に書く設定をしていない。人に頼まれて書いているなら、wiki-setup スキルを案内する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
         tree = self.open()
-        if self._empty():
-            raise WikiError(NOT_FETCHED, state="git_error") if self.repo.unfetched() else WikiError(EMPTY, state="not_set_up")
+        missing = self._missing()
+        if missing:
+            raise WikiError(missing, state="git_error" if missing == NOT_FETCHED else "not_set_up")
         if wiki_format(tree) > FORMAT:
             raise WikiError(OUTDATED, state="outdated")
 

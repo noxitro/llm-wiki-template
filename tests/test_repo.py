@@ -293,6 +293,74 @@ class RepoTest(WikiTest):
         self.assertIsNone(repo.push(tree.commit))
         self.assertEqual(repo.tip(), tree.commit)
 
+    def test_a_wrong_url_in_the_copy_is_mended(self) -> None:
+        # 登録した URL が変わったが(同じ場所の、別の書き方)、途中で止まった git の鍵が残っている / 写しに書いてある URL だけが違う
+        for before, locked in ((self.world.url.removesuffix(".git"), True), (self.world.url, False)):
+            with self.subTest(locked=locked):
+                repo = self.repo()
+                repo.git("remote", "set-url", "origin", (self.world.dir / "gone.git").as_uri())
+                repo.update_state(url=before)
+                if locked:
+                    (repo.git_dir / "config.lock").write_text("")
+                self.assertIsNone(repo.sync())
+                self.assertEqual((repo.git("config", "--get", "remote.origin.url").text(), repo.state()["url"]), (self.world.url, self.world.url))
+                self.assertIn("wiki/index.md", Tree(repo, repo.tip()))
+
+    def test_a_torn_pack_is_never_read(self) -> None:
+        """git は、壊れた pack の中のものを読むと、同じものの取り寄せを繰り返して、戻らないことがある。"""
+        self.world.seed({"wiki/common/a.md": "a" * 3000})
+        hole = lambda b: b[:20] + bytes(len(b) - 40) + b[-20:]  # 頭と終わりは無事
+        for n, (suffix, tear) in enumerate((s, t) for t in (lambda b: b"", lambda b: bytes(len(b)), lambda b: b[:len(b) // 2], hole) for s in (".pack", ".idx")):
+            with self.subTest(n=n):
+                repo = self.repo()
+                self.assertTrue(Tree(repo, repo.tip()).read("wiki/common/a.md"))
+                packs = sorted((repo.git_dir / "objects/pack").glob("*" + suffix), key=lambda f: f.stat().st_size)
+                self.assertEqual(len(packs), 2)  # 写しを作ったときのものと、読んだときに取り寄せたもの
+                torn = packs[n // 2 % 2]
+                torn.chmod(0o600)
+                torn.write_bytes(tear(torn.read_bytes()))
+                again = self.repo()
+                self.assertIsNone(again.tip())
+                self.assertIsNone(again.sync())
+                self.assertTrue(Tree(again, again.tip()).read("wiki/common/a.md"))
+
+    def test_a_history_that_cannot_be_compared(self) -> None:
+        """前に出したコミットが壊れていると、比べられない。「先端が進んだ」と取り違えて、だれも書いていないのに、出せないままにしない。"""
+        repo, git_, clone, made = self.repo(), Repo.git, Repo._clone, []
+        tree = self.put(repo, {"wiki/common/a.md": "a"})
+        with (mock.patch.object(Repo, "git", lambda r, *args, **kwargs: Done(128, b"", b"fatal: bad object") if args[0] == "merge-base" and not made else git_(r, *args, **kwargs)),
+              mock.patch.object(Repo, "_clone", lambda r: made.append(clone(r)))):
+            self.assertRegex(repo.push(tree.commit), r"\[rejected\]")
+            self.assertIsNone(repo.push(self.put(repo, {"wiki/common/a.md": "a"}).commit))
+        self.assertEqual(len(made), 1)
+
+    def test_a_silent_server_does_not_keep_anyone_waiting(self) -> None:
+        """写しを作るのは、相手が返事をしないと何分も待つ。先に、短く確かめる。"""
+        repo, real = self.repo(), run_git
+        (repo.git_dir / "config").write_bytes(b"")
+
+        def silent(args, *rest, **kwargs):
+            self.assertNotIn("clone", args)
+            if "ls-remote" in args and "origin" not in args:
+                self.assertLessEqual(kwargs["timeout"], 30)
+                raise GitError(tuple(args), -1, "終わらなかった")
+            return real(args, *rest, **kwargs)
+
+        with mock.patch.object(repo_module, "run_git", silent):
+            self.assertIn("終わらなかった", repo.sync())
+            with self.assertRaisesRegex(GitError, "終わらなかった"):  # 初めて使うとき
+                self.repo("b")
+        self.assertIsNone(repo.sync())
+        self.assertIn("wiki/index.md", Tree(repo, repo.tip()))
+
+    def test_a_remade_copy_uses_the_ssh_the_person_uses(self) -> None:
+        with swapped(**self.person("[core]\n\tsshCommand = ssh -i work\n")):
+            repo = self.repo()
+            ssh_env.cache_clear()
+            (repo.git_dir / "config").write_bytes(b"\0" * 300)  # ここからは、その人の設定も読めない
+            self.assertIsNone(repo.sync())
+            self.assertIn("ssh -i work", ssh_env(repo.url, repo.git_dir).get("GIT_SSH_COMMAND", ""))
+
     def person(self, settings: str) -> dict[str, str | None]:
         """その人の git の設定が settings だけになる環境変数。"""
         home = self.world.dir / "person"
@@ -365,8 +433,8 @@ class RepoTest(WikiTest):
         advice = "\n\nAnother git process seems to be running in this repository, e.g.\nan editor opened by 'git commit'. Please make sure all processes\nare terminated then try again.\n"
         for given, shown in ((locked + advice, locked), ("a\nb\nerror: c\nfatal: d\n", "b\nerror: c\nfatal: d"), ("a\nb\nc\nd\n", "b\nc\nd"), ("", "128")):
             self.assertEqual(str(GitError(("fetch",), 128, given)), f"git fetch が失敗した: {shown}")
-        repo = self.repo()
-        with mock.patch.object(repo_module, "run_git", return_value=Done(128, b"", said.encode())):
+        repo, real = self.repo(), run_git
+        with mock.patch.object(repo_module, "run_git", lambda args, *rest, **kwargs: Done(128, b"", said.encode()) if "ls-remote" in args else real(args, *rest, **kwargs)):
             self.assertEqual(repo.sync(), "git@github.com: Permission denied (publickey).")
 
     def test_an_unreachable_remote_gives_a_reason(self) -> None:
