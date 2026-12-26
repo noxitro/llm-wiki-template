@@ -90,6 +90,8 @@ class ProcessTest(_Home):
         first = process.ensure()
         process.stop()
         with socket.socket() as other:  # ほかのアプリが、いつものポートを使っている
+            if os.name != "nt":  # Linux と macOS では、閉じたばかりのポートは、これが無いとしばらく開けない
+                other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             other.bind((server.HOST, first["port"]))
             other.listen()
             away = process.ensure()

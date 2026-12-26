@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import socket
+import string
 import sys
 import threading
 import time
@@ -39,7 +40,8 @@ TOKEN_HEADER = "X-Llm-Wiki"
 TICKET_HEADER = "X-Llm-Wiki-Ticket"
 
 # 要求の URL に使える字。ブラウザは、場所の `[` `]` `|` と、`?` の後ろの見える ASCII を、符号にせずに送る
-_TARGET_RE = re.compile(r"/(?!/)[A-Za-z0-9._~!$&'()*+,;=:@%/|\[\]-]*(?:\?[!\"$-~]*)?\Z")
+_PATH_CHARS = frozenset(string.ascii_letters + string.digits + "._~!$&'()*+,;=:@%/|[]-")
+_QUERY_CHARS = frozenset(map(chr, range(ord("!"), ord("~") + 1))) - {"#"}
 _TICKET_RE = re.compile(r"([0-9]{10,12})\.([A-Za-z0-9_-]{22})\.([0-9a-f]{64})\Z")
 _NONCE_RE = re.compile(r"[A-Za-z0-9_-]{22}\Z")
 
@@ -235,11 +237,11 @@ class Handler(BaseHTTPRequestHandler):
             return 413
         if self.command not in ("GET", "POST"):
             return 405
-        if not _TARGET_RE.match(self.path):
+        path, _, query = self.path.partition("?")
+        if not path.startswith("/") or path.startswith("//") or not _PATH_CHARS.issuperset(path) or not _QUERY_CHARS.issuperset(query):
             return 400
         if any(v != self.server.origin for v in heads.get_all("Origin", [])):
             return 403
-        path = self.path.partition("?")[0]
         api = path.startswith("/api/")
         # 画面そのものには秘密が無いので、ほかのアプリやブックマークから開くのは通す(枠の中に開くのは通さない)
         opening = not api and heads.get("Sec-Fetch-Mode") == "navigate" and heads.get("Sec-Fetch-Dest") == "document"
