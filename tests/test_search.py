@@ -101,7 +101,7 @@ class SearchTest(WikiTest):
         metas = {f"p{i}": {"title": " ".join(pick.sample([f"w{n}" for n in range(12)], pick.randint(1, 7))), "keywords": [], "status": "draft"} for i in range(300)}
         topics = {p: topic_tokens(m["title"], []) for p, m in metas.items()}
         best = {p: max(similarity(t, u) for q, u in topics.items() if q != p) for p, t in topics.items()}
-        got = alike(metas, 0.7)
+        got = alike(metas, 0.7, lambda one, two: True)
         self.assertEqual(set(got), {p for p, score in best.items() if score >= 0.7})
         self.assertTrue(all(similarity(topics[p], topics[q]) == best[p] for p, q in got.items()))
 

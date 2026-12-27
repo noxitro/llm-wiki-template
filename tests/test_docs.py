@@ -59,6 +59,8 @@ class SkillTest(unittest.TestCase):
                 else:
                     self.assertEqual([str(r) for r in rules], [f'{start} "${{CLAUDE_PLUGIN_ROOT}}/scripts/wiki.py" *)' for start in ("Bash(python", "Bash(python3", "PowerShell(python")])
         self.assertIn("disable-model-invocation: true", read(PLUGIN / "skills" / "wiki-lint" / "SKILL.md"))
+        # この設定を読まない環境でも、勝手に始めない
+        self.assertIn("頼まれたときだけ使う", Doc.parse(read(PLUGIN / "skills" / "wiki-lint" / "SKILL.md")).get("description"))
 
     def test_skills_do_not_repeat_the_rules(self) -> None:
         lines = {ln.strip() for path in RULES for ln in read(path).splitlines() if len(ln.strip()) > 40}

@@ -14,13 +14,13 @@ from pathlib import Path
 from typing import Callable, Iterable, TypeVar
 
 from . import pages
-from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, X_CONFIDENCE, X_CREATED, X_KEYWORDS, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, scope_of, short
+from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, X_CONFIDENCE, X_KEYWORDS, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, scope_of, short
 from .frontmatter import Doc, YamlError, strings_of, text_of
 from .repo import Repo, Tree
 
 T = TypeVar("T")
 # 語の分け方や表の形を変えたら上げる(古い索引は作り直す)
-INDEX_VERSION = "5"
+INDEX_VERSION = "6"
 # 列の重さ(題名 / keywords とタグ / description / 本文)
 WEIGHTS = {"title": 10.0, "terms": 8.0, "description": 4.0, "body": 1.0}
 COLUMNS = tuple(WEIGHTS)
@@ -132,7 +132,6 @@ def meta_of(path: str, text: str, config: dict) -> tuple[dict, Doc] | None:
         doc = Doc.parse(text)
         if not text_of(doc.get("type")):
             return None
-        status, stale_after = pages.state_of(doc, config)
         written, user = pages.generated_of(doc)
         meta = {
             "type": text_of(doc.get("type")),
@@ -140,14 +139,12 @@ def meta_of(path: str, text: str, config: dict) -> tuple[dict, Doc] | None:
             "description": text_of(doc.get("description")),
             "tags": strings_of(doc.get("tags")),
             "keywords": strings_of(doc.get(X_KEYWORDS)),
-            "status": status,
-            "stale_after": stale_after,
+            **pages.standing(doc, config),
             "superseded_by": text_of(doc.get("superseded_by")),
             "confidence": text_of(doc.get(X_CONFIDENCE)),
             "updated": format_time(written) if written else "",
             "user": user,
             "authors": sorted(pages.authors_of(doc)),
-            "created": text_of(doc.get(X_CREATED)),
             "seen": text_of(doc.get(X_SEEN)),
             "unused": strings_of(doc.get(X_UNUSED)),
             "contradictions": len(pages.CONTRADICTION_RE.findall(pages.prose(doc.body))),
@@ -405,8 +402,8 @@ def similar(index: Index, title: str, keywords: list[str], config: dict, skip: I
     return sorted(out, key=lambda r: (-r[0], r[1]))[:5]
 
 
-def alike(metas: dict[str, dict], score: float) -> dict[str, str]:
-    """似ているページがあるページと、その相手(いちばん似たもの)。
+def alike(metas: dict[str, dict], score: float, together: Callable[[str, str], bool]) -> dict[str, str]:
+    """似ているページがあるページと、その相手(いちばん似たもの)。together は、その 2 つをまとめてよいか。
 
     全部の組を比べると、ページの数の 2 乗の時間がかかる。score 以上に似る 2 つは、めずらしい語から順に見た
     決まった数の中に、同じ語を必ず持つので、その語でつながる相手だけを比べる。
@@ -420,7 +417,7 @@ def alike(metas: dict[str, dict], score: float) -> dict[str, str]:
         keys = rare[:len(rare) - math.ceil(score / (2 - score) * len(rare) - 1e-9) + 1]
         for other in {p for key in keys for p in holders.get(key, ())}:
             found = similarity(topic, topics[other])
-            if found >= score:
+            if found >= score and together(path, other):
                 for one, two in ((path, other), (other, path)):
                     best[one] = max(best.get(one, (0.0, "")), (found, two))
         for key in keys:

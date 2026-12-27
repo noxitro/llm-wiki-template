@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Iterable
 
 from . import pages
+from .check import Refusal, merge_problem
 from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_SEEN, X_UNUSED,
                      X_USER, X_VALID_DAYS, X_WITH, WikiError, format_time, is_evidence, parse_time, resource_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
@@ -32,6 +33,7 @@ REASONS = {
     "text": "読んだ後に、ほかの人が同じ所を変えた",
     "moved": "ページが移っている",
     "gone": "ページが無くなっている",
+    "stay": "今の記録では、このまとめ方が決まりに合わない",
     "needs": "読んだ時に重なっていた、まだ公開していない書き込みが、今は無い(下書きに戻したか、取り消した)",
 }
 
@@ -39,16 +41,17 @@ REASONS = {
 class Conflict(Exception):
     """自動では合わせられない。"""
 
-    def __init__(self, reason: str, path: str, target: str | None = None) -> None:
+    def __init__(self, reason: str, path: str, target: str | None = None, refused: Refusal | None = None) -> None:
         super().__init__(reason)
-        self.reason = reason  # exists | text | moved | gone | needs
+        self.reason = reason  # exists | text | moved | gone | stay | needs
+        self.refused = refused  # stay のときの、理由と直し方
         self.path = path
         self.target = target or path
         self.kind = ""  # ぶつかった操作の種類
         self.done = False  # 移す・まとめる先が同じで、ほかの人がもう済ませていた
 
     def describe(self) -> str:
-        return f"{short(self.path)}: {REASONS[self.reason]}" + (f"(今の場所: {short(self.target)})" if self.target != self.path else "")
+        return f"{short(self.path)}: {REASONS[self.reason]}" + (f"。{self.refused.why}" if self.refused else "") + (f"(今の場所: {short(self.target)})" if self.target != self.path else "")
 
 
 class Unreadable(WikiError):
@@ -63,6 +66,8 @@ class Outcome:
         self.touched: list[str] = []
         self.created: list[str] = []
         self.rewritten: list[str] = []
+        # 行き先の無くなったリンクだけを直したページ(文章は変わらないので、確かめた記録はそのまま数え、これだけなら審査も要らない)
+        self.relinked: list[str] = []
         self.retired: list[str] = []
         self.evidence: list[str] = []
         self.conflicts: list[Conflict] = []
@@ -102,6 +107,21 @@ def snapshot(doc: Doc, path: str, tree: Tree) -> dict:
     }
 
 
+def merge_rule(tree: Tree, path: str, target: str, came: dict[str, str], new: set[str], config: dict, now: datetime) -> Refusal | None:
+    """path を target にまとめるのが、決まりに合わなければ、その理由と直し方。came は、同じ変更で移すページの、移した先 → 移す前の場所。new は、初めて書くページ。
+
+    比べるのは、変更を当てる前の記録(残す方に文章を足すと、それまでの確認は数えられなくなる)。
+    無いページや、もう案内だけになったページは、ここでは何も言わない(当てるときに止まり、そこで正しい直し方が出る)。
+    """
+    if path == target:
+        return None
+    docs = {page: load(tree, came.get(page, page)) for page in (path, target)}
+    if any(page not in new if doc is None else text_of(doc.get("status")) == "deprecated" for page, doc in docs.items()):
+        return None
+    metas = {page: pages.standing(doc or Doc({}), config) for page, doc in docs.items()}
+    return merge_problem(path, target, metas, config, now, came.get(target), docs[target] is None)
+
+
 def canonical(body: str, title: str, path: str, tree: Tree) -> str:
     """見比べるためにそろえた本文。何度かけても同じになる。"""
     return pages.one_sentence_per_line(pages.rewrite_links(pages.clean_text(body, title), path, tree.__contains__))
@@ -127,8 +147,15 @@ class Applier:
         self.before: dict[str, str] = {}
         # まとめるために廃止するページの根拠は、残す方のページから引用できる
         self.borrowed: dict[str, dict] = {}
+        # まとめてはいけない組と、その理由。文章を足す前の記録で決める
+        self.refused: dict[str, Refusal | None] = {}
+        # この変更で廃止するページ → まとめる先
+        self.going = {op["path"]: self._live(op["to"]) for op in change["ops"] if op["op"] == "retire"}
+        came = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}
+        new = {op["path"] for op in change["ops"] if op["op"] == "page" and op.get("base") is None}
         for op in change["ops"]:
             if op["op"] == "retire":
+                self.refused[op["path"]] = merge_rule(tree, op["path"], self.going[op["path"]], came, new, config, now)
                 doc = load(tree, op["path"])
                 for entry in dicts_of(doc.get("sources")) if doc else []:
                     self.borrowed.setdefault(text_of(entry.get("id")), entry)
@@ -167,6 +194,13 @@ class Applier:
 
     def _live(self, path: str) -> str:
         return pages.successor(path, lambda p: load(self.tree, p, soft=True))
+
+    def _reached(self, path: str) -> str | None:
+        """リンクの先を読むと着く所(この変更を当てた後の)。行き先が無ければ None。"""
+        path = self._live(path)
+        path = self._live(self.going.get(path, path))
+        doc = load(self.tree, path, soft=True)
+        return path if path in self.tree and not (doc and text_of(doc.get("status")) == "deprecated") else None
 
     def _homes(self, op: dict) -> list[str]:
         """移すのを取りやめたページなら、文章が残っている、移す前の場所。"""
@@ -295,7 +329,13 @@ class Applier:
         for name, key in LIST_FIELDS.items():
             doc.set(key, merge_list(base[name], current[name], mine[name]) or None)
         doc.set(X_VALID_DAYS, merged["valid_days"])
-        if any(merged[name] != current[name] for name in (*TEXT_FIELDS, "text")):
+        changed = [name for name in (*TEXT_FIELDS, "text") if merged[name] != current[name]]
+        relinked = changed == ["text"] and pages.only_links_fixed(current["text"], merged["text"], path, self._reached)
+        if changed and not relinked and op.get("plain"):  # 文章は変わらないものとして受け取った後に、消えていた行き先が、また書かれた
+            raise Conflict("text", path)
+        if relinked:
+            self.outcome.relinked.append(path)
+        elif changed:
             self.outcome.rewritten.append(path)
             # 直前まで確定していた文章は、書いた人とは別の人が確かめ済み。そこから先だけを、書いた人として数える
             settled = pages.expected_status(doc, self.config)[0] == "stable"
@@ -357,6 +397,8 @@ class Applier:
             raise Conflict("gone", op["to"])
         if op.get("to_read") is not None and op["to_read"] != text_mark(new):
             raise Conflict("text", target)
+        if refused := self.refused[path]:
+            raise Conflict("stay", path, refused=refused)
         unused = strings_of(doc.get(X_UNUSED))
         # 残す方に書き足した文章には、廃止する方の文章が入っている。まだ確かめられていない文章なら、それを書いた人の確認も数えない
         inherits = target in self.outcome.rewritten and pages.expected_status(doc, self.config)[0] != "stable"

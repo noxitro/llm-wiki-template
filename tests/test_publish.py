@@ -216,17 +216,18 @@ class TogetherTest(PublishCase):
         a, b = self.world.pc("alice"), self.world.pc("bob")
         a.write(evidence(), page())
         a.write(evidence("two"), page("common/build/bar", title="bar の描画", body="**要点**: b。[^two]", keywords="z"))
-        foo, bar = a.base("common/build/foo"), a.base("common/build/bar")
+        a.write(evidence("three"), page("common/build/zoo", title="zoo の音", body="**要点**: z。[^three]", keywords="y"))
+        foo, bar, zoo = a.base("common/build/foo"), a.base("common/build/bar"), a.base("common/build/zoo")
         b.write(evidence("new"), page(base=b.base("common/build/foo"), body=f"**要点**: 新しい知見。[^new] 前の。[^{self.stem()}]"))
         self.assertState(a.save(section("retire", "common/build/foo", base=foo, to="common/build/bar", to_base=bar)), "conflict")
-        self.assertState(a.save(section("retire", "common/build/bar", base=bar, to="common/build/foo", to_base=foo)), "conflict")
+        self.assertState(a.save(section("retire", "common/build/zoo", base=zoo, to="common/build/foo", to_base=foo)), "conflict")
         self.assertEqual(self.world.doc("common/build/foo").get("status"), "draft")
 
     def merging(self, writer, body: bool, stem: str) -> str:
-        """「大事な事実。」が両方にあるので common/build/foo を廃止し、common/two を残す。残す方は、ほかの所だけを直す。"""
+        """「大事な事実。」が両方にあるので common/build/foo を廃止し、common/bar を残す。残す方は、ほかの所だけを直す。"""
         text = f"**要点**: 別。[^{stem}]\n\n- 大事な事実。[^{stem}]\n\n- 二つ目。[^{stem}]\n\n- 三つ目を直した。[^{stem}]"
-        return writer.save(page("common/two", base=writer.base("common/two"), body=text if body else None, keywords="two, LNK2019"),
-                           section("retire", "common/build/foo", base=writer.base("common/build/foo"), to="common/two"))
+        return writer.save(page("common/bar", base=writer.base("common/bar"), body=text if body else None, keywords="two, LNK2019"),
+                           section("retire", "common/build/foo", base=writer.base("common/build/foo"), to="common/bar"))
 
     def test_the_kept_page_loses_the_fact_while_merging(self) -> None:
         """まとめる間に、残す方から同じ事実が消えたら、廃止する方を消さない。別の所を直しただけなので、文章は合わせられてしまう。"""
@@ -235,12 +236,12 @@ class TogetherTest(PublishCase):
         for body, late in ((False, False), (True, False), (False, True), (True, True)):
             with self.subTest(body=body, late=late):
                 both = "**要点**: 別。[^two]\n\n- 大事な事実。[^two]\n\n- 二つ目。[^two]\n\n- 三つ目。[^two]"
-                a.write(evidence("two"), page("common/two", base=a.base("common/two"), body=both) if "wiki/common/two.md" in self.world.files() else page("common/two", title="別の話", keywords="two", body=both))
-                s = self.stem("common/two")
+                a.write(evidence("two"), page("common/bar", base=a.base("common/bar"), body=both) if "wiki/common/bar.md" in self.world.files() else page("common/bar", title="別の話", keywords="two", body=both))
+                s = self.stem("common/bar")
                 reply = self.merging(b, body, s)
                 token = b.review(reply)
                 self.assertIn("三つ目", b.wiki("packet", reply.id))  # 項目だけを変えたときも、残す方の文章を審査に出す
-                less = c.save(page("common/two", base=c.base("common/two"), body=f"**要点**: 別。[^{s}]\n\n- 二つ目。[^{s}]\n\n- 三つ目。[^{s}]"))
+                less = c.save(page("common/bar", base=c.base("common/bar"), body=f"**要点**: 別。[^{s}]\n\n- 二つ目。[^{s}]\n\n- 三つ目。[^{s}]"))
                 if late:  # 出せないでいる間に消えた
                     self.offline(True)
                     self.assertState(b.approve(reply, token), "pending")
@@ -254,10 +255,10 @@ class TogetherTest(PublishCase):
                 self.assertEqual((self.world.doc("common/build/foo").get("status"), b.outbox()), ("draft", []))
                 b.wiki("discard", reply.id)
         # 残す方がそのままなら、まとまる
-        s = self.stem("common/two")
+        s = self.stem("common/bar")
         self.assertState(b.approve(self.merging(b, True, s)), "published")
         self.assertEqual(self.world.doc("common/build/foo").get("status"), "deprecated")
-        self.assertIn("大事な事実", self.world.read("common/two"))
+        self.assertIn("大事な事実", self.world.read("common/bar"))
 
 
 class RaceTest(PublishCase):
@@ -971,16 +972,16 @@ class ResendTest(PublishCase):
         """残す方に事実を足せなかったのに、もう一方だけを消さない。"""
         a, b = self.world.pc("alice"), self.world.pc("bob")
         b.write(evidence(), page("common/foo", title="foo の題"))
-        b.write(evidence(), page("common/bar", title="bar の話", keywords="z", body="**要点**: bar だけの事実。[^log]"))
-        s, t = self.stem("common/foo"), self.stem("common/bar")
-        reply = a.save(page("common/foo", base=a.base("common/foo"), body=f"**要点**: 両方の事実。[^{s}][^{t}]"), section("retire", "common/bar", base=a.base("common/bar"), to="common/foo"))
+        b.write(evidence(), page("common/zoo", title="bar の話", keywords="z", body="**要点**: bar だけの事実。[^log]"))
+        s, t = self.stem("common/foo"), self.stem("common/zoo")
+        reply = a.save(page("common/foo", base=a.base("common/foo"), body=f"**要点**: 両方の事実。[^{s}][^{t}]"), section("retire", "common/zoo", base=a.base("common/zoo"), to="common/foo"))
         b.write(page("common/foo", base=b.base("common/foo"), body=f"**要点**: 別の直し。[^{s}]"))
         self.offline(True)
         self.assertState(a.approve(reply), "pending")
         self.offline(False)
         self.retry_now(a)
-        self.assertIn("common/bar", a.wiki("search", "z"))
-        self.assertEqual(self.world.doc("common/bar").get("status"), "draft")
+        self.assertIn("common/zoo", a.wiki("search", "z"))
+        self.assertEqual(self.world.doc("common/zoo").get("status"), "draft")
 
     def test_changes_to_a_page_that_moved_wait_in_the_drafts(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")
@@ -1253,22 +1254,22 @@ class LayerTest(PublishCase):
     def test_merging_into_a_page_that_moved(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")
         b.write(evidence(), page("common/foo", title="foo の題", keywords="foo", body="**要点**: 残す方の事実。[^log]"))
-        b.write(evidence("z"), page("common/bar", title="bar の話", keywords="bar", body="**要点**: bar だけの事実。[^z]"))
-        bases = {"base": a.base("common/bar"), "to_base": a.base("common/foo")}
-        body = f"**要点**: 両方の事実。[^{self.stem('common/foo')}][^{self.stem('common/bar')}]"
-        both = a.save(page("common/foo", base=bases["to_base"], body=body), section("retire", "common/bar", base=bases["base"], to="common/foo"))
+        b.write(evidence("z"), page("common/zoo", title="bar の話", keywords="bar", body="**要点**: bar だけの事実。[^z]"))
+        bases = {"base": a.base("common/zoo"), "to_base": a.base("common/foo")}
+        body = f"**要点**: 両方の事実。[^{self.stem('common/foo')}][^{self.stem('common/zoo')}]"
+        both = a.save(page("common/foo", base=bases["to_base"], body=body), section("retire", "common/zoo", base=bases["base"], to="common/foo"))
         word = a.review(both)
-        b.save(section("move", "common/foo", base=b.base("common/foo"), to="render/foo"))
+        b.save(section("move", "common/foo", base=b.base("common/foo"), to="common/deep/foo"))
         # 残す方の、今の場所の文章が審査に出る
-        alone = a.save(section("retire", "common/bar", to="common/foo", **bases))
+        alone = a.save(section("retire", "common/zoo", to="common/foo", **bases))
         self.assertIn("残す方の事実", a.wiki("packet", alone.id))
         a.wiki("discard", alone.id)
         # 案内のとおりに page だけを直せば、retire はそのままで通る
-        self.assertIn("`page render/foo` として書き直し", self.assertState(a.approve(both, word), "conflict"))
-        both = a.save(page("render/foo", base=a.base("render/foo"), body=body), f"===== {MARK} remove page common/foo", draft=both.id)
+        self.assertIn("`page common/deep/foo` として書き直し", self.assertState(a.approve(both, word), "conflict"))
+        both = a.save(page("common/deep/foo", base=a.base("common/deep/foo"), body=body), f"===== {MARK} remove page common/foo", draft=both.id)
         self.assertState(a.approve(both), "published")
-        self.assertIn("両方の事実", self.world.read("render/foo"))
-        self.assertEqual(self.world.doc("common/bar").get("status"), "deprecated")
+        self.assertIn("両方の事実", self.world.read("common/deep/foo"))
+        self.assertEqual(self.world.doc("common/zoo").get("status"), "deprecated")
 
 
 class RefusedTest(PublishCase):
@@ -1326,11 +1327,11 @@ class RefusedTest(PublishCase):
     def test_what_leans_on_a_refused_change_waits_for_it(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")
         b.write(evidence(), page("common/foo", title="foo の題", keywords="foo"))
-        b.write(evidence("z"), page("common/bar", title="bar の話", keywords="bar", body="**要点**: bar の事実。[^z]"))
+        b.write(evidence("z"), page("common/zoo", title="bar の話", keywords="bar", body="**要点**: bar の事実。[^z]"))
         s = self.stem("common/foo")
         with self.refuse("NGWORD"):
             self.assertState(a.approve(a.save(evidence("n", "NGWORD"), page("common/foo", base=a.base("common/foo"), body=f"**要点**: 両方の事実。[^{s}][^n]"), page("common/new", title="新しい話", keywords="new", body="**要点**: 新しい。[^n]"))), "pending")
-            retire = a.save(section("retire", "common/bar", base=a.base("common/bar"), to="common/foo", to_base=a.base("common/foo")))
+            retire = a.save(section("retire", "common/zoo", base=a.base("common/zoo"), to="common/foo", to_base=a.base("common/foo")))
             self.retry_now(a)
             self.assertState(a.approve(retire), "pending")
             link = a.save(evidence("q"), page("common/q", title="q の話", keywords="qq", body="**要点**: [先](/common/new.md)。[^q]"))
@@ -1339,7 +1340,7 @@ class RefusedTest(PublishCase):
         self.retry_now(a)
         a.wiki("search", "x")
         self.assertEqual(a.outbox(), [])
-        self.assertEqual(self.world.doc("common/bar").get("status"), "deprecated")
+        self.assertEqual(self.world.doc("common/zoo").get("status"), "deprecated")
         self.assertIn("wiki/common/q.md", self.world.files())
 
     def test_a_refusal_while_others_keep_writing_is_not_a_race(self) -> None:
