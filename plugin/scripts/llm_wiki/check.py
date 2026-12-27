@@ -565,9 +565,12 @@ def tag_key(tag: str) -> str:
     return text[:-1] if len(text) > 3 and text.endswith("s") and not text.endswith(("ss", "us", "is")) else text
 
 
-def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False) -> list[Finding]:
-    """公開済みの全体を点検する。"""
-    out = check_index(tree.read(f"{BUNDLE}/{INDEX}") if f"{BUNDLE}/{INDEX}" in tree else None)
+def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, page: Callable[[str, str], list[Finding]] | None = None) -> list[Finding]:
+    """公開済みの全体を点検する。page を渡すと、1 ページの点検に、それを使う(前の結果を覚えておくため)。"""
+    page = page or (lambda path, text: check_page(path, text, tree.__contains__, config, now, published=True))
+    index = f"{BUNDLE}/{INDEX}"
+    text = tree.read(index) if index in tree else None
+    out = [Finding(WARN, index, "中身を取り寄せられなかった")] if text is None and index in tree else check_index(text)
     page_paths = tree.pages()
     texts = tree.read_many(page_paths)
     docs: dict[str, Doc] = {}
@@ -578,7 +581,7 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False) -
             pass
 
     for path in page_paths:
-        out += check_page(path, texts[path], tree.__contains__, config, now, published=True) if path in texts else [Finding(WARN, short(path), "中身を取り寄せられなかった")]
+        out += page(path, texts[path]) if path in texts else [Finding(WARN, short(path), "中身を取り寄せられなかった")]
 
     lowered: dict[str, str] = {}
     for path in tree.paths():

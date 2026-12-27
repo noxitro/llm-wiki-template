@@ -749,7 +749,7 @@ class MaintainTest(WikiTest):
                  .replace("generated:", f"verified:\n  - {event}\ngenerated:") for i in range(14)}
         self.world.seed({**files, "wiki/common/draft.md": old.replace("foo のリンクが止まる", "古い下書きの題").replace("LNK2019", "zz")})
         shown: set[str] = set()
-        with mock.patch.object(report, "_unreviewed", return_value={}):
+        with mock.patch.object(report, "unreviewed", return_value={}):
             for week in range(5):
                 a.now = f"2026-12-{23 + week}T00:00:00Z"
                 rows = re.findall(r"^\d+\. (\S+)", a.wiki("maintain", "--top", "5"), re.MULTILINE)
@@ -854,7 +854,7 @@ class MaintainTest(WikiTest):
         old = {f"wiki/common/old{i}.md": other(i, "old").replace('status: "draft"', 'status: "stable"\nstale_after: "2026-07-01T00:00:00Z"').replace("generated:", f"verified:\n  - {event}\ngenerated:")
                .replace("x-llm-wiki-created", 'x-llm-wiki-seen: "2026-10-01T00:00:00Z"\nx-llm-wiki-created') for i in range(6)}
         self.world.seed({**old, **{f"wiki/common/draft{i}.md": other(i, "draft") for i in range(4)}})
-        with mock.patch.object(report, "_unreviewed", return_value={}):
+        with mock.patch.object(report, "unreviewed", return_value={}):
             rows = re.findall(r"^\d+\. common/([a-z]+)", a.wiki("maintain", "--top", "6"), re.MULTILINE)
         self.assertEqual((rows.count("draft"), rows.count("old")), (4, 1), rows)
 

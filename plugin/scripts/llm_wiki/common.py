@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
@@ -12,6 +13,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+# Windows で、窓の無い所(閲覧のサーバーなど)からプログラムを呼ぶたびに、黒い窓が開くのを防ぐ
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RULES_DIR = PLUGIN_ROOT / "rules"
 CONFIG_FILE = PLUGIN_ROOT / "wiki.config.json"
 PAGE_REPO_DIR = PLUGIN_ROOT / "page-repo"

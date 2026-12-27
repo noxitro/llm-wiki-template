@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import zlib
 from contextlib import contextmanager, suppress
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import IO, Iterable, Iterator, NamedTuple
 from urllib.parse import SplitResult, urlsplit
 
-from .common import BUNDLE, RAW, RESERVED, SLUG_RE, WikiError, home, patiently, read_json, write_json
+from .common import BUNDLE, NO_WINDOW, RAW, RESERVED, SLUG_RE, WikiError, home, patiently, read_json, write_json
 
 # Windows は、名前だけで呼んだプログラムを作業フォルダからも探す。よそのリポジトリに置かれた git.exe を動かさない
 os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
@@ -31,6 +32,8 @@ os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 MAIN = "refs/llm-wiki/main"
 VIEW = "refs/llm-wiki/view"
 MIN_GIT = (2, 31)
+# 手元に無い中身を、取りに行かせずに「無い」と答えさせられる版
+NO_LAZY_FETCH = (2, 45)
 # 木の中の、フォルダの種別の番号
 FOLDER = "040000"
 # git が残した鍵のファイルを、使われていないとみなすまでの秒数
@@ -87,7 +90,7 @@ def run_git(args: Iterable[str], cwd: Path | None = None, data: bytes | None = N
             source.write(data)
             source.seek(0)
         try:
-            process = subprocess.Popen(command, cwd=cwd, env=full, stdin=source, stdout=out, stderr=err, start_new_session=os.name != "nt")
+            process = subprocess.Popen(command, cwd=cwd, env=full, stdin=source, stdout=out, stderr=err, start_new_session=os.name != "nt", creationflags=NO_WINDOW)
         except FileNotFoundError as e:
             raise WikiError("git が見つからない。git を入れてから、もう一度実行する") from e
         try:
@@ -134,7 +137,7 @@ def _stop(process: subprocess.Popen) -> None:
     """自分が起動した git を、子孫ごと止める。"""
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, creationflags=NO_WINDOW)
         else:
             os.killpg(process.pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
@@ -332,6 +335,26 @@ def decode(data: bytes) -> str:
     return data.decode("utf-8", "replace").replace("\r\n", "\n")
 
 
+def _blobs(data: bytes, wanted: list[str]) -> tuple[dict[str, bytes], list[str]]:
+    """`cat-file --batch` の出力から、読めた中身と、出力が途中で終わっていて、あるかどうかも分からないもの。"""
+    out: dict[str, bytes] = {}
+    pos = 0
+    for i, oid in enumerate(wanted):
+        end = data.find(b"\n", pos)
+        if end < 0:
+            return out, wanted[i:]
+        head = data[pos:end].split(b" ")
+        pos = end + 1
+        if len(head) == 3 and head[1] in (b"blob", b"tree", b"commit", b"tag") and head[2].isdigit():
+            size = int(head[2])
+            if pos + size > len(data):
+                return out, wanted[i:]
+            if head[1] == b"blob":
+                out[oid] = data[pos:pos + size]
+            pos += size + 1
+    return out, []
+
+
 def is_page(path: str) -> bool:
     if not path.startswith(BUNDLE + "/") or not path.endswith(".md") or not path.isprintable():
         return False
@@ -375,25 +398,26 @@ class Repo:
         self.git_dir = self.dir / "repo.git"
         self.state_file = self.dir / "state.json"
         self.outbox = self.dir / "outbox"
-        self._locked = False
+        self._holder = 0  # ロックを持っているスレッド
         self._torn: bool | None = None  # まだ見ていない
+        self.partial = False  # 取り寄せが時間切れになっても、手元の分だけで続けるか。読めないページを「無い」と取り違えない側(閲覧の画面)だけが使う
 
     # -- 手元の状態
 
     @contextmanager
     def lock(self, timeout: float = 90) -> Iterator[None]:
         """この PC で、この wiki を取り込む・書くのは 1 つずつ。同じ処理の中で重ねて取ってもよい。"""
-        if self._locked:
+        if self._holder == threading.get_ident():
             yield
             return
         if self._torn:
             self._torn = None  # 待つ間に、別のセッションが写しを作り直すかもしれない。順番が来ても来なくても、見直す
         with file_lock(self.dir / "lock", timeout):
-            self._locked = True
+            self._holder = threading.get_ident()
             try:
                 yield
             finally:
-                self._locked = False
+                self._holder = 0
 
     def state(self) -> dict:
         try:
@@ -517,12 +541,15 @@ class Repo:
                     (self.git_dir / name).unlink()
             self.git("update-ref", name, commit)
 
-    def sync(self) -> str | None:
-        """最新を取り込む(ロックの中で呼ぶ)。取り込めなければ理由を返す(手元にある分で続けられる)。"""
+    def sync(self, shared: bool = True) -> str | None:
+        """最新を取り込む(ロックの中で呼ぶ)。取り込めなければ理由を返す(手元にある分で続けられる)。
+
+        shared が False なら、取り込めなかったことを、ほかのセッションが見る印に残さない。
+        """
         problem = self._sync()
         if not problem and not self.state().get("fetched") and not self.tip():  # 作り直しただけでは、wiki が空なのかがまだ分からない
             problem = self._sync()
-        if problem:
+        if problem and shared:
             self.update_state(unsynced=True)
         return problem
 
@@ -625,9 +652,18 @@ class Repo:
         wanted = list(dict.fromkeys(oids))
         if not wanted:
             return {}
+
+        def batch(oids: list[str]) -> Done:
+            return self.git("cat-file", "--batch", data=("\n".join(oids) + "\n").encode(), timeout=180, check=False)
+
         def ask() -> tuple[Done, bool]:
             """読んだ結果と、手元の写しが壊れているか。手元だけのものが壊れていても、git は、サーバーに無いとしか言わない。"""
-            done = self.git("cat-file", "--batch", data=("\n".join(wanted) + "\n").encode(), timeout=180, check=False)
+            try:
+                done = batch(wanted)
+            except GitError:  # 時間切れ。つながったまま、返事が来ない
+                if not self.partial:
+                    raise
+                return Done(-1, b"", b""), False
             return done, bool(done.error()) and (bool(_BROKEN_RE.search(done.error())) or any(map(self._broken, wanted)))
 
         done, broken = ask()
@@ -637,20 +673,11 @@ class Repo:
                 if broken and not self._remake():
                     self.prefetch(MAIN, wanted)  # 新しい写しには、まだどの中身も無い
                     done, _ = ask()
-        data = done.stdout
-        out: dict[str, bytes] = {}
-        pos = 0
-        for oid in wanted:
-            end = data.find(b"\n", pos)
-            if end < 0:
-                break  # 途中で切れた(取り寄せに失敗した)
-            head = data[pos:end].split(b" ")
-            pos = end + 1
-            if len(head) == 3 and head[1] in (b"blob", b"tree", b"commit", b"tag") and head[2].isdigit():
-                size = int(head[2])
-                if pos + size <= len(data) and head[1] == b"blob":
-                    out[oid] = data[pos:pos + size]
-                pos += size + 1
+        out, rest = _blobs(done.stdout, wanted)
+        if len(rest) > 1:  # git は、取り寄せられないものが 1 つあると、そこで終わる。その後ろの、手元にある分だけを、もう一度読む
+            here = set(self.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)", timeout=180, check=False).stdout.decode().split())
+            rest = [oid for oid in rest if oid in here]
+            out |= _blobs(batch(rest).stdout, rest)[0] if rest else {}
         return out
 
     def prefetch(self, commit: str, oids: Iterable[str]) -> None:
@@ -658,8 +685,12 @@ class Repo:
         wanted = set(oids)
         if len(wanted) < 2:
             return
-        listed = self.git("rev-list", "--objects", "--no-object-names", "--missing=print", "--no-walk", commit, check=False).stdout.decode()
-        missing = sorted({ln[1:] for ln in listed.splitlines() if ln.startswith("?")} & wanted)
+        if git_version() >= NO_LAZY_FETCH:  # 頼まれた分だけを確かめるので、ページが多くても速い
+            listed = self.git("cat-file", "--batch-check=%(objectname)", data=("\n".join(wanted) + "\n").encode(), env={"GIT_NO_LAZY_FETCH": "1"}, check=False).stdout.decode()
+            missing = sorted(ln.split(" ")[0] for ln in listed.splitlines() if ln.endswith(" missing"))
+        else:
+            listed = self.git("rev-list", "--objects", "--no-object-names", "--missing=print", "--no-walk", commit, check=False).stdout.decode()
+            missing = sorted({ln[1:] for ln in listed.splitlines() if ln.startswith("?")} & wanted)
         if len(missing) < 2:
             return
         try:
@@ -668,8 +699,9 @@ class Repo:
         except GitError:
             pass  # 読めた分だけで続ける
 
-    def log(self, *args: str) -> str:
-        return self.git("log", "--no-color", *args, timeout=120, check=False).stdout.decode("utf-8", "replace")
+    def log(self, *args: str, check: bool = False) -> str:
+        """履歴。.mailmap とその人の設定(log.follow)は使わない。どちらも、まだ取り寄せていない中身が要る。"""
+        return self.git("-c", "log.follow=false", "log", "--no-color", "--no-mailmap", *args, timeout=120, check=check).stdout.decode("utf-8", "replace")
 
     # -- 書く
 
@@ -828,8 +860,13 @@ def _rename(src: Path, dst: Path) -> None:
     patiently(lambda: os.rename(src, dst))
 
 
+@functools.lru_cache(maxsize=1)
+def git_version() -> tuple[int, int]:
+    """読めなければ、いちばん古いものとして扱う。"""
+    m = re.search(r"(\d+)\.(\d+)", run_git(["--version"]).text())
+    return (int(m[1]), int(m[2])) if m else MIN_GIT
+
+
 def check_git_version() -> None:
-    text = run_git(["--version"]).text()
-    m = re.search(r"(\d+)\.(\d+)", text)
-    if m and (int(m.group(1)), int(m.group(2))) < MIN_GIT:
-        raise WikiError(f"git {MIN_GIT[0]}.{MIN_GIT[1]} 以上が要る(今: {text})")
+    if git_version() < MIN_GIT:
+        raise WikiError(f"git {MIN_GIT[0]}.{MIN_GIT[1]} 以上が要る(今: {git_version()[0]}.{git_version()[1]})")

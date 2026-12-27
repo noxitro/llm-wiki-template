@@ -17,7 +17,7 @@ from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from llm_wiki import pages, setup  # noqa: E402
+from llm_wiki import launcher, pages, setup  # noqa: E402
 from llm_wiki.common import BUNDLE, PAGE_REPO_DIR, WikiError, format_time, is_evidence, load_config, now, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
 from llm_wiki.frontmatter import Doc, YamlError, text_of  # noqa: E402
 from llm_wiki.output import emit, setup_streams  # noqa: E402
@@ -191,7 +191,27 @@ def _left_beside(tree: Tree, removed: list[str], together: Iterable[str] = ()) -
     return f"そのまま残る、{what}: {', '.join(map(short, found))}(消したい中身がそこにもあれば、続けて `purge` で消すか、ページなら wiki-ingest スキルで直す)" if found else ""
 
 
+def _launcher(args: argparse.Namespace) -> str:
+    """AI を使わずに wiki を開くアイコンを、置く・消す。"""
+    from llm_wiki.browse import process
+    if reason := process.elsewhere():
+        raise WikiError(reason)
+    if args.remove:
+        found = launcher.placed()
+        if not found:
+            return "アイコンは、置いていない"
+        if args.yes:
+            launcher.remove()
+        return "\n".join(["消すアイコン:", *(f"- {p}" for p in found), "", "消した。wiki と設定は、そのまま残る。" if args.yes else DRY])
+    if args.yes:
+        launcher.put()
+    return "\n".join([f"「{launcher.NAME}」のアイコンを置く場所(ダブルクリックで、wiki がブラウザで開く。AI は使わない):", *(f"- {called}: {path}" for path, called in launcher.places()), "",
+                      f"置いた。端末からは `{launcher.command()}` でも開ける。" if args.yes else DRY])
+
+
 def run(args: argparse.Namespace, notes: list[str]) -> str:
+    if args.command == "launcher":
+        return _launcher(args)
     person = setup.load_person(repair=args.command == "setup-user")
     if args.command == "setup-user":
         problem = setup.broken(setup.person_file())
@@ -298,6 +318,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--description", required=True)
     p = add("purge", "根拠の中身か、余分なファイルを消す")
     p.add_argument("path")
+    p = add("launcher", "AI を使わずに wiki をブラウザで開くアイコンを、この PC に置く")
+    p.add_argument("--remove", action="store_true", help="置いたアイコンを消す")
     return top
 
 
@@ -305,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     setup_streams()
     args = parser().parse_args(argv)
     notes: list[str] = []
+    launcher.remember()
     try:
         with plain_failures():
             text, code = run(args, notes), 0

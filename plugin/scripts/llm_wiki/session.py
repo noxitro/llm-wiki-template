@@ -12,16 +12,16 @@ from .search import Index
 
 
 class Session:
-    def __init__(self, start: Path | None = None, latest: bool = False, local: bool = False) -> None:
-        """latest なら、いつも取り込み直してから始める。local なら、取り込みも送り直しもせず、手元の分だけを読む。"""
+    def __init__(self, start: Path | None = None, latest: bool = False, local: bool = False, url: str = "") -> None:
+        """latest なら、いつも取り込み直してから始める。local なら、取り込みも送り直しもせず、手元の分だけを読む。url を渡すと、プロジェクトの設定を見ずに、その wiki を使う。"""
         self.latest = latest
         self.local = local
         self.config = load_config()
         self.now: datetime = now()
         self.person = setup.load_person()
-        _, self.project = setup.find_project(start or Path.cwd())
+        _, self.project = (None, {}) if url else setup.find_project(start or Path.cwd())
         # プロジェクトの設定が無ければ、登録した wiki の先頭(既定)
-        url = self.project.get("wiki") or next(iter(self.person.get("wikis") or []), "")
+        url = url or self.project.get("wiki") or next(iter(self.person.get("wikis") or []), "")
         if not url:
             raise WikiError("この PC でも、このプロジェクトでも、まだ wiki を使う設定をしていない。人に頼まれていれば wiki-setup スキルで設定する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
         # このプロジェクトの scope。設定の無いプロジェクトでは None

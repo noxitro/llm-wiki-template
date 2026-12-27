@@ -8,7 +8,7 @@ import subprocess
 from contextlib import suppress
 from pathlib import Path
 
-from .common import COMMON, RAW, SLUG_RE, USER_RE, WikiError, home, name_problem, patiently, read_json, write_json, write_text
+from .common import COMMON, NO_WINDOW, RAW, SLUG_RE, USER_RE, WikiError, home, name_problem, patiently, read_json, write_json, write_text
 from .repo import check_url, wiki_key
 
 PERSON_FILE = ".llm-wiki.json"
@@ -98,7 +98,7 @@ def guess_user() -> dict:
     """`gh` にログインしていれば、その人のユーザー名と noreply のアドレス。"""
     try:
         result = subprocess.run(["gh", "api", "user", "--jq", '{user: .login, email: "\\(.id)+\\(.login)@users.noreply.github.com"}'],
-                                capture_output=True, text=True, encoding="utf-8", timeout=20)
+                                capture_output=True, text=True, encoding="utf-8", timeout=20, creationflags=NO_WINDOW)
         return json.loads(result.stdout) if result.returncode == 0 else {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return {}

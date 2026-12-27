@@ -1,6 +1,6 @@
 ---
 name: wiki-query
-description: チームの LLM Wiki(作業の中で確かめた知見)を探して読む。プロジェクトに .llm-wiki.json があるときは、調査・設計・不具合の対応・ビルドや環境の問題に取りかかる前に、頼まれなくても使う。「wiki に聞いて」「wiki で調べて」「wiki の一覧」「だれが書いたか」「wiki の設定と、出していない書き込みを見せて」と頼まれたときも使う。.llm-wiki.json が無いプロジェクトで、頼まれてもいないときは使わない。
+description: チームの LLM Wiki(作業の中で確かめた知見)を探して読む。プロジェクトに .llm-wiki.json があるときは、調査・設計・不具合の対応・ビルドや環境の問題に取りかかる前に、頼まれなくても使う。「wiki に聞いて」「wiki を開いて」「wiki の一覧」「だれが書いたか」「wiki の設定と、出していない書き込みを見せて」と頼まれたときも使う。.llm-wiki.json が無いプロジェクトで、頼まれてもいないときは使わない。
 allowed-tools:
   - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
@@ -28,3 +28,4 @@ LLM Wiki を探して読む。
 - 一覧: `<wiki> list`(`--scope`・`--state draft|stable|stale|unchecked|deprecated`・`--type`・`--user` で絞る)
 - だれが何を書いたか: `<wiki> history [パス]`
 - 設定と、まだ出していない書き込み: `<wiki> status`
+- 人がブラウザで読む画面を開く: `<wiki> browse [パス]`。画面を動かすサーバーは裏に残り、コマンドはすぐに戻るので、裏のタスクにせず 1 回だけ動かす。返事に URL が出たら、人にそのまま見せる(開けるのは 1 回だけなので、自分では開かない)。止めるのは `<wiki> browse --stop`

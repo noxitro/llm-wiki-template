@@ -5,6 +5,7 @@ import re
 import shutil
 import socket
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -79,6 +80,51 @@ class RepoTest(WikiTest):
         self.assertEqual(sorted(self.world.files()), sorted([*(f for f in before if f != "README.md"), "wiki/common/a/b/c.md"]))
         self.assertEqual(tree.oids, Tree(repo, repo.tip()).oids)
         self.assertEqual(git("log", "-1", "--format=%an %ae %cn %ce", cwd=self.world.remote), "alice alice@example.com alice alice@example.com")
+
+    def test_one_missing_text_does_not_hide_the_rest(self) -> None:
+        """git は、取り寄せられないものが 1 つあると、そこで終わる。その後ろにある、手元の分は読む。"""
+        files = {f"wiki/common/{name}.md": name * 9 for name in "abcde"}
+        self.world.seed(files)
+        repo = self.repo()
+        tree = Tree(repo, repo.tip())
+        have = [f"wiki/common/{name}.md" for name in "bd"]
+        self.assertEqual(len(tree.read_many(have)), 2)
+        away = self.world.remote.with_name("away.git")
+        self.world.remote.rename(away)
+        self.addCleanup(away.rename, self.world.remote)
+        self.assertEqual(tree.read_many(files), {path: files[path] for path in have})
+        self.assertEqual(tree.read_many(["wiki/common/a.md"]), {})
+
+    def test_a_server_that_never_answers(self) -> None:
+        """つながったまま返事が来ないと、時間切れになる。書く・探す・消すときは、読めた分だけで進まずに止まる。閲覧の画面だけは、手元の分を出す。"""
+        files = {f"wiki/common/{name}.md": name * 9 for name in "abc"}
+        self.world.seed(files)
+        repo = self.repo()
+        tree, real = Tree(repo, repo.tip()), Repo.git
+        self.assertEqual(len(tree.read_many(["wiki/common/b.md"])), 1)
+        lost = tree.oids["wiki/common/a.md"].encode()
+
+        def slow(repo: Repo, *args: str, **kwargs) -> Done:
+            if "fetch" not in args and not (args == ("cat-file", "--batch") and lost in kwargs["data"]):
+                return real(repo, *args, **kwargs)
+            raise GitError(args, -1, "180 秒待っても終わらなかった")
+
+        with mock.patch.object(Repo, "git", slow):
+            with self.assertRaisesRegex(GitError, "待っても終わらなかった"):
+                tree.read_many(files)
+            repo.partial = True
+            self.assertEqual(tree.read_many(files), {"wiki/common/b.md": files["wiki/common/b.md"]})
+
+    def test_history_needs_no_texts(self) -> None:
+        """名前の読み替え(.mailmap)や、その人の git の設定で、履歴を読むのに、取り寄せていない中身が要るようにしない。"""
+        self.world.seed({".mailmap": "Alice <alice@example.com> <a@example.com>\n", "wiki/common/a.md": "a\n" * 9})
+        self.world.seed({"wiki/common/a.md": None, "wiki/common/b.md": "a\n" * 9 + "b\n"})
+        repo = self.repo()
+        away = self.world.remote.with_name("away.git")
+        self.world.remote.rename(away)
+        self.addCleanup(away.rename, self.world.remote)
+        git("config", "log.follow", "true", cwd=repo.git_dir)
+        self.assertEqual(len(repo.log("--format=%H", repo.tip(), "--", "wiki/common/b.md", check=True).split()), 1)
 
     def test_nothing_changed_makes_no_commit(self) -> None:
         repo = self.repo()
@@ -460,6 +506,50 @@ class RepoTest(WikiTest):
                     pass
         with file_lock(path, 0.3):
             pass
+
+    def test_the_lock_is_held_by_one_thread(self) -> None:
+        """同じ Repo を 2 つのスレッドで使っても、片方が持っている間は、もう片方は待つ(持っているスレッドは、重ねて取れる)。"""
+        repo, got = self.repo(), []
+
+        def other() -> None:
+            try:
+                with repo.lock(0.3):
+                    got.append("取れた")
+            except Busy:
+                got.append("待った")
+        for held in (True, False):
+            thread = threading.Thread(target=other)
+            if held:
+                with repo.lock(), repo.lock():
+                    thread.start()
+                    thread.join()
+            else:
+                thread.start()
+                thread.join()
+        self.assertEqual(got, ["待った", "取れた"])
+
+    def test_missing_contents_come_in_one_trip(self) -> None:
+        """git の版が古くても新しくても、手元に無い中身を、1 件ずつでなく、まとめて取りに行く。"""
+        self.world.seed({f"wiki/raw/2026/12/01/log{i}-1111111{i}.md": f"出力 {i}\n" for i in range(6)})
+        for version in ((2, 31), repo_module.git_version()):
+            with self.subTest(version), swapped(LLM_WIKI_HOME=str(self.world.dir / f"home-{version[1]}")), mock.patch.object(repo_module, "git_version", return_value=version):
+                repo = Repo(self.world.url)
+                repo.ensure_clone()
+                with repo.lock():
+                    repo.sync()
+                tree, real, fetched = Tree(repo, repo.tip()), repo_module.run_git, []
+
+                def run_git(args, *more, **kwargs):
+                    fetched.extend(a for a in args if a == "fetch")
+                    return real(args, *more, **kwargs)
+                paths = [p for p in tree.paths() if "/raw/" in p]
+                with mock.patch.object(repo_module, "run_git", run_git):
+                    texts = tree.read_many(paths)
+                self.assertEqual(sorted(texts.values()), [f"出力 {i}\n" for i in range(6)])
+                self.assertEqual(len(fetched), 1)
+                with mock.patch.object(repo_module, "run_git", run_git):
+                    tree.read_many(paths)
+                self.assertEqual(len(fetched), 1, "手元にある分は、取りに行かない")
 
     def test_foreign_git_variables_are_ignored(self) -> None:
         repo = self.repo()
