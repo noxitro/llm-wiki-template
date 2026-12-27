@@ -38,7 +38,7 @@ def linker(library: Library, path: str) -> Callable[[str], dict | None]:
         if found is None:
             return {"t": "a", "href": target} if re.match(r"(?:https?://|mailto:)", target, re.IGNORECASE) else {"t": "page", "to": "", "at": unquote(target[1:])} if target.startswith("#") else None
         found, at = library.place(found), unquote(target.partition("#")[2])
-        if found in library.pages or is_evidence(found) and found in library.tree:
+        if found in library.pages or is_evidence(found) and library.has(found):
             return {"t": "page", "to": short(found), "at": at}
         if found == f"{BUNDLE}/{INDEX}":
             return {"t": "home"}
@@ -57,12 +57,12 @@ def page(library: Library, name: str) -> dict:
         body = {"blocks": [{"t": "pre", "x": reveal(found.source or "")}] if found.source else [], "notes": [], "defs": {}, "outline": []}
     order = {i: n for n, i in enumerate(body["notes"], 1)}
     used = pages.used_ids(doc)
-    sources = [{"id": i, "path": short(path_of_resource(resource)), "title": title, "n": order.get(i, 0), "used": i in used, "missing": path_of_resource(resource) not in library.tree}
+    sources = [{"id": i, "path": short(path_of_resource(resource)), "title": title, "n": order.get(i, 0), "used": i in used, "missing": not library.has(path_of_resource(resource))}
                for i, (resource, title) in found.sources.items()]
     return {**library.rows[library.numbers[path]], "readable": found.readable, "fetched": found.source is not None, **body, "sources": sources, "trust": trust(library, found), "back": backlinks(library, path),
             "out": [{"path": short(p), "count": n} for p, n in (+library.links[path]).items()], "broken": [short(p) for p in library.broken.get(path, [])], "outside": found.outside,
             "moved": [short(p) for p in library.moved.get(path, [])], "successor": short(library.successor(path)) if found.deprecated else "",
-            "unused": [short(path_of_resource(r)) for r in found.meta["unused"] if path_of_resource(r) in library.tree], "props": {k: v for k, v in doc.fields.items()}}
+            "unused": [short(path_of_resource(r)) for r in found.meta["unused"] if library.has(path_of_resource(r))], "props": {k: v for k, v in doc.fields.items()}}
 
 
 def trust(library: Library, found: Page) -> dict:
@@ -124,7 +124,8 @@ def mentions(library: Library, found: list[tuple[str, str, int]], page: str = ""
 
 def source(library: Library, name: str) -> dict:
     """ページのファイルに書いてあるまま。"""
-    return {"text": reveal(library.pages[path_in(library, name)].source or "")}
+    text = library.pages[path_in(library, name)].source
+    return {"text": reveal(text or ""), "fetched": text is not None}
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +142,7 @@ def evidence(library: Library, wanted: list[str]) -> list[dict]:
 def _evidence(library: Library, path: str, text: str | None) -> dict:
     users = [short(p) for p in library.used_by(path)]
     title = next((t for p in library.used_by(path) for r, t in library.pages[p].sources.values() if path_of_resource(r) == path), "")
-    base = {"path": short(path), "title": title, "pages": users, "there": path in library.tree, "fetched": text is not None}
+    base = {"path": short(path), "title": title, "pages": users, "there": library.has(path), "fetched": text is not None}
     doc = parse(text) if text is not None else None
     if not doc:
         return {**base, "kind": "", "blocks": [{"t": "pre", "x": reveal(text)}] if text else []}
@@ -157,7 +158,7 @@ def _evidence(library: Library, path: str, text: str | None) -> dict:
 # ---------------------------------------------------------------------------
 
 def _file(library: Library, file: history.File) -> dict:
-    return {"path": short(file.path), "how": file.how, "old": file.old, "new": file.new, "evidence": is_evidence(file.path), "there": file.path in library.tree}
+    return {"path": short(file.path), "how": file.how, "old": file.old, "new": file.new, "evidence": is_evidence(file.path), "there": library.has(file.path)}
 
 
 def changes(library: Library, name: str = "", limit: int = 200, only: str = "") -> list[dict]:

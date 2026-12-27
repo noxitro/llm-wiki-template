@@ -16,8 +16,8 @@ from pathlib import Path
 from . import pages
 from .apply import TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
 from .check import Refusal, check_local, scope_problem
-from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, read_json,
-                     resource_of, short, some_of, write_json)
+from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, read_json,
+                     resource_of, scope_of, short, some_of, write_json)
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
@@ -191,8 +191,11 @@ class Builder:
     def change(self) -> dict:
         now, person = self.session.now, self.session.person
         named = {p for s in self.sections if s.kind != "evidence" for p in (s.name, page_path(s.head.get("to", "")))}
-        if hidden := [p for p in self.session.hidden if p in named]:  # 前の書き込みが見えないまま当てると、ほかの人とぶつかったことになる
+        kept = {self._live(page_path(s.head["to"])) for s in self.sections if s.kind == "retire" and s.head.get("to")}  # 前の名前で書いてあれば、今の場所
+        if hidden := [p for p in self.session.hidden if p in named | kept]:  # 前の書き込みが見えないまま当てると、ほかの人とぶつかったことになる
             raise Unreadable(hidden, HIDDEN)
+        for path in kept:  # さらに先への案内かもしれない。読めないまま、そこを今の場所だと思って進まない
+            load(self.view, path)
         for section in self.sections:
             self.problems += missing(section)
             for path in [] if section.kind == "evidence" else [section.name, *([page_path(section.head["to"])] if section.head.get("to") else [])]:
@@ -347,6 +350,8 @@ class Builder:
 
     def _scope_problem(self, path: str) -> str | None:
         problem = scope_problem(path, self.view.scopes())
+        if problem and f"{BUNDLE}/{scope_of(path)}/.gitkeep" in self.session.hidden:
+            raise Unreadable([f"{BUNDLE}/{INDEX}"], f"scope「{scope_of(path)}」を足す書き込みは、まだ公開していなくて、重ねて読めない。")
         # 別のプロジェクトで書きかけた下書きの続きは、書いた時の scope にも置ける
         allowed = list(dict.fromkeys([*self.session.writable_scopes(), *filter(None, [self.draft.data.get("scope")])]))
         if problem or self.draft.data["maintain"] or path.split("/")[1] in allowed:
@@ -403,15 +408,7 @@ GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使�
 
 
 def receive(session: Session, text: str | None, draft_id: str | None, by: str, maintain: bool = False, review: str = "", reviewer: str = "") -> Reply:
-    late: GitError | None = None
-    try:
-        session.require_writable()
-    except GitError as e:  # 取り寄せの時間切れ。新しい下書きなら、受け取ってから止まる
-        if not session.repo.exists():
-            raise
-        if draft_id:
-            return Reply("errors", [f"{e}。", "", f"{'渡した分は、まだ受け取っていない。' if text else ''}少し待ってから、同じコマンドを、もう一度{'、同じ中身で' if text else ''}動かす。{GIVE_UP}"])
-        late = e
+    session.require_writable()
     if not draft_id and (not ACTOR_RE.match(by or "")):
         raise WikiError("--by に、書いている AI を <ハーネス>/<モデル> の形で書く(例: claude-code/claude-opus-5-6)", state="errors")
     given = bool(text and text.strip())
@@ -450,8 +447,6 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     reason = draft.data.get("reason", "") if draft.reading else ""
     draft.store("ready")  # ここから先で落ちても、渡された下書きは残る
     try:
-        if late:
-            raise late
         return _go_on(session, draft, given, reason, review, reviewer)
     except (Unreadable, GitError, Busy) as e:  # 渡された分のせいではないので、直した回数に数えない。同じ下書きをもう一度渡すと、2 つになる
         again = f"下書きは受け取ってあるので、少し待ってから、{'同じコマンドをもう一度' if review else f'`save --id {draft.id}` だけを'}動かす。"
@@ -701,11 +696,15 @@ def submit(session: Session) -> Reply:
     back = [f"- {change['draft']['id']}: {names_of(change)} — {one_line(why_returned(outcome, problems))}" for change, outcome, problems in result.returned]
     settle(session.notes, result)
     session.notes += result.troubles()
-    if back:
-        return Reply("conflict", ["次の分は、今のページに合わなかったので、公開せずに下書きに戻した。1 件ずつ、`save --id <番号>` で中身を読み、直して渡し直す。", "", *back, *(["", "出せた分:", *lines] if lines else [])])
+    left: list[str] = []
     if result.pending:
         later = "つながるようになったら、もう一度「wiki を出して」と頼んでもらう" if session.manual else "次に wiki を使うときに、自動でもう一度出る"
-        return Reply("pending", [*lines, f"出せなかった分は、まだこの PC にある。{later}。", "", f"出せなかった理由: {result.pending}"])
+        names = " / ".join(map(names_of, Outbox(session.repo).load()))
+        left = [f"出せなかった分は、まだこの PC にある{f': {names}' if names else ''}。{later}。", "", f"出せなかった理由: {result.pending}"]
+    if back:
+        return Reply("conflict", ["次の分は、今のページに合わなかったので、公開せずに下書きに戻した。1 件ずつ、`save --id <番号>` で中身を読み、直して渡し直す。", "", *back, *(["", "出せた分:", *lines] if lines else []), *_spaced(left)])
+    if left:
+        return Reply("pending", [*lines, *left])
     return Reply("published", ["公開した。" if lines else "公開したものは無い。", *lines, *_spaced(left_behind(session, 0))])
 
 

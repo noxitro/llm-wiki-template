@@ -333,14 +333,14 @@ class Tree:
     def remove(self, path: str) -> None:
         self.changes[path] = None
 
-    def save(self, message: str, author: tuple[str, str]) -> bool:
-        """変更をコミットにして、その上に進む。何も変わっていなければ False。"""
+    def save(self, message: str, author: tuple[str, str], at: str = "") -> bool:
+        """変更をコミットにして、その上に進む。何も変わっていなければ False。at は、コミットの日時(空なら今)。"""
         oids = self.repo.write_blobs(self.changes)
         changed = {p: oid for p, oid in oids.items() if self.oids.get(p) != oid}
         self.changes = {}
         if not changed:
             return False
-        self.commit = self.repo.commit(self.commit, changed, message, author)
+        self.commit = self.repo.commit(self.commit, changed, message, author, at)
         self.oids = {**self.oids, **{p: oid for p, oid in changed.items() if oid}}
         for path in (p for p, oid in changed.items() if not oid):
             self.oids.pop(path, None)
@@ -416,9 +416,21 @@ class Repo:
         self.outbox = self.dir / "outbox"
         self._holder = 0  # ロックを持っているスレッド
         self._torn: bool | None = None  # まだ見ていない
-        self.partial = False  # 取り寄せが時間切れになっても、手元の分だけで続けるか。読めないページを「無い」と取り違えない側(閲覧の画面)だけが使う
+        self._stall = threading.local()
 
     # -- 手元の状態
+
+    @property
+    def stalled(self) -> bool:
+        """取り寄せが時間切れになったか。このコマンドが終わるまで、手元の分だけを読む(取り寄せるたびに、同じだけ待つことになる)。
+
+        スレッドごとに覚える(閲覧の画面では、1 つの写しを、同時に来た求めが使う。1 件の時間切れで、ほかの分まで読めないと答えない)。
+        """
+        return getattr(self._stall, "on", False)
+
+    @stalled.setter
+    def stalled(self, on: bool) -> None:
+        self._stall.on = on
 
     @contextmanager
     def lock(self, timeout: float = 90) -> Iterator[None]:
@@ -673,6 +685,8 @@ class Repo:
     def read_blobs(self, oids: Iterable[str]) -> dict[str, bytes]:
         """`cat-file --batch` で読む(無いものは入らない)。1 行に 1 つ渡すので、改行を含みうる名前では読まない。"""
         wanted = list(dict.fromkeys(oids))
+        if self.stalled:
+            wanted = self._here(wanted)
         if not wanted:
             return {}
 
@@ -684,8 +698,7 @@ class Repo:
             try:
                 done = batch(wanted)
             except GitError:  # 時間切れ。つながったまま、返事が来ない
-                if not self.partial:
-                    raise
+                self.stalled = True
                 return Done(-1, b"", b""), False
             return done, bool(done.error()) and (bool(_BROKEN_RE.search(done.error())) or any(map(self._broken, wanted)))
 
@@ -698,15 +711,19 @@ class Repo:
                     done, _ = ask()
         out, rest = _blobs(done.stdout, wanted)
         if len(rest) > 1:  # git は、取り寄せられないものが 1 つあると、そこで終わる。その後ろの、手元にある分だけを、もう一度読む
-            here = set(self.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)", timeout=180, check=False).stdout.decode().split())
-            rest = [oid for oid in rest if oid in here]
+            rest = self._here(rest)
             out |= _blobs(batch(rest).stdout, rest)[0] if rest else {}
         return out
+
+    def _here(self, oids: list[str]) -> list[str]:
+        """手元にあるもの(取り寄せない)。"""
+        here = set(self.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)", timeout=180, check=False).stdout.decode().split())
+        return [oid for oid in oids if oid in here]
 
     def prefetch(self, commit: str, oids: Iterable[str]) -> None:
         """手元に無い中身を、1 回の通信でまとめて取り寄せる(1 件ずつ取りに行くのを避ける)。"""
         wanted = set(oids)
-        if len(wanted) < 2:
+        if len(wanted) < 2 or self.stalled:
             return
         if git_version() >= NO_LAZY_FETCH:  # 頼まれた分だけを確かめるので、ページが多くても速い
             listed = self.git("cat-file", "--batch-check=%(objectname)", data=("\n".join(wanted) + "\n").encode(), env={"GIT_NO_LAZY_FETCH": "1"}, check=False).stdout.decode()
@@ -720,7 +737,7 @@ class Repo:
             self.git("-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
                      "--filter=blob:none", "--stdin", "origin", data=("\n".join(missing) + "\n").encode(), timeout=300, check=False)
         except GitError:
-            pass  # 読めた分だけで続ける
+            self.stalled = True
 
     def log(self, *args: str, check: bool = False) -> str:
         """履歴。.mailmap とその人の設定(log.follow)は使わない。どちらも、まだ取り寄せていない中身が要る。"""
@@ -761,7 +778,7 @@ class Repo:
             out[path] = None if content is None else self._put("hash-object", "-w", "--stdin", data=content or None)[0]
         return out
 
-    def commit(self, parent: str | None, changes: dict[str, str | None], message: str, author: tuple[str, str]) -> str:
+    def commit(self, parent: str | None, changes: dict[str, str | None], message: str, author: tuple[str, str], at: str = "") -> str:
         """parent の上に、changes(パス → blob の番号。None は消す)を置いたコミットを作る。まだどこにも出さない。
 
         索引を使わず、変わるフォルダの木だけを作り直す。Windows で使えない名前のファイルが混ざっていても書けて、
@@ -774,7 +791,7 @@ class Repo:
             extra = {n.decode("utf-8", "surrogateescape") for n in listed if n} - set(changes)
             if extra:
                 raise WikiError(f"変えるつもりの無いファイルが変わったので、やめた: {', '.join(sorted(extra)[:5])}")
-        env = {"GIT_AUTHOR_NAME": author[0], "GIT_AUTHOR_EMAIL": author[1], "GIT_COMMITTER_NAME": author[0], "GIT_COMMITTER_EMAIL": author[1]}
+        env = {"GIT_AUTHOR_NAME": author[0], "GIT_AUTHOR_EMAIL": author[1], "GIT_COMMITTER_NAME": author[0], "GIT_COMMITTER_EMAIL": author[1], **({"GIT_AUTHOR_DATE": at, "GIT_COMMITTER_DATE": at} if at else {})}
         return self._put("commit-tree", root, *(["-p", parent] if parent else []), "-F", "-", data=message.encode("utf-8"), env=env)[0]
 
     def _write_tree(self, parent: str | None, changes: dict[str, str | None]) -> str:
@@ -833,7 +850,8 @@ class Repo:
         # 当てた先端のままのブランチにだけ出す。取り込んだ後に既定ブランチの名前が変わっていたとき、前の名前のブランチを新しく作ってしまわないように
         lease = f"--force-with-lease=refs/heads/{branch}:{tip or ''}"
         try:
-            done = run_git([f"--git-dir={self.git_dir}", f"--work-tree={desk}", "push", "--porcelain", lease, "origin", f"{commit}:refs/heads/{branch}"],
+            # 差分だけを送る形(thin)にすると、元になる前の中身を、送る前に取り寄せる。消したい根拠まで、この PC に届く
+            done = run_git([f"--git-dir={self.git_dir}", f"--work-tree={desk}", "push", "--porcelain", "--no-thin", lease, "origin", f"{commit}:refs/heads/{branch}"],
                            cwd=desk, env=ssh_env(self.url, self.git_dir), timeout=120, check=False)
         except GitError as e:
             return e.stderr or "終わらなかった"

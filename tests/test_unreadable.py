@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import re
+import time
 import unittest
 from unittest import mock
 
 from helpers import WikiTest, evidence, git, page, section, swapped
+from llm_wiki.common import parse_time
 from llm_wiki.publish import refresh_view
-from llm_wiki.repo import GitError, Repo, Tree, Unreadable
+from llm_wiki.repo import Repo, Tree, Unreadable
 from llm_wiki.search import Index, find
 
 LOST = "中身を取り寄せられなかった"
@@ -59,6 +61,20 @@ class PurgeTest(WikiTest):
         for name in (f"wiki/{raw}", "common/build/foo"):
             self.assertNotIn("消したい題名", self.world.read(name))
 
+    def test_what_is_erased_is_not_brought_here(self) -> None:
+        """根拠を消すのに、前の中身は要らない。消したい中身をこの PC に取り寄せず、サーバーが渡せなくても消せる。"""
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        for lost, name, title in ((True, "three", "起動で落ちる"), (False, "two", "影がちらつく")):
+            with self.subTest(lost=lost):
+                a.write(evidence(name, body=f"> 消したい中身 {name}"), page(f"common/{name}", title=title, keywords=name, body=f"**要点**: 直す。[^{name}]"))
+                raw = self.world.doc(f"common/{name}").get("sources")[0]["resource"][1:]
+                oid = git("rev-parse", f"main:wiki/{raw}", cwd=self.world.remote).strip()
+                if lost:
+                    (self.world.remote / "objects" / oid[:2] / oid[2:]).rename(self.world.dir / "kept")
+                self.assertIn("消した(", b.admin("purge", raw, "--yes"))
+                self.assertEqual(b.repo._here([oid]), [])
+                self.assertIn("(中身を消した根拠)", self.world.read(f"wiki/{raw}"))
+
     def test_what_waits_is_not_taken_back_for_nothing(self) -> None:
         """消せないのに、消すファイルに触れている未公開の書き込みだけを、下書きに戻さない。"""
         a = self.world.pc("alice")
@@ -100,6 +116,19 @@ class PurgeTest(WikiTest):
         self.assertIn("リンクが切れるページ: common/two", a.admin("purge", "common/build/foo"))
 
 
+    def test_the_title_does_not_come_back_with_an_old_text(self) -> None:
+        """消した根拠の題名が、前に読んだ文章からの直しで、ページに戻らない。"""
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        a.write(evidence(), evidence("two", title="消したい題名"), page(body="**要点**: bar.lib が要る。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^two]"))
+        log, two = (s["id"] for s in self.world.doc("common/build/foo").get("sources"))
+        base, raw = b.base("common/build/foo"), self.world.doc("common/build/foo").get("sources")[1]["resource"][1:]
+        a.write(page(base=a.base("common/build/foo"), body=f"**要点**: bar.lib が要る。[^{log}]\n\n- 一つ目。[^{log}]"))
+        self.assertIn("消した(", a.admin("purge", raw, "--yes"))
+        b.write(page(base=base, body=f"**要点**: bar.lib と baz.lib が要る。[^{log}][^{two}]\n\n- 一つ目。[^{log}]\n\n- 二つ目。[^{two}]"))
+        self.assertIn(f"[^{two}]", self.world.read("common/build/foo"))
+        self.assertNotIn("消したい題名", self.world.read("common/build/foo"))
+
+
 class ReadTest(WikiTest):
     def setUp(self) -> None:
         super().setUp()
@@ -116,6 +145,23 @@ class ReadTest(WikiTest):
                     self.assertIn(note, pc.wiki(*args))
                 self.assertNotIn(LOST, pc.wiki(*args))
 
+    def test_a_server_that_does_not_answer(self) -> None:
+        """返事が来ずに時間切れになっても、取り寄せられなかったときと同じに、読めた分で答える。待つのは 1 回だけ。"""
+        self.b.wiki("lint")
+        for name in ("common/build/foo", "common/three"):
+            self.world.seed({f"wiki/{name}.md": self.world.read("common/build/foo") + "\n"})
+            for args in (("search", "shadow"), ("list",), ("maintain",), ("lint",), ("guide", "ingest"), ("show", "common/build/foo", "common/two")):
+                with self.subTest(args=args), self.world.silent("common/build/foo", *({"common/three"} & {name})) as waits:
+                    told = self.b.wiki(*args)
+                self.assertEqual((self.b.code, len(waits)), (0, 1), told)
+                self.assertIn("common/build/foo", told)
+                self.assertIn(LOST, told)
+                self.assertTrue(args[0] in ("maintain", "lint", "guide") or "影がちらつく" in told, told)
+        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md") + "\n"})
+        for args in (("search", "shadow"), ("show", "common/two")):
+            with self.world.silent("wiki/index.md"):
+                self.assertIn("影がちらつく", self.b.wiki(*args))
+
     def test_nothing_found_is_not_nothing_there(self) -> None:
         with self.world.out_of_reach("common/build/foo"):
             told = self.b.wiki("search", "LNK2019")
@@ -125,6 +171,63 @@ class ReadTest(WikiTest):
             self.assertIn("common/two", self.b.wiki("search", "shadow"), "読めた分では答える")
         self.assertIn("common/build/foo", self.b.wiki("search", "LNK2019"))
         self.assertIn("それでも無ければ、wiki には無い", self.b.wiki("search", "nowhere"))
+
+    def test_every_row_is_in_some_part(self) -> None:
+        """続きを読む間に、取り寄せられるかどうかが変わっても、どちらの部にも出ない行を作らない。読めなかったことは、どの部にも付ける。"""
+        text = self.world.read("common/two")
+        self.world.seed({f"wiki/common/many/p{i:03}.md": text.replace("影がちらつく", f"題名 {i:03} " + "あ" * 40) for i in range(160)})
+        lost = [f"common/many/p{i}" for i in (158, 159)]
+        whole = self.b.wiki("list") + self.b.wiki("list", "--part", "2")
+        self.assertIn("[2/2]", whole)
+        rows = set(re.findall(r"common/many/p\d+", whole))
+        for first in (True, False):
+            told = []
+            for part in ("1", "2"):
+                if (part == "1") == first:
+                    self.world.seed({f"wiki/{name}.md": self.world.read(name) + f"\n{part}\n" for name in lost})
+                    with self.world.out_of_reach(*lost):
+                        self.b.wiki("search", "x")  # 続きの部は取り込まない。同じ PC の、ほかのセッションが取り込んだとき
+                        told.append(self.b.wiki("list", "--part", part))
+                    self.assertIn(f"2 ページの{LOST}", told[-1])
+                else:
+                    told.append(self.b.wiki("list", "--part", part))
+            self.assertEqual(set(re.findall(r"common/many/p\d+", "".join(told))), rows, first)
+
+    def test_the_rest_of_a_list_is_the_rest_of_the_same_list(self) -> None:
+        """続きを読む間に、ほかの人がページを消しても、間の行が抜けない。間が空いても同じ。"""
+        text = self.world.read("common/two")
+        self.world.seed({f"wiki/common/many/p{i:03}.md": text.replace("影がちらつく", f"題名 {i:03} " + "あ" * 40) for i in range(160)})
+        self.b.fetch_interval = self.config["fetch_interval_seconds"]
+        told = self.b.wiki("list")
+        self.world.seed({f"wiki/common/many/p{i:03}.md": None for i in range(4)})
+        self.b.repo.update_state(fetched=time.time() - 3600)
+        self.assertEqual(len(set(re.findall(r"common/many/p\d+", told + self.b.wiki("list", "--part", "2")))), 160)
+        self.assertNotIn("p000", self.b.wiki("list"))
+
+    def test_the_layers_under_a_lost_tip(self) -> None:
+        """先端の印が壊れて、つながらない。前に重ねた分があっても、公開済みの分だけを見る点検は、できたことにしない。"""
+        with mock.patch.object(Repo, "push", return_value="通信できない"):
+            self.b.approve(self.b.save(evidence("three"), page("common/three", title="起動で落ちる", keywords="boot", body="**要点**: 起動。[^three]")))
+        self.b.wiki("search", "x")
+        self.world.remote.rename(self.world.dir / "gone")
+        with mock.patch.object(Repo, "tip", return_value=None), mock.patch.object(Repo, "unsure", return_value=True):
+            for command in ("lint", "maintain"):
+                self.assertEqual(self.b.wiki(command).state, "git_error")
+            self.assertIn("common/build/foo", self.b.wiki("search", "LNK2019"))
+            self.b.repo.update_state(empty=True)  # 空の wiki に、最初の中身だけを重ねてある。その後で、ほかの人が書いたかもしれない
+            self.assertEqual(self.b.wiki("search", "LNK2019").state, "git_error")
+
+    def test_a_copy_that_was_never_filled_is_not_an_answer(self) -> None:
+        """何も取り込めていないのに、「無い」「0 ページ」「見直すページは無い」と答えない。"""
+        self.b.wiki("show", "common/two")
+        with mock.patch.object(Repo, "tip", return_value=None), mock.patch.object(Repo, "unsure", return_value=True), mock.patch.object(Repo, "view", return_value=None):
+            for args in (("search", "LNK2019"), ("show", "common/two"), ("list",), ("maintain",), ("lint",), ("history",)):
+                with self.subTest(args=args):
+                    told = self.b.wiki(*args)
+                    self.assertEqual((told.state, self.b.code), ("git_error", 1))
+                    self.assertIn("まだ取り込めていない", told)
+                    self.assertNotRegex(told, "無い(?!い)[。(\n]|0 ページ|0 件")
+            self.assertIn("探し方", self.b.wiki("guide", "query"))
 
     def test_the_old_text_is_not_an_answer(self) -> None:
         """前の文章を索引に持っていても、今の文章を取り寄せられなければ、そう言う。"""
@@ -334,46 +437,17 @@ class SendTest(WriteCase):
         self.assertState(self.b.approve(second, token), "published")
         self.assertEqual([s["title"] for s in self.world.doc(foo).get("sources")], ["ビルドの出力", "影の出力"])
 
-    def test_a_new_draft_is_kept_when_the_answer_never_comes(self) -> None:
-        """下書きを見る前の、読む位置を作る所で時間切れになっても、渡された中身と番号を残す。"""
-        b, stem = self.world.pc("carol", submit="manual"), self.world.doc("common/build/foo").get("sources")[0]["id"]
-        self.assertState(b.approve(b.save(page(base=b.base("common/build/foo"), description="carol の説明。", body=None))), "queued")
-        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{stem}]"))
-        lost, real = git("rev-parse", "main:wiki/common/build/foo.md", cwd=self.world.remote), Repo.read_blobs
-
-        def slow(repo: Repo, oids) -> dict[str, bytes]:
-            oids = list(oids)
-            if lost in oids:
-                raise GitError(("cat-file",), -1, "180 秒待っても終わらなかった")
-            return real(repo, oids)
-
-        new = page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]")
-        with mock.patch.object(Repo, "read_blobs", slow):
-            told = self.assertState(b.save(evidence("two"), new), "errors")
-            self.assertIn(f"`save --id {told.id}` だけを動かす", told)
-            again = self.assertState(b.save(new, draft=told.id), "errors")
-            self.assertIn("渡した分は、まだ受け取っていない。少し待ってから、同じコマンドを、もう一度、同じ中身で動かす", again)
-        self.assertState(b.save_again(told.id), "review")
-
-    def test_a_server_that_never_answers(self) -> None:
+    def test_a_draft_is_kept_when_the_answer_never_comes(self) -> None:
         """つながったまま返事が来ず、時間切れになっても、下書きの番号を返し、審査に通った分は残して後で出す。"""
         stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
         mine = self.b.save(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None))
         token = self.b.review(mine)
         self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: bar.lib が要る。[^{stem}]\n\n- alice の行。[^{stem}]"))
-        lost, real = git("rev-parse", "main:wiki/common/build/foo.md", cwd=self.world.remote), Repo.read_blobs
-
-        def slow(repo: Repo, oids) -> dict[str, bytes]:
-            oids = list(oids)
-            if lost in oids:
-                raise GitError(("cat-file",), -1, "180 秒待っても終わらなかった")
-            return real(repo, oids)
-
-        with mock.patch.object(Repo, "read_blobs", slow):
+        with self.world.silent("common/build/foo"):
             told = self.assertState(self.b.save(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]")), "errors")
             self.assertIn(f"`save --id {told.id}` だけを動かす", told)
         before = git("rev-parse", "main~1", cwd=self.world.remote)
-        with mock.patch.object(Repo, "read_blobs", slow), mock.patch("llm_wiki.session.Session.open", lambda session: Tree(session.repo, before)):
+        with self.world.silent("common/build/foo"), mock.patch("llm_wiki.session.Session.open", lambda session: Tree(session.repo, before)):
             self.assertState(self.b.approve(mine, token), "pending")
         self.assertEqual(len(self.b.outbox()), 1)
         self.b.repo.update_state(retry_after=0)
@@ -397,7 +471,10 @@ class SendTest(WriteCase):
 
     def test_the_format_is_not_needed_to_begin(self) -> None:
         """形の番号を読めないだけなら、決まりを出し、下書きを受け取り、審査まで進む。確かめるのは、公開の直前。"""
+        self.b.wiki("search", "x")
         self.world.seed({"wiki/index.md": self.world.read("wiki/index.md") + "\n"})
+        with self.world.silent("wiki/index.md"):
+            self.assertState(self.b.save(evidence("three"), page("common/three", title="音が途切れる", keywords="sound", body="**要点**: 音。[^three]")), "review")
         with self.world.out_of_reach("wiki/index.md"):
             for name in ("ingest", "maintain"):
                 self.assertIn("手順", self.b.wiki("guide", name))
@@ -563,6 +640,207 @@ class WaitingTest(WriteCase):
                 self.assertIn(f"そのまま残る、このページの根拠: {entry['resource'][1:-3]}(", self.b.admin("purge", *args))
         self.assertEqual(self.b.outbox(), [])
 
+    def test_the_evidence_a_later_writing_added(self) -> None:
+        """前の書き込みは重ねて読めて、その上に重ねた書き込みだけを読めないときも、後の方が足した公開済みの根拠を、黙っていない。"""
+        entry = self.world.doc("common/build/foo").get("sources")[0]
+        self.pending(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        two = re.search(r"\[\^(two-[0-9a-f]{8})\]", self.b.wiki("show", "common/two"))[1]
+        self.pending(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None), page("common/two", base=self.b.base("common/two"), body=f"**要点**: 影。[^{two}] foo も要る。[^{entry['id']}]"))
+        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{entry['id']}]"))
+        with self.world.out_of_reach("common/build/foo"):
+            self.assertNotIn(entry["id"], self.b.wiki("show", "common/two"))
+            for args in ((), ("--yes",)):
+                self.assertIn(f"そのまま残る、このページの根拠: {entry['resource'][1:-3]}(", self.b.admin("purge", "common/two", *args))
+        self.assertEqual(self.b.outbox(), [])
+
+    def test_the_evidence_another_waiting_writing_holds(self) -> None:
+        """消すページの根拠を持っているのが、取り消さない、別の未公開の書き込みのときも、黙っていない。"""
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        self.pending(evidence("three"), page("common/three", title="起動で落ちる", keywords="boot", body="**要点**: 起動。[^three]"))
+        three = re.search(r"\[\^(three-[0-9a-f]{8})\]", self.b.wiki("show", "common/three"))[1]
+        self.pending(page("common/two", title="影がちらつく", keywords="shadow", body=f"**要点**: 影。[^{three}]"))
+        self.pending(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None), page("common/two", base=self.b.base("common/two"), description="もう一度直した。", body=None))
+        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{stem}]"))
+        with self.world.out_of_reach("common/build/foo"):
+            for args in ((), ("--yes",)):
+                self.assertRegex(self.b.admin("purge", "common/two", *args), rf"そのまま残る、このページの根拠: raw/[0-9/]+/{three}\(")
+        self.assertEqual(len(self.b.outbox()), 1)
+
+    def test_a_page_someone_removed_is_gone(self) -> None:
+        """公開されていたページが消されたのは、この PC の書き込みを重ねて読めなくても分かる。「まだ読めない」とは言わない。"""
+        self.a.write(evidence("three"), page("common/three", title="起動で落ちる", keywords="boot", body="**要点**: 起動。[^three]"))
+        entry = self.world.doc("common/build/foo").get("sources")[0]
+        self.pending(*(page(name, base=self.b.base(name), description="bob の説明。", body=None) for name in ("common/build/foo", "common/three")), evidence("two"),
+                     page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        self.pending(section("move", "common/two", base=self.b.base("common/two"), to="common/new"), page("common/three", base=self.b.base("common/three"), description="もう一度直した。", body=None))
+        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{entry['id']}]"))
+        self.a.admin("purge", "common/three", "--yes")
+        self.b.repo.update_state(retry_after=0)
+        with self.world.out_of_reach("common/build/foo"):
+            told = self.b.wiki("show", "common/three", "common/two", "common/new")
+        self.assertIn("# common/three\n\nこのページは無い", told)
+        self.assertEqual(told.count("このページは無い"), 1, told)
+
+    def test_a_scope_that_waits_is_there(self) -> None:
+        """足した scope をまだ公開できていなくて、一覧を読めない。「無い」と言って、書く場所を替えさせない。"""
+        with mock.patch.object(Repo, "push", return_value="error: 403"):
+            self.b.admin("add-scope", "audio", "--description", "音", "--yes")
+        self.b.set_up(scope="audio")
+        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md") + "\n"})
+        with self.world.out_of_reach("wiki/index.md"):
+            told = self.assertState(self.b.save(evidence("two"), page("audio/two", title="音が途切れる", keywords="sound", body="**要点**: 音。[^two]")), "errors")
+            self.assertIn(f"scope「audio」を足す書き込みは、まだ公開していなくて、重ねて読めない。index の{LOST}", told)
+            self.assertNotIn("直す所", told)
+            self.assertIn("scope: audio", self.b.admin("setup-project", "--scope", "audio", "--dir", str(self.b.project)))
+            self.assertIn("audio", self.b.admin("scopes").splitlines())
+            self.assertIn("scope audio は、もうある。ただし、まだ公開できていない", self.b.admin("add-scope", "audio", "--description", "音", "--yes"))
+            self.assertIn("scope「video」は無い", self.b.admin("setup-project", "--scope", "video", "--dir", str(self.b.project)))
+        self.assertEqual(len(self.b.outbox()), 1)
+        self.b.repo.update_state(retry_after=0)
+        self.assertState(self.b.save_again(told.id), "review")
+
+    def test_a_page_named_by_its_old_name(self) -> None:
+        """まとめる先を前の名前で書いても、自分の未公開の書き込みを読めないだけなのに、ほかの人とぶつかったと言わない。"""
+        foo, stem = "common/build/foo", self.world.doc("common/build/foo").get("sources")[0]["id"]
+        for name, title, word in (("old", "影がちらつく", "shadow"), ("three", "影がちらつく(起動時)", "shadow")):
+            self.a.write(evidence(name), page(f"common/{name}", title=title, keywords=word, tags="render", body=f"**要点**: 影。[^{name}]", different_from="common/old" if name == "three" else ""))
+        self.assertState(self.a.save(section("move", "common/old", base=self.a.base("common/old"), to="common/new")), "published")
+        new = self.world.doc("common/new").get("sources")[0]["id"]
+        self.pending(page(base=self.b.base(foo), description="bob の説明。", body=None), page("common/new", base=self.b.base("common/new"), title="影がちらつく", body=f"**要点**: bob の影。[^{new}]"))
+        three, kept = self.b.base("common/three"), self.b.base("common/new")
+        self.a.write(page(base=self.a.base(foo), body=f"**要点**: alice の文。[^{stem}]"))
+        told = []
+        with self.world.out_of_reach(foo):
+            for to in ("common/new", "common/old"):
+                told.append(self.assertState(self.b.save(section("retire", "common/three", base=three, to=to, to_base=kept)), "errors"))
+                self.assertIn(f"まだ公開していない前の書き込みを、重ねて読めない。common/new の{LOST}", told[-1])
+        self.b.repo.update_state(retry_after=0)
+        self.assertNotIn("ぶつかった", self.b.save_again(told[1].id))
+
+    def test_it_is_not_gone_while_another_session_lays_it_again(self) -> None:
+        """重ねられなくなった一瞬に、別のセッションが読む。記録を書き終えるのを待ち、「無い」と言わない。"""
+        foo, stem = "common/build/foo", self.world.doc("common/build/foo").get("sources")[0]["id"]
+        self.pending(page(base=self.b.base(foo), description="bob の説明。", body=None), evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        self.a.write(page(base=self.a.base(foo), body=f"**要点**: alice の文。[^{stem}]"))
+        with self.world.out_of_reach(foo):
+            self.b.wiki("show", foo)
+        repo, after, told = self.b.repo, self.b.repo.state(), []
+        repo.update_state(hidden=[self.world.commits(), {}])  # 読む位置だけが先に進み、記録は、まだ前のまま
+        with mock.patch("time.sleep", lambda seconds: seconds and repo.update_state(hidden=after["hidden"])), mock.patch("llm_wiki.session.refresh", return_value=[]):
+            told.append(self.b.wiki("show", "common/two"))
+        self.assertNotIn("このページは無い", told[0])
+        self.assertIn("common/two", told[0].split("無いように見える: ")[1])
+
+    def test_the_page_i_wrote_does_not_change_by_itself(self) -> None:
+        """つながらない間に何度重ね直しても、だれも書いていないページの番号と日時は変わらない。"""
+        self.a.write(evidence("three", title="音の出力"), page("common/three", title="音が途切れる", keywords="sound", body="**要点**: 音。[^three]"))
+        self.b.wiki("show", "common/build/foo")
+        three = self.world.doc("common/three").get("sources")[0]["id"]
+        gone = self.world.dir / "gone"
+        self.world.remote.rename(gone)
+        self.assertState(self.b.approve(self.b.save(page("common/two", title="影がちらつく", keywords="shadow", body=f"**要点**: 影。[^{three}]"))), "pending")
+        first = self.b.base("common/two")
+        for minute in ("02", "04"):
+            self.b.now = f"2026-12-22T10:{minute}:00Z"
+            with swapped(LLM_WIKI_HOME=str(self.b.home)), self.b.repo.lock():
+                refresh_view(self.b.repo, self.config, parse_time(self.b.now))
+            self.assertEqual(self.b.base("common/two"), first)
+        gone.rename(self.world.remote)
+        def again(minute: str) -> str:
+            self.b.now = f"2026-12-22T10:{minute}:00Z"
+            self.b.repo.update_state(retry_after=0)
+            with mock.patch.object(Repo, "push", return_value="error: 403"):
+                return self.b.base("common/two")
+        first = again("06")  # 根拠の題名が届いて、文章が変わる
+        self.world.seed({"wiki/common/four.md": self.world.read("common/three").replace("音が途切れる", "起動で落ちる")})
+        self.assertEqual(again("08"), first, "ほかの人が、別のページを書いただけ")
+        self.assertIn("common/four", self.b.wiki("list"))
+        self.b.repo.update_state(retry_after=0)
+        self.b.wiki("search", "x")
+        self.assertEqual(self.world.doc("common/two").get("sources")[0]["title"], "音の出力")
+
+    def test_a_page_written_together_does_not_change_either(self) -> None:
+        """一緒に書いた別のページを、ほかの人が直した。下が変わっていないページの、番号と日時は変わらない。"""
+        self.a.write(evidence("three"), page("common/three", title="起動で落ちる", keywords="boot", body="**要点**: 起動。[^three]"))
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        self.pending(*(page(name, base=self.b.base(name), description="bob の説明。", body=None) for name in ("common/build/foo", "common/three")))
+        first = {name: self.b.base(name) for name in ("common/build/foo", "common/three")}
+        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{stem}]"))
+        self.b.now = "2026-12-22T10:40:00Z"
+        self.b.repo.update_state(retry_after=0)
+        with mock.patch.object(Repo, "push", return_value="error: 403"):
+            self.assertIn("alice の文", self.b.wiki("show", "common/build/foo"))
+            self.assertEqual({name for name in first if self.b.base(name) != first[name]}, {"common/build/foo"})
+
+    def test_a_clock_that_was_ahead(self) -> None:
+        """時計が進んでいた間に重ねた日時を、時計を直した後まで使い続けない。"""
+        self.b.now = "2027-12-22T10:00:00Z"
+        self.pending(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        self.assertIn("2027-12-22", self.b.wiki("show", "common/two"))
+        self.b.now = "2026-12-22T11:00:00Z"
+        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md") + "\n"})
+        self.b.repo.update_state(retry_after=0)
+        with mock.patch.object(Repo, "push", return_value="error: 403"):
+            self.assertNotIn("2027-12-22", self.b.wiki("show", "common/two"))
+
+    def test_laying_the_same_thing_again_makes_the_same_view(self) -> None:
+        """1 件を重ねられない間は、読むたびに重ね直す。何も変わっていなければ、読む位置も変わらない。"""
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        self.pending(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        self.pending(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None))
+        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{stem}]"))
+        views = []
+        with self.world.out_of_reach("common/build/foo"):
+            for _ in range(2):
+                self.b.repo.update_state(retry_after=0)
+                self.assertIn("影。", self.b.wiki("show", "common/two"))
+                views.append(self.b.repo.view())
+                time.sleep(1.1)
+        self.assertEqual(views[0], views[1])
+
+
+class SilentTest(WriteCase):
+    """つながったまま、返事が来ずに時間切れになるとき。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        self.pending(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None))
+        self.pending(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        self.two = next(path.stem.split("-", 1)[1] for path in self.b.outbox() if "common/two" in path.read_text(encoding="utf-8"))
+        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{self.stem}]"))
+        self.b.repo.update_state(retry_after=0)
+
+    def test_a_correction_is_not_lost(self) -> None:
+        """公開を待っている書き込みを直して渡す。取り消すだけ取り消して、直した分を落とさない。"""
+        new = page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 直した影。[^two]")
+        with self.world.silent("common/build/foo") as waits:
+            told = self.assertState(self.b.save(new, draft=self.two), "errors")
+        self.assertIn(f"`save --id {self.two}` だけを動かす", told)
+        self.assertEqual(len(waits), 1, "1 つのコマンドの間に、何度も時間切れまで待たない")
+        self.assertState(self.b.approve(self.b.save_again(self.two)), "published")
+        self.assertIn("直した影", self.world.read("common/two"))
+
+    def test_what_can_be_read_is_read(self) -> None:
+        with self.world.silent("common/build/foo") as waits:
+            self.assertIn("影。", self.b.wiki("show", "common/two"))
+        self.assertEqual(len(waits), 1)
+
+    def test_unpublished_writing_is_taken_back(self) -> None:
+        """関係の無いページを読めないだけで、消すのを頼まれた未公開の書き込みを残し、後で公開しない。"""
+        for args, said in ((("common/build/foo",), f"common/build/foo の{LOST}"), (("common/two",), "取り消す"), (("common/two", "--yes"), "どこにも公開していない")):
+            with self.world.silent("common/build/foo") as waits:
+                self.assertIn(said, self.b.admin("purge", *args))
+            self.assertEqual(len(waits), 1, args)
+        self.b.repo.update_state(retry_after=0)
+        self.b.wiki("search", "x")
+        self.assertNotIn("wiki/common/two.md", self.world.files())
+
+    def test_discard_says_what_it_did(self) -> None:
+        with self.world.silent("common/build/foo"):
+            self.assertIn(f"まだ公開していない書き込み {self.two} を取り消した", self.b.wiki("discard", self.two))
+        self.assertEqual(len(self.b.outbox()), 1)
+
 
 class LinkTest(WikiTest):
     def setUp(self) -> None:
@@ -572,6 +850,28 @@ class LinkTest(WikiTest):
         self.a.write(evidence("own"), page("common/foo", body="**要点**: [前](/common/old.md) を見る。[^own]"))
         self.assertState(self.a.save(section("move", "common/old", base=self.a.base("common/old"), to="common/new")), "published")
         self.stem = self.world.doc("common/foo").get("sources")[0]["id"]
+
+    def test_where_the_page_went(self) -> None:
+        """移った先から、さらに移っている。その案内を読めないまま、途中の場所を「今の場所」と教えない。"""
+        self.a.write(evidence("three"), page("common/three", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^three]"))
+        three, base = self.world.doc("common/three").get("sources")[0]["id"], self.b.base("common/three")
+        for name, to in (("three", "mid"), ("mid", "last")):
+            self.assertState(self.a.save(section("move", f"common/{name}", base=self.a.base(f"common/{name}"), to=f"common/{to}")), "published")
+        with self.world.out_of_reach("common/mid"):
+            told = self.assertState(self.b.save(page("common/three", base=base, title="影がちらつく", body=f"**要点**: 直した。[^{three}]")), "errors")
+        self.assertIn(f"common/mid の{LOST}", told)
+        self.assertIn("今の場所: common/last", self.assertState(self.b.save_again(told.id), "conflict"))
+
+    def test_the_page_that_stays_named_by_its_old_name(self) -> None:
+        """まとめ先を前の名前で書いてあり、その案内を読めない。正しい下書きを、「直す所がある」と返さない。"""
+        same = {"title": "音が途切れる", "keywords": "old"}
+        self.a.write(evidence("three"), page("common/three", body="**要点**: 音。[^three]", different_from="common/new", **same))
+        parts = page("common/new", base=self.b.base("common/new"), description="まとめた。", body=None), section("retire", "common/three", base=self.b.base("common/three"), to="common/old")
+        with self.world.out_of_reach("common/old"):
+            told = self.assertState(self.b.save(*parts), "errors")
+        self.assertIn(f"common/old の{LOST}", told)
+        self.assertNotIn("直す所", told)
+        self.assertNotIn("to_base", self.b.save_again(told.id))
 
     def test_a_fixed_link_waits_for_the_page_it_pointed_to(self) -> None:
         """移った先へのリンクの直しを、行き先を読めないだけで、ほかの人の書き込みとぶつかったと言わない。"""

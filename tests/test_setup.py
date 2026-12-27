@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import unittest
 from unittest import mock
 
@@ -528,6 +529,16 @@ class PurgeTest(WikiTest):
         with mock.patch.object(Repo, "lock", shown):
             a.wiki("search", "LNK2019")
         self.assertIn("どこにも公開していない", a.admin("purge", "common/build/foo", "--yes"))
+        self.assertNotIn("消したい文", git("log", "-p", "--all", cwd=self.world.remote))
+
+    def test_a_clock_that_steps_back_does_not_publish_what_goes(self) -> None:
+        """下見の後で、時計が合わせ直されて少し戻っても、出すのを休んだままにする。"""
+        a, real = self.world.pc("alice"), time.time
+        self.pending(a, evidence(), page(body="**要点**: 消したい文。[^log]"))
+        self.assertIn("公開せずに取り消す", a.admin("purge", "common/build/foo"))
+        with mock.patch("time.time", lambda: real() - 30):
+            a.wiki("search", "LNK2019")
+        self.assertEqual(len(a.outbox()), 1)
         self.assertNotIn("消したい文", git("log", "-p", "--all", cwd=self.world.remote))
 
     def test_nothing_is_claimed_while_the_copy_cannot_be_read(self) -> None:

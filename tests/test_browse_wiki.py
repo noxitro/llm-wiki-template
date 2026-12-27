@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import NOW, World, evidence, git, page, section, swapped
+from helpers import NOW, WikiTest, World, evidence, git, page, section, swapped
 from llm_wiki import repo as repo_module, setup
 from llm_wiki.browse import find, history, markup, process, query, views, wikis
 from llm_wiki.browse.care import Checked
@@ -788,6 +788,78 @@ class OutageTest(_Seen):
         with mock.patch.object(Repo, "_sync", return_value="fatal: 断られた"):
             self.wiki._fetch()
         self.assertEqual(repo_module.ssh_env.cache_info().currsize, 0)
+
+
+class WaitingTest(WikiTest):
+    """この PC で書いて、まだ公開していないページを、今の wiki に重ねて読めない間のこと。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.a, self.b = self.world.pc("alice"), self.world.pc("bob")
+        self.a.write(evidence(), page())
+        self.a.write(evidence("three", title="起動の記録"), page("common/three", title="起動で落ちる", keywords="boot", body="**要点**: 起動。[^three]"))
+        stem, three = (self.world.doc(name).get("sources")[0]["id"] for name in ("common/build/foo", "common/three"))
+        with mock.patch.object(Repo, "push", return_value="error: 403"):
+            self.b.approve(self.b.save(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None), evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]")))
+        self.raw = re.findall(r"raw/2026/12/22/two-[0-9a-f]{8}", self.b.wiki("show", "common/two"))[0]
+        # 公開済みのページが、まだ公開していないページと根拠を指している
+        text = self.world.read("common/three").replace("起動。", "起動。[影](two.md)と[影](two)と[影の記録](/" + self.raw + ".md)を見る。")
+        self.world.seed({"wiki/common/three.md": text})
+        env = swapped(LLM_WIKI_HOME=str(self.b.home), LLM_WIKI_NOW=NOW)
+        env.__enter__()
+        self.addCleanup(env.__exit__, None, None, None)
+        self.wiki = wikis.Wiki(places()[0])
+        self.addCleanup(setattr, self.wiki, "_seen", -1e9)
+        self.fetch()
+        self.assertEqual({r["path"]: r["state"] for r in self.wiki.library.rows}["common/two"], "draft")
+        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{stem}]"))
+
+    def fetch(self) -> dict[str, dict]:
+        self.wiki._read()
+        self.wiki._fetch()
+        self.wiki._read()
+        return {r["path"]: r for r in self.wiki.library.rows}
+
+    def test_one_that_does_not_come_does_not_hold_the_rest(self) -> None:
+        """1 件の根拠が時間切れになっても、同時に来た、ほかの求めには、取り寄せて答える。"""
+        self.fetch()
+        library = self.wiki.library
+        foo, three = (self.world.doc(name).get("sources")[0]["resource"][1:-3] for name in ("common/build/foo", "common/three"))
+        got = {}
+        with self.world.silent(foo) as waits:
+            for name in (foo, three):  # サーバーは、1 つの求めに 1 つのスレッドで答える
+                asked = threading.Thread(target=lambda: got.update({name: views.evidence(library, [name])[0]["fetched"]}))
+                asked.start()
+                asked.join()
+        self.assertEqual((got, len(waits)), ({foo: False, three: True}, 1))
+
+    def test_it_is_waiting_not_gone(self) -> None:
+        with self.world.out_of_reach("common/build/foo"):
+            rows, library = self.fetch(), self.wiki.library
+            self.assertEqual((rows["common/two"]["state"], rows["common/two"]["has"]), ("away", []))
+            self.assertFalse(views.page(library, "common/two")["fetched"])
+            self.assertEqual([(e["there"], e["fetched"]) for e in views.evidence(library, [self.raw])], [(True, False)])
+            self.assertEqual((views.page(library, "common/three")["broken"], "broken" in rows["common/three"]["has"]), ([], False), "リンクが切れているとは言わない")
+            self.assertGreaterEqual(find.find(library, self.wiki.proofs, "shadow")["away"], 1)
+            self.assertNotIn("failed", Checked().look(library))
+            while self.wiki.proofs.step(library):
+                pass
+            self.assertIn("common/two", library.heading)
+            self.wiki.near("common/two")
+            self.assertEqual([views.source(library, name)["fetched"] for name in ("common/two", "common/three")], [False, True])
+            self.assertEqual([name for name, row in rows.items() if row.get("behind")], ["common/build/foo"], "公開済みの、前の文章が見えている")
+        rows = self.fetch()
+        self.assertEqual((rows["common/two"]["state"], views.page(self.wiki.library, "common/two")["fetched"], self.wiki.library.heading), ("draft", True, ""))
+        self.assertFalse([name for name, row in rows.items() if "behind" in row])
+
+    def test_the_turn_is_not_held_for_long(self) -> None:
+        """返事が来ない間に取り込んでも、書く順番を握ったまま、何度も時間切れまで待たない。つながれば、また取り寄せる。"""
+        with self.world.silent("common/build/foo") as waits:
+            self.wiki._fetch()
+            self.assertEqual(len(waits), 1)
+            self.wiki._fetch()
+            self.assertEqual(len(waits), 2)
+        self.assertEqual(self.fetch()["common/two"]["state"], "draft")
 
 
 if __name__ == "__main__":
