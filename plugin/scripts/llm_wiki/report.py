@@ -6,7 +6,7 @@ from typing import Callable, Iterable
 
 from . import pages
 from .check import DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, TITLE_MAX, WARN, Finding, can_merge, check_page_path, check_tree, render as render_findings, which_stays
-from .common import (BUNDLE, CLOCK_SKEW, COMMON, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
+from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
                      path_of_resource, scope_of, short, unmangle)
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
@@ -17,7 +17,7 @@ from .save import left_behind
 from .search import alike
 from .session import Session
 
-UNREADABLE = "中身を取り寄せられなかった。つながるときに、もう一度読む"
+UNREADABLE = f"{NOT_READ}。つながるときに、もう一度読む"
 
 
 def with_heading(session: Session, text: str, listed: bool = False) -> str:
@@ -41,7 +41,7 @@ def show(session: Session, names: list[str]) -> str:
         path = page_path(name)
         if is_evidence(path):
             text = tree.read(path)
-            out += [f"# 根拠 {short(path)}", "", fence(short(path), text) if text is not None else UNREADABLE if path in tree else "無い", ""]
+            out += [f"# 根拠 {short(path)}", "", fence(short(path), text) if text is not None else UNREADABLE if path in tree or path in session.hidden else "無い", ""]
             continue
         out += [*_show_page(session, tree, path), ""]
     return with_heading(session, "\n".join(out))
@@ -60,6 +60,8 @@ def _show_page(session: Session, tree: Tree, path: str) -> list[str]:
         except YamlError:
             return None
 
+    if path not in tree and path in session.hidden:
+        return [f"# {short(path)}", "", UNREADABLE]
     if path not in tree or not is_page(path):
         return [f"# {short(path)}", "", "このページは無い。search で探す"]
     target = pages.successor(path, read)

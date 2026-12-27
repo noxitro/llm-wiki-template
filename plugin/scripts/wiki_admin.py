@@ -18,13 +18,14 @@ from typing import Iterable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from llm_wiki import launcher, pages, setup  # noqa: E402
-from llm_wiki.common import BUNDLE, PAGE_REPO_DIR, WikiError, format_time, is_evidence, load_config, now, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
+from llm_wiki.common import BUNDLE, FORMAT, INDEX, PAGE_REPO_DIR, WikiError, format_time, is_evidence, load_config, now, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
 from llm_wiki.frontmatter import Doc, YamlError, text_of  # noqa: E402
 from llm_wiki.output import emit, setup_streams  # noqa: E402
-from llm_wiki.publish import NOT_FETCHED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, refresh, settle, sources_of, why_returned, withdraw  # noqa: E402
+from llm_wiki.publish import NOT_FETCHED, OUTDATED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, refresh, settle, sources_of, why_returned, wiki_format, withdraw  # noqa: E402
 from llm_wiki.repo import Busy, Repo, Tree, check_url, run_git, ssh_env, wiki_key  # noqa: E402
 from llm_wiki.save import drafts_with  # noqa: E402
 
+UNSEEN = "ほかに残る写しと、ここへのリンクを全部は確かめられないので、何も消していない。"
 DRY = "まだ何も変えていない。人に見せて、よければ同じコマンドに `--yes` を付けて動かす。"
 
 
@@ -134,7 +135,11 @@ def _purge_unpublished(url: str, person: dict, name: str, yes: bool, notes: list
         return None
     names = " / ".join(names_of(c) for c in changes)
     left = [f"取り消すのは、まだ公開していない分だけ。元の文章は {short(home)} に公開されていて、そのまま残る。それも消すなら、続けて `purge {short(home)}` を行う"] if not published and home in main else []
-    beside = "" if published or left or is_evidence(places[0]) else _left_beside(view, places[:1], [e["path"] for c in changes for e in c.get("evidence", [])])
+    together = [e["path"] for c in changes for e in c.get("evidence", [])]
+    beside = "" if published or left or is_evidence(places[0]) else _left_beside(view, places[:1], together)
+    if not (published or left or is_evidence(places[0]) or places[0] in view):  # 今のページに重ねられなかった。書き込みの本文から、公開済みの根拠を探す
+        cited = {i for c in changes for op in c["ops"] if op["path"] in places for i in pages.cited_ids(op.get("text") or (op.get("base") or {}).get("text") or "")}
+        beside = _beside([p for p in main.paths() if is_evidence(p) and p not in together and pages.stem_of(p) in cited], "このページの根拠")
     # 公開済みのページを消すときに、一緒に書いてあった別のページの文章まで消さない
     kept = [c for c in changes if c in citing or published and not any(e["path"] in wanted for e in c.get("evidence", [])) and any(p not in wanted and s not in wanted for p, s in sources_of(c).items())]
     dropped = [c for c in changes if c not in kept]
@@ -148,6 +153,8 @@ def _purge_unpublished(url: str, person: dict, name: str, yes: bool, notes: list
             notes += [*plan, "公開済みのファイルも消す。履歴には残る"]
             return None
         return "\n".join([*plan, *filter(None, [beside]), "", DRY])
+    if published:
+        _must_read(main)
     # 上に重ねた方から取り消す(先に土台を取り消すと、消すはずの分が下書きに戻る)
     done = [withdraw(repo, load_config(), now(), change, keep=change in kept, reason=f"{page_path(name)} を消すために、公開せずに戻した") for change in reversed(changes)]
     back = back_notes([c for found in done for c in found or []])
@@ -163,10 +170,17 @@ def _purge_unpublished(url: str, person: dict, name: str, yes: bool, notes: list
     return "\n".join([f"取り消した({names})。" + ("" if left else "どこにも公開していない"), *filter(None, [beside]), left_on_pc(repo), *left, *back])
 
 
+def _must_read(main: Tree) -> None:
+    """消すのに要るものを、先に全部読む。読めないか、この版では消せないなら、まだ何も変えないうちに止まる。"""
+    main.read_all([*main.pages(), f"{BUNDLE}/{INDEX}"], UNSEEN)
+    if wiki_format(main) > FORMAT:
+        raise WikiError(OUTDATED, state="outdated")
+
+
 def _pointing(tree: Tree, target: str) -> tuple[list[str], list[str]]:
     """消すページを指しているページ。(案内だけの廃止ページ, 本文からリンクしているページ)。"""
     docs = {}
-    for path, text in tree.read_many(tree.pages()).items():
+    for path, text in tree.read_all(tree.pages(), UNSEEN).items():
         try:
             docs[path] = Doc.parse(text)
         except (YamlError, RecursionError):
@@ -184,10 +198,14 @@ def _pointing(tree: Tree, target: str) -> tuple[list[str], list[str]]:
 def _left_beside(tree: Tree, removed: list[str], together: Iterable[str] = ()) -> str:
     """消した後も残る、同じ中身を写してありそうなファイル。根拠なら引用しているページ、ページならその根拠(together は、一緒に消える根拠)。"""
     if is_evidence(removed[0]):
-        found, what = [p for p, text in tree.read_many(tree.pages()).items() if resource_of(removed[0]) in text], "この根拠を引用しているページ"
+        found, what = [p for p, text in tree.read_all(tree.pages(), UNSEEN).items() if resource_of(removed[0]) in text], "この根拠を引用しているページ"
     else:
-        text = "\n".join(tree.read_many(removed).values())
+        text = "\n".join(tree.read_all(removed, UNSEEN).values())
         found, what = [p for p in tree.paths() if is_evidence(p) and p not in together and resource_of(p) in text], "このページの根拠"
+    return _beside(found, what)
+
+
+def _beside(found: list[str], what: str) -> str:
     return f"そのまま残る、{what}: {', '.join(map(short, found))}(消したい中身がそこにもあれば、続けて `purge` で消すか、ページなら wiki-ingest スキルで直す)" if found else ""
 
 
@@ -281,6 +299,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
     path = next((p for p in main.paths() if visible(p) in (args.path, name)), page_path(name))
     if path not in main:
         raise WikiError(f"{args.path} が無い")
+    _must_read(main)
     tree = tree if is_evidence(path) else main
     guides, linking = ([], []) if is_evidence(path) else _pointing(tree, path)
     beside = _left_beside(tree, [path, *guides])

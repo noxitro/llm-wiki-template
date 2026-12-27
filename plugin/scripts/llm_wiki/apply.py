@@ -16,9 +16,9 @@ from typing import Iterable
 from . import pages
 from .check import Refusal, merge_problem
 from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_SEEN, X_UNUSED,
-                     X_USER, X_VALID_DAYS, X_WITH, WikiError, format_time, is_evidence, parse_time, resource_of, short)
+                     X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, parse_time, resource_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
-from .repo import Tree, run_git
+from .repo import Tree, Unreadable, run_git
 
 EVIDENCE_ORDER = ("type", "title", "generated", "sources", X_KIND, X_FROM)
 # 項目ごとに 3 方向で合わせるもの。文章とみなすのは TEXT_FIELDS(変えたら、前の確認は数えない)
@@ -54,13 +54,6 @@ class Conflict(Exception):
         return f"{short(self.path)}: {REASONS[self.reason]}" + (f"。{self.refused.why}" if self.refused else "") + (f"(今の場所: {short(self.target)})" if self.target != self.path else "")
 
 
-class Unreadable(WikiError):
-    """ページはあるのに、中身が手元に無く、取り寄せることもできない。無いページと取り違えない。"""
-
-    def __init__(self, path: str) -> None:
-        super().__init__(f"{short(path)} の中身を取り寄せられなかった。つながるときに、もう一度行う", state="errors")
-
-
 class Outcome:
     def __init__(self) -> None:
         self.touched: list[str] = []
@@ -88,7 +81,7 @@ def load(tree: Tree, path: str, soft: bool = False) -> Doc | None:
     text = tree.read(path)
     if text is None:
         if path in tree and not soft:
-            raise Unreadable(path)
+            raise Unreadable([path])
         return None
     try:
         return Doc.parse(text)
@@ -128,10 +121,13 @@ def canonical(body: str, title: str, path: str, tree: Tree) -> str:
 
 
 class Applier:
-    """deferred は、前に出せなかった分の送り直し。文章がぶつかったら全部をやめ、確かめた記録だけなら、根拠を残して続ける。"""
+    """deferred は、前に出せなかった分の送り直し。文章がぶつかったら全部をやめ、確かめた記録だけなら、根拠を残して続ける。
+
+    loose は、まだ公開しないで、手元で見るための木を作るとき。引用した根拠の題名と、リンクの先を取り寄せられなくても、止まらずに続ける。
+    """
 
     def __init__(self, tree: Tree, change: dict, config: dict, now: datetime, deferred: bool = False,
-                 give_up: frozenset[str] = frozenset(), lost: dict[str, dict[str, str]] | None = None) -> None:
+                 give_up: frozenset[str] = frozenset(), lost: dict[str, dict[str, str]] | None = None, loose: bool = False) -> None:
         self.tree = tree
         self.change = change
         self.config = config
@@ -141,6 +137,7 @@ class Applier:
         self.deferred = deferred
         self.give_up = give_up
         self.lost = lost or {}
+        self.loose = loose
         self.outcome = Outcome()
         self.evidence = {pages.stem_of(e["path"]): e for e in change.get("evidence", [])}
         # この変更の page が直す前の、文章の指紋
@@ -199,7 +196,7 @@ class Applier:
         """リンクの先を読むと着く所(この変更を当てた後の)。行き先が無ければ None。"""
         path = self._live(path)
         path = self._live(self.going.get(path, path))
-        doc = load(self.tree, path, soft=True)
+        doc = load(self.tree, path, soft=self.loose)
         return path if path in self.tree and not (doc and text_of(doc.get("status")) == "deprecated") else None
 
     def _homes(self, op: dict) -> list[str]:
@@ -209,7 +206,7 @@ class Applier:
     def _home(self, op: dict) -> str | None:
         """文章が今ある場所。無くなっていれば None。"""
         for path in map(self._live, self._homes(op)):
-            doc = load(self.tree, path, soft=True)
+            doc = load(self.tree, path)
             if doc is not None and text_of(doc.get("status")) != "deprecated":
                 return path
         return None
@@ -262,17 +259,15 @@ class Applier:
         """id に当たる sources の項目。見つからなければ None(点検が知らせる)。"""
         if stem in self.evidence:
             return pages.source_entry(self._place(stem), self.evidence[stem]["title"])
-        for entry in [*dicts_of(doc.get("sources")), *((base or {}).get("sources") or [])]:
-            if text_of(entry.get("id")) == stem:
-                return entry
-        if stem in self.borrowed:
-            return self.borrowed[stem]
-        # すでに wiki にある根拠は、ファイルの名前で引用できる
+        known = next((e for e in [*dicts_of(doc.get("sources")), *((base or {}).get("sources") or [])] if text_of(e.get("id")) == stem), None) or self.borrowed.get(stem)
+        if known and text_of(known.get("title")) != stem:
+            return known
+        # すでに wiki にある根拠は、ファイルの名前で引用できる。loose で付けた仮の題名が残っていれば、ここで本当の題名にする
         for path in self.tree.paths():
-            if is_evidence(path) and path.endswith(f"/{stem}.md"):
-                found = load(self.tree, path, soft=True)
-                return pages.source_entry(path, text_of(found.get("title")) if found else stem)
-        return None
+            if is_evidence(path) and path.endswith(f"/{stem}.md") and (not known or resource_of(path) == text_of(known.get("resource"))):
+                found = load(self.tree, path, soft=self.loose)
+                return {**(known or {}), **pages.source_entry(path, text_of(found.get("title")) if found else stem)}
+        return known
 
     def _finish(self, path: str, doc: Doc, base: dict | None = None) -> None:
         """使っている根拠・状態・脚注を、本文と記録から作り直して書く。"""
@@ -465,7 +460,7 @@ class Applier:
             doc = Doc({"type": EVIDENCE_TYPE, "title": "(中身を消した根拠)", "generated": {"by": self.change["by"], "at": format_time(self.now), X_USER: self.change["user"]},
                        X_KIND: "file", X_PURGED: True}, "このファイルの中身は消した。")
             self.tree.write(path, doc.render(EVIDENCE_ORDER))
-            for page, text in self.tree.read_many(self.tree.pages()).items():
+            for page, text in self.tree.read_all(self.tree.pages(), "引用しているページに写った題名を、全部は消せない。").items():
                 if resource_of(path) in text:
                     self._forget_title(page, resource_of(path))
         self.outcome.touched.append(path)

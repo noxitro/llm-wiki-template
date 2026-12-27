@@ -15,11 +15,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import ContextManager, Iterable
 
-from .apply import TEXT_OPS, Applier, Outcome, Unreadable
+from . import pages
+from .apply import TEXT_OPS, Applier, Outcome
 from .check import ERROR, IN_FUTURE, Finding, check_evidence, check_page, errors
-from .common import BUNDLE, FORMAT, INDEX, X_FORMAT, WikiError, one_line, read_json, remove_file, short, visible, write_json
+from .common import BUNDLE, FORMAT, INDEX, X_FORMAT, WikiError, is_evidence, one_line, read_json, remove_file, short, visible, write_json
 from .frontmatter import Doc, YamlError
-from .repo import Busy, Repo, Tree, file_lock, is_page
+from .repo import Busy, GitError, Repo, Tree, Unreadable, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
 RETRY_SECONDS = 120
@@ -43,9 +44,10 @@ def not_started(tree: Tree) -> bool:
 
 
 def wiki_format(tree: Tree) -> int:
-    """wiki のページの形の番号。"""
+    """wiki のページの形の番号。取り寄せられなければ Unreadable(今の形だとみなすと、新しい形の wiki に、古い版から書いてしまう)。"""
+    index = f"{BUNDLE}/{INDEX}"
     try:
-        value = Doc.parse(tree.read(f"{BUNDLE}/{INDEX}") or "").get(X_FORMAT)
+        value = Doc.parse(tree.read_all([index], "ページの形の番号を確かめられない。").get(index, "")).get(X_FORMAT)
     except YamlError:
         value = None
     return value if isinstance(value, int) else FORMAT
@@ -247,12 +249,12 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
     return out
 
 
-def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool = False, lost: dict | None = None) -> tuple[Tree, Outcome, dict[str, list]]:
-    """変更を tree に当てた、まだコミットしていない木を返す。"""
+def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool = False, lost: dict | None = None, loose: bool = False) -> tuple[Tree, Outcome, dict[str, list]]:
+    """変更を tree に当てた、まだコミットしていない木を返す。deferred と loose は、Applier に渡す。"""
     give_up: frozenset[str] = frozenset()
     while True:
         trial = tree.fork()
-        outcome = Applier(trial, change, config, now, deferred, give_up, lost).run()
+        outcome = Applier(trial, change, config, now, deferred, give_up, lost, loose).run()
         if outcome.unfit:
             return tree.fork(), outcome, {}
         problems = problems_of(tree, trial, outcome, config, now, sources_of(change))
@@ -334,7 +336,10 @@ def publish(repo: Repo, config: dict, now: datetime, own: dict | None = None, he
             outbox.save(own)
         # まだ空なだけなら、つながってはいるので、待たずに次も見る
         repo.update_state(retry_after=time.time() + RETRY_SECONDS if result.pending not in ("", EMPTY) else 0)
-        refresh_view(repo, config, now)
+        try:
+            refresh_view(repo, config, now)
+        except GitError:  # 取り寄せの時間切れ。出した結果は返し、次のコマンドが重ね直す
+            repo.update_state(view="", fetched=0)
     return result
 
 
@@ -367,7 +372,12 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
         if not batch:
             break
         tree, made, moved = Tree(repo, tip), [], False
-        if wiki_format(tree) > FORMAT:
+        try:
+            outdated = wiki_format(tree) > FORMAT
+        except (Unreadable, GitError) as e:
+            result.pending = str(e)
+            break
+        if outdated:
             result.pending = OUTDATED
             break
         if not_started(tree):  # 空で作り直されたリポジトリに、残っていた書き込みを、最初の中身より先に入れない
@@ -381,7 +391,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
             answering = change is own or bool(held and change.get("held"))
             try:
                 trial, outcome, problems = build(tree, change, config, now, deferred=not answering, lost=lost)
-            except Unreadable as e:
+            except (Unreadable, GitError) as e:  # GitError は、取り寄せの時間切れ
                 result.pending = str(e)
                 return
             if answering and (outcome.conflicts or problems):
@@ -505,22 +515,45 @@ def refresh_view(repo: Repo, config: dict, now: datetime) -> None:
         return
     tree, lost = Tree(repo, tip) if changes else None, dict(repo.state().get("lost") or {})
     layers: dict[str, list[str]] = {}
+    skipped: dict[str, list[str]] = {}  # 取り寄せられないものがあって、重ねられなかった書き込みと、そのファイル(読む位置には、前の文章があるか、何も無い)
     for change in changes:
+        unread = False
         try:
-            tree, outcome, _ = build(tree, change, config, now, deferred=True, lost=lost)
+            trial, outcome, _ = build(tree, change, config, now, deferred=True, lost=lost)
         except Unreadable:
-            key = ""  # 次に読むときに、もう一度重ねる
+            unread, key = True, ""  # 次に読むときに、もう一度重ねる
+            try:
+                trial, outcome, _ = build(tree, change, config, now, deferred=True, lost=lost, loose=True)
+            except Unreadable:
+                outcome = None
+        # 確かめた記録だけなら、ページが無くても unfit にならず、根拠のファイルごと落ちる
+        if outcome is None or outcome.unfit or outcome.dropped and skipped.keys() & _needs(change):
+            if outcome and not unread:
+                lost[change["id"]] = homes_of(change, lost)
+            if unread or skipped.keys() & _needs(change) or refers(change, sum(skipped.values(), []), tree or Tree(repo, tip)):  # 重ねられなかった分を土台にしたものも
+                skipped[change["id"]] = [*paths_of(change), *(e["path"] for e in change.get("evidence", []))]
             continue
-        if outcome.unfit:
-            lost[change["id"]] = homes_of(change, lost)
-            continue
+        tree = trial
         # 中身が変わったページにだけ重ねる(根拠だけを置いたページも含む)
         sources = sources_of(change)
         above = {**layers, **{path: [*layers.get(sources.get(path, path), []), change["id"]] for path in outcome.touched}}
         if tree.save(f"{message(change, outcome)}{LAYERS}: {json.dumps(above)}\n", (change["user"], change["email"])):
             layers = above
     repo.set_view(tree.commit if tree else None)
-    repo.update_state(view=key)
+    # どの読む位置と書き込みのことかも書く。この記録を知らない版が重ね直すと、これだけが残る
+    repo.update_state(view=key, hidden=[tree.commit if tree else tip, skipped])
+
+
+def refers(change: dict, hidden: Iterable[str], tree: Tree) -> list[str]:
+    """変更がリンクする・引用するファイルのうち、hidden にあって、tree には無いもの(前の文章があれば、リンクは切れない)。"""
+    missing = {p for p in hidden if p not in tree}
+    stems = {pages.stem_of(p): p for p in missing if is_evidence(p)}
+    found: set[str | None] = set()
+    for op in change["ops"]:
+        text = op.get("text") or ""
+        links = [pages.resolve(op["path"], link) or "" for link in pages.links_in(text)]
+        found |= {*links, *(f"{link}.md" for link in links), *(stems.get(i) for i in [*(op.get("evidence") or []), *pages.cited_ids(text)])}
+    return sorted(missing & found)
 
 
 def layers_of(tree: Tree) -> dict[str, list[str]]:
@@ -563,7 +596,7 @@ def release(repo: Repo) -> None:
 def is_published(repo: Repo, number: str) -> bool:
     """その番号の下書きか、管理の操作が、もう公開されているか。"""
     tip = repo.tip()
-    return bool(tip and re.fullmatch(r"[0-9a-f]{8}|[0-9]{14}-admin[0-9a-f]+", number)
+    return bool(tip and re.fullmatch(r"([0-9]{14}-)?[0-9a-f]{8}|[0-9]{14}-admin[0-9a-f]+", number)
                 and repo.log("-n1", "--format=%H", "--extended-regexp", f"--grep=^Wiki-Change: ([0-9]+-)?{number}$", tip).strip())
 
 

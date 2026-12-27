@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 # Windows で、窓の無い所(閲覧のサーバーなど)からプログラムを呼ぶたびに、黒い窓が開くのを防ぐ
@@ -245,6 +245,15 @@ def one_line(text: str) -> str:
 def visible(path: str) -> str:
     """表示できない文字を、`\\n` や `\\u200b` の形で見せたパス。"""
     return "".join(c if c.isprintable() else c.encode("unicode_escape", "surrogatepass").decode("ascii") for c in path)
+
+
+NOT_READ = "中身を取り寄せられなかった"
+
+
+def some_of(paths: Iterable[str]) -> str:
+    """ファイルの名前を並べる。多ければ、初めの 5 つと、残りの数。"""
+    shown = [visible(short(p)) for p in paths]
+    return "、".join(shown[:5]) + (f" ほか {len(shown) - 5} 件" if len(shown) > 5 else "")
 
 
 # 画面を書き換える制御文字(タブと改行は除く)、文字の向きを変える文字、目に見えない tag 文字。人に見える文章と、AI が読む文章を食い違わせる。

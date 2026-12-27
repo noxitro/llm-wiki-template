@@ -1,13 +1,14 @@
 """どの wiki を、だれが、どの scope で使うかを決める。"""
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from pathlib import Path
 
 from . import setup
-from .common import COMMON, FORMAT, WikiError, load_config, now
-from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, refresh, release, wiki_format
-from .repo import Repo, Tree, wiki_key
+from .common import COMMON, FORMAT, NOT_READ, WikiError, load_config, now, some_of
+from .publish import EMPTY, NOT_FETCHED, OUTDATED, is_published, not_started, refresh, release, wiki_format
+from .repo import Repo, Tree, Unreadable, is_page, wiki_key
 from .search import Index
 
 
@@ -32,7 +33,9 @@ class Session:
         self.url = mine or setup.foreign_url(url)
         self.repo = Repo(self.url)
         self.notes: list[str] = []
+        self.absent: list[str] = []  # 索引を作るときに、中身を取り寄せられなかったページ
         self._tree: Tree | None = None
+        self._hidden: list[str] = []
 
     @property
     def user(self) -> str:
@@ -55,15 +58,34 @@ class Session:
                 if self.registered and not self.manual:
                     release(self.repo)
                 self.notes += refresh(self.repo, self.config, self.now, send=self.registered, latest=self.latest)
-            self._tree = Tree(self.repo, self.repo.view())
+            self.reload()
         return self._tree
 
     def reload(self) -> None:
-        """手元の書き込みを取り消した後に、読む位置を取り直す。"""
-        self._tree = Tree(self.repo, self.repo.view())
+        """読む位置を取り直す(手元の書き込みを取り消した後など)。"""
+        for wait in (0.02, 0.1, 0):  # 別のセッションが重ね直している間に読むと、読む位置と、重ねられなかった分の記録が食い違う
+            commit, (at, skipped) = self.repo.view(), self.repo.state().get("hidden") or (None, {})
+            if not skipped or at == commit:
+                break
+            time.sleep(wait)
+        # 取り消した分は外す。公開したばかりで、まだ読む位置に無い分は残す
+        waiting = [n for n in skipped if (self.repo.outbox / f"{n}.json").is_file() or is_published(self.repo, n)] if at == commit else []
+        self._tree, self._hidden = Tree(self.repo, commit), sorted({p for n in waiting for p in skipped[n]})
+
+    @property
+    def hidden(self) -> list[str]:
+        """まだ公開していない書き込みにあるのに、読む位置に重ねられなかったファイル(根拠も)。"""
+        self.open()
+        return self._hidden
+
+    @property
+    def hidden_pages(self) -> list[str]:
+        return [p for p in self.hidden if is_page(p)]
 
     def index(self) -> Index:
-        return Index(self.repo, self.open(), self.config)
+        index = Index(self.repo, self.open(), self.config)
+        self.absent = index.absent
+        return index
 
     def heading(self) -> str:
         """読んだ結果の先頭に付ける注意。1 回しか出ない知らせ(notes)は、出すときに別に付ける。"""
@@ -72,9 +94,20 @@ class Session:
         missing = self._missing()
         if missing:
             lines.append(f"注意: {NOT_FETCHED}" if missing == NOT_FETCHED else "注意: wiki がまだ空。使い始めるときは、人が wiki-setup スキルで最初の中身を作る")
-        if wiki_format(tree) > FORMAT:
+        if self._outdated():
             lines.append(f"注意: {OUTDATED}")
+        if self.absent:
+            lines.append(f"注意: {len(self.absent)} ページの{NOT_READ}ので、下の答えには入っていない({some_of(self.absent)})。つながるときに、もう一度行う")
+        if self.hidden_pages:
+            lines.append(f"注意: まだ公開していない書き込みを、今のページに重ねられない({NOT_READ})。次のページは、その書き込みの前の形か、無いように見える: {some_of(self.hidden_pages)}。つながるときに、もう一度行う")
         return "\n".join(lines)
+
+    def _outdated(self) -> bool:
+        """ページの形が、この版より新しいか。確かめられないだけなら止めない(公開の直前に、もう一度確かめる)。"""
+        try:
+            return wiki_format(self.open()) > FORMAT
+        except Unreadable:
+            return False
 
     def _missing(self) -> str:
         """まだ使い始めていなければ(手元に、出していない書き込みが残っていても)、その知らせ。読めなかっただけかもしれないときは、空だと言わない。"""
@@ -89,11 +122,10 @@ class Session:
     def require_writable(self) -> None:
         if not self.registered or not self.user:
             raise WikiError(f"この人は、まだ {wiki_key(self.url)} に書く設定をしていない。人に頼まれて書いているなら、wiki-setup スキルを案内する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
-        tree = self.open()
         missing = self._missing()
         if missing:
             raise WikiError(missing, state="git_error" if missing == NOT_FETCHED else "not_set_up")
-        if wiki_format(tree) > FORMAT:
+        if self._outdated():
             raise WikiError(OUTDATED, state="outdated")
 
     def writable_scopes(self) -> list[str]:
