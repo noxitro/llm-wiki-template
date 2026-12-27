@@ -174,8 +174,13 @@ class Index:
         self.tree = tree
         self.config = config
         self.use_fts = fts5_available() if use_fts is None else use_fts
+        self.absent: list[str] = []  # 中身を取り寄せられなかったページ。索引に前の文章があっても、読んだ結果には入れない
         self.db = self._open()
-        self._read(self._refresh)
+        try:
+            self._read(self._refresh)
+        except BaseException:  # 取り寄せの時間切れなど。開いたままだと、Windows では、壊れた索引を消して作り直せない
+            self.db.close()
+            raise
 
     def __enter__(self) -> "Index":
         return self
@@ -227,25 +232,35 @@ class Index:
     def _refresh(self) -> None:
         """読む位置と索引を比べ、変わった・増えた・消えたページだけを入れ直す。"""
         current = {p: self.tree.oids[p] for p in self.tree.pages() if p in self.tree.oids}
-        changed, gone = self._diff(current)
-        if not changed and not gone:
-            return
-        # 通信は、索引を書く順番を取る前に済ませる
-        texts = self.tree.read_many(changed)
-        self.db.execute("BEGIN IMMEDIATE")
-        try:
-            known = {path: rid for rid, path in self.db.execute("SELECT id, path FROM pages")}
+        self.absent, texts, asked = [], {}, set()
+        while True:
             changed, gone = self._diff(current)
-            for path in [*gone, *(p for p in changed if p in known)]:
-                self.db.execute("DELETE FROM pages WHERE id = ?", (known[path],))
-                self.db.execute("DELETE FROM words WHERE rowid = ?", (known[path],))
-            for path in changed:
-                if path in texts:  # 無いのは、通信できず中身が手元に無いもの。次に取り寄せる
-                    self._insert(path, current[path], texts[path])
-            self.db.execute("COMMIT")
-        except BaseException:
-            self.db.execute("ROLLBACK")
-            raise
+            if not changed and not gone:
+                return
+            # 通信は、索引を書く順番を取る前に済ませる
+            wanted = [p for p in changed if p not in asked]
+            texts |= self.tree.read_many(wanted)
+            asked.update(wanted)
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                known = {path: rid for rid, path in self.db.execute("SELECT id, path FROM pages")}
+                changed, gone = self._diff(current)
+                ready = asked.issuperset(changed)  # 読む間に、別のセッションが索引を合わせ直すと、まだ読んでいないページが増える
+                if ready:
+                    # 取り寄せられなかったページの前の行は、残しておく(前の文章を読む位置にしている別のセッションが、今、読んでいるかもしれない)
+                    for path in [*gone, *(p for p in changed if p in known and p in texts)]:
+                        self.db.execute("DELETE FROM pages WHERE id = ?", (known[path],))
+                        self.db.execute("DELETE FROM words WHERE rowid = ?", (known[path],))
+                    for path in changed:
+                        if path in texts:
+                            self._insert(path, current[path], texts[path])
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            if ready:
+                self.absent = [p for p in changed if p not in texts]  # 次に開くときに、もう一度取り寄せる
+                return
 
     def _diff(self, current: dict[str, str]) -> tuple[list[str], list[str]]:
         known = dict(self.db.execute("SELECT path, oid FROM pages"))
@@ -263,11 +278,11 @@ class Index:
     # -- 読む
 
     def all(self) -> dict[str, dict]:
-        return self._read(lambda: {path: json.loads(meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta != "{}"})
+        return self._read(lambda: {path: json.loads(meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta != "{}" and path not in self.absent})
 
     def unreadable(self) -> list[str]:
         """ページとして読めないもの(frontmatter か type が無い、壊れている)。検索には出ない。"""
-        return self._read(lambda: [path for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta == "{}"])
+        return self._read(lambda: [path for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta == "{}" and path not in self.absent])
 
     def query(self, tokens: list[str], limit: int = -1) -> list[tuple[float, str, dict]]:
         """当たったページを、よく当たった順に(点数, パス, 項目)で返す。limit が負なら全部。"""
@@ -282,7 +297,7 @@ class Index:
                                    "JOIN pages ON pages.id = best.id ORDER BY best.score, pages.path", (match, limit)).fetchall()
         else:
             rows = self._scan(tokens)[:limit if limit >= 0 else None]
-        return [(-score, path, json.loads(meta)) for score, path, meta in rows]
+        return [(-score, path, json.loads(meta)) for score, path, meta in rows if path not in self.absent]
 
     def _scan(self, tokens: list[str]) -> list[tuple[float, str, str]]:
         """FTS5 の無い Python のための、FTS5 の bm25 と同じ点数付け(小さいほど、よく当たっている)。"""
@@ -352,7 +367,8 @@ def find(index: Index, words: list[str], scope: str | None, config: dict, now: d
     return kept + far[:limit - len(kept)], len(hits)
 
 
-def render(hits: list[Hit], total: int, words: Iterable[str] = ()) -> str:
+def render(hits: list[Hit], total: int, words: Iterable[str] = (), whole: bool = True) -> str:
+    """whole は、全部のページを探せたか。"""
     lines = ["探す語が長いので、それぞれの先の方だけを使った。短く言い換えると、よく当たる", ""] if len(query_tokens(words)) > MAX_QUERY_TOKENS else []
     lines += [f"当たり {total} 件" + (f"(上から {len(hits)} 件)" if len(hits) < total else "")]
     for i, h in enumerate(hits, 1):
@@ -365,7 +381,7 @@ def render(hits: list[Hit], total: int, words: Iterable[str] = ()) -> str:
         if h.via:
             lines.append(f"   ({h.via} から移った)")
     if not hits:
-        lines.append("言い換え(英語と日本語、エラーコード、略称)を足して、もう一度だけ探す。それでも無ければ、wiki には無い")
+        lines.append("言い換え(英語と日本語、エラーコード、略称)を足して、もう一度だけ探す。それでも無ければ、" + ("wiki には無い" if whole else "取り寄せられなかったページにあるかもしれないので、「無い」とは言えない"))
     return "\n".join(lines)
 
 

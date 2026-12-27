@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple
 
 from . import pages
-from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, RAW, SLUG_RE, STATUSES, WINDOWS_RESERVED,
+from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, NOT_READ, RAW, SLUG_RE, STATUSES, WINDOWS_RESERVED,
                      X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
-                     one_line, parse_time, path_of_resource, scope_of, short, visible)
+                     one_line, parse_time, path_of_resource, scope_of, short, some_of, visible)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, text_of
 
 ERROR, WARN = "ERROR", "WARN"
@@ -623,7 +623,7 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
     page = page or (lambda path, text: check_page(path, text, tree.__contains__, config, now, published=True))
     index = f"{BUNDLE}/{INDEX}"
     text = tree.read(index) if index in tree else None
-    out = [Finding(WARN, index, "中身を取り寄せられなかった")] if text is None and index in tree else check_index(text)
+    out = [Finding(WARN, index, NOT_READ)] if text is None and index in tree else check_index(text)
     page_paths = tree.pages()
     texts = tree.read_many(page_paths)
     docs: dict[str, Doc] = {}
@@ -634,7 +634,7 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
             pass
 
     for path in page_paths:
-        out += page(path, texts[path]) if path in texts else [Finding(WARN, short(path), "中身を取り寄せられなかった")]
+        out += page(path, texts[path]) if path in texts else [Finding(WARN, short(path), NOT_READ)]
 
     lowered: dict[str, str] = {}
     for path in tree.paths():
@@ -678,7 +678,10 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
 
     if with_evidence:
         raws = [p for p in tree.paths() if is_evidence(p) and p.endswith(".md")]
-        for path, text in tree.read_many(raws).items():
+        texts = tree.read_many(raws)
+        if absent := [p for p in raws if p not in texts]:
+            out.append(Finding(WARN, "根拠", f"{len(absent)} 件の{NOT_READ}ので、点検していない({some_of(absent)})"))
+        for path, text in texts.items():
             try:
                 out += check_evidence(path, text, config, now, published=True)
             except Exception as e:  # check_page と同じ

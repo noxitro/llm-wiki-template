@@ -14,16 +14,16 @@ from datetime import timedelta
 from pathlib import Path
 
 from . import pages
-from .apply import TEXT_OPS, Outcome, Unreadable, canonical, load, merge_rule, snapshot, text_mark
+from .apply import TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
 from .check import Refusal, check_local, scope_problem
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, read_json,
-                     resource_of, short, write_json)
+                     resource_of, short, some_of, write_json)
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import (Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, layers_of, left_on_pc, names_of, publish, read_base, refresh_view, refused_hint,
+from .publish import (Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, layers_of, left_on_pc, names_of, publish, read_base, refers, refresh_view, refused_hint,
                       settle, why_returned, withdraw)
-from .repo import Busy, Repo, Tree, is_page
+from .repo import Busy, GitError, Repo, Tree, Unreadable, is_page
 from .search import similar
 from .session import Session
 
@@ -171,6 +171,9 @@ def evidence_path(data: dict, s: Section) -> str:
     return f"{BUNDLE}/{RAW}/{data['created'][:10].replace('-', '/')}/{s.name}-{mark}.md"
 
 
+HIDDEN = "まだ公開していない前の書き込みを、重ねて読めない。"
+
+
 class Builder:
     """下書きの区切りを、当てられる操作に直す。だめな所は problems に集める。"""
 
@@ -187,6 +190,9 @@ class Builder:
 
     def change(self) -> dict:
         now, person = self.session.now, self.session.person
+        named = {p for s in self.sections if s.kind != "evidence" for p in (s.name, page_path(s.head.get("to", "")))}
+        if hidden := [p for p in self.session.hidden if p in named]:  # 前の書き込みが見えないまま当てると、ほかの人とぶつかったことになる
+            raise Unreadable(hidden, HIDDEN)
         for section in self.sections:
             self.problems += missing(section)
             for path in [] if section.kind == "evidence" else [section.name, *([page_path(section.head["to"])] if section.head.get("to") else [])]:
@@ -206,6 +212,8 @@ class Builder:
         for name, stem in ({} if self.problems else self.stems).items():
             if stem not in used:
                 self.problems.append(f"evidence {name}: どのページからも引用されていない(本文に [^{name}] を付ける)")
+        if not self.problems and (hidden := refers({"ops": ops}, self.session.hidden, self.view)):  # リンクや引用の先を「無い」と言って、直させない
+            raise Unreadable(hidden, HIDDEN)
         moment, lost = now, self.session.repo.state().get("lost") or {}
         while (number := f"{moment:%Y%m%d%H%M%S}-{self.draft.id}") in lost:  # 取り消した前の分と、同じ番号にしない
             moment += timedelta(seconds=1)
@@ -239,6 +247,8 @@ class Builder:
         came = self._came_from(path) if s.kind != "move" else None
         data = self.session.repo.read_blobs([oid]).get(oid)
         if data is None:
+            if self.session.repo.had(self.view.commit, came or path, oid):  # 番号は合っている
+                raise Unreadable([came or path], f"{key} の番号の文章を読めない。")
             self.problems.append(f"{where}: {key} の番号のページが無い。show {short(came or path)} をやり直して、番号を写す")
             return None
         text = data.decode("utf-8", "replace").replace("\r\n", "\n")
@@ -292,7 +302,7 @@ class Builder:
         if doc is None and home in self.view and (s.head.get("base") or any(not fields.get(k) for k in NEW_PAGE_REQUIRED)):
             # どの文章を読んで書いたか分からないので、今の番号を覚えておく。移してくるページなら、一緒に渡した move の番号が、読んだ文章の番号
             read = next((o.head.get("base", "") for o in self.sections if o.kind == "move" and o.name == home != s.name), "")
-            self.draft.data.setdefault("clashed", {}).setdefault(s.name, read if _readable(self.session.repo, read) else base_of(self.view, home))
+            self.draft.data.setdefault("clashed", {}).setdefault(s.name, read if _known(self.session, home, read) else base_of(self.view, home))
         if s.head.get("base"):
             if doc is None:
                 return None
@@ -389,8 +399,19 @@ class Builder:
 # 受け取る
 # ---------------------------------------------------------------------------
 
+GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使う AI に、書きかけがあると知らせる)。"
+
+
 def receive(session: Session, text: str | None, draft_id: str | None, by: str, maintain: bool = False, review: str = "", reviewer: str = "") -> Reply:
-    session.require_writable()
+    late: GitError | None = None
+    try:
+        session.require_writable()
+    except GitError as e:  # 取り寄せの時間切れ。新しい下書きなら、受け取ってから止まる
+        if not session.repo.exists():
+            raise
+        if draft_id:
+            return Reply("errors", [f"{e}。", "", f"{'渡した分は、まだ受け取っていない。' if text else ''}少し待ってから、同じコマンドを、もう一度{'、同じ中身で' if text else ''}動かす。{GIVE_UP}"])
+        late = e
     if not draft_id and (not ACTOR_RE.match(by or "")):
         raise WikiError("--by に、書いている AI を <ハーネス>/<モデル> の形で書く(例: claude-code/claude-opus-5-6)", state="errors")
     given = bool(text and text.strip())
@@ -412,9 +433,10 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
             if s.kind == "page" and read_base(s.head.get("base", "")):
                 clashed.setdefault(s.name, s.head["base"])
         bases = {s.name: s.head.get("base", "") for s in parsed.sections if s.kind == "page"}
+        came = {page_path(s.head["to"]): s.name for s in [*draft.sections, *parsed.sections] if s.kind == "move" and s.head.get("to")}
         for name in _rewritten(draft.sections, parsed):
             # 番号が無いか、写し間違えていれば、どの文章を読んで書き直したのかが分からない。前に読んだ番号を、覚えたままにする
-            if name not in bases or _readable(session.repo, bases[name]):
+            if name not in bases or _known(session, came.get(name, name), bases[name]):
                 clashed.pop(name, None)
         draft.data["sections"] = [s.as_dict() for s in merge(draft.sections, parsed)]
         more = draft.data["more"] = parsed.more
@@ -428,10 +450,14 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     reason = draft.data.get("reason", "") if draft.reading else ""
     draft.store("ready")  # ここから先で落ちても、渡された下書きは残る
     try:
+        if late:
+            raise late
         return _go_on(session, draft, given, reason, review, reviewer)
-    except Busy:  # 同じ下書きをもう一度渡すと、2 つになる
-        again = "同じコマンドをもう一度" if review else f"`save --id {draft.id}` だけを"
-        return Reply("busy", [f"この PC で、ほかの AI が同じ wiki を書いていて、順番が来なかった。下書きは受け取ってあるので、少し待ってから、{again}動かす。"], draft)
+    except (Unreadable, GitError, Busy) as e:  # 渡された分のせいではないので、直した回数に数えない。同じ下書きをもう一度渡すと、2 つになる
+        again = f"下書きは受け取ってあるので、少し待ってから、{'同じコマンドをもう一度' if review else f'`save --id {draft.id}` だけを'}動かす。"
+        if isinstance(e, Busy):
+            return Reply("busy", [f"この PC で、ほかの AI が同じ wiki を書いていて、順番が来なかった。{again}"], draft)
+        return Reply("errors", [f"{e}。", "", f"{again}{GIVE_UP}"], draft)
 
 
 def _rewritten(old: list[Section], new: Parsed) -> list[str]:
@@ -441,11 +467,11 @@ def _rewritten(old: list[Section], new: Parsed) -> list[str]:
         s.body is not None if before[s.key].body is not None else before[s.key].head.keys() - {"base"} <= s.head.keys())]
 
 
-def _readable(repo: Repo, base: str) -> bool:
-    """その番号のページを読めるか。まだ下書きをしまっていないので、読むのに失敗しても止まらない。"""
+def _known(session: Session, path: str, base: str) -> bool:
+    """このページの番号として、合っているか。まだ下書きをしまっていないので、中身を取り寄せられなくても止まらない。"""
     found = read_base(base)
     try:
-        return bool(found and repo.read_blobs([found[0]]))
+        return bool(found and (session.repo.had(session.open().commit, path, found[0]) or session.repo.read_blobs([found[0]])))
     except WikiError:
         return False
 
@@ -459,10 +485,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
     change = builder.change()
     if builder.problems:
         return _again(draft, "errors", ["直す所がある。直した区切りだけを渡し直す。", "", *(f"- {p}" for p in dict.fromkeys(builder.problems)), *(kept or _written(draft, builder.stale))])
-    try:
-        trial, outcome, problems = build(view, change, session.config, session.now, lost=session.repo.state().get("lost"))
-    except Unreadable as e:
-        return Reply("errors", [f"{e}。下書きは残してあるので、`save --id {draft.id}` だけでよい。"], draft)
+    trial, outcome, problems = _try(session, view, change)
     if outcome.conflicts:
         return _conflict(draft, outcome)
     if problems:
@@ -496,6 +519,17 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         if session.manual and (not draft.data["maintain"] or any(c.get("held") for c in Outbox(session.repo).load())):
             return _hold(session, draft, change, outcome)
         return _answer(session, draft, change, publish(session.repo, session.config, session.now, own=change))
+
+
+def _try(session: Session, view: Tree, change: dict) -> tuple[Tree, Outcome, dict[str, list]]:
+    """手元のページに当ててみる。つながらない間も書けるように、引用した根拠の題名などを読めないだけなら、続ける(公開の直前に読む)。"""
+    args, lost = (view, change, session.config, session.now), session.repo.state().get("lost")
+    try:
+        return build(*args, lost=lost)
+    except Unreadable:
+        if session.repo.reachable():
+            raise
+        return build(*args, lost=lost, loose=True)
 
 
 def _next_mark() -> str:
@@ -558,12 +592,14 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
 def _similar(session: Session, draft: Draft, change: dict, outcome: Outcome) -> list[str]:
     different = {s.name: {page_path(p) for p in s.list("different_from")} for s in draft.sections if s.kind == "page"}
     lines: list[str] = []
+    absent: set[str] = set()
     with session.index() as index:
         for op in change["ops"]:
             if op["op"] != "page" or op["base"] is not None or op["path"] not in outcome.created:  # base があれば、移した先の直し
                 continue
             # この下書きで直しているだけのページは、比べる相手から外さない(今ある方を直し始めた時点で知らせが消えると、新しい方の取り消しを忘れても気づけない)
             skip = {op["path"], *different.get(op["path"], ()), *(o["path"] for o in change["ops"] if o["op"] in ("move", "retire"))}
+            absent |= {*index.absent, *session.hidden_pages} - skip
             found = similar(index, op["fields"]["title"], op["fields"].get("keywords") or [], session.config, skip)
             if found:
                 name = short(op["path"])
@@ -571,6 +607,11 @@ def _similar(session: Session, draft: Draft, change: dict, outcome: Outcome) -> 
                           f"- 同じ話題なら: show で読み、`page <今あるページ>` として書き直し、`remove page {name}` で新しい方を取り消す",
                           f"- 別の話題なら: `page {name}` の項目に `different_from: {', '.join(short(path) for _, path, _ in found)}` を足す(本文は送り直さなくてよい)",
                           f"- 別の話題でも、書いてあることが食い違うなら: `different_from` に加えて、`page {name}` の本文に `> ⚠️ 矛盾: ` の行を足し、何が食い違うかと、相手のページへのリンクを書く(相手のページは直さない)。前に渡した項目(tags と keywords も)と本文は、全部渡し直す", ""]
+    if absent and not lines:
+        if session.repo.reachable():
+            raise Unreadable(sorted(absent), "似たページが無いかを、確かめられない。")
+        # つながらない間も書ける。まだ取り込んでいないページと同じで、重なっていれば、見直しでまとめる
+        session.notes.append(f"つながらないので、次のページとは、似ているかを比べていない: {some_of(sorted(absent))}")
     return lines
 
 
@@ -687,7 +728,7 @@ def packet(session: Session, draft_id: str) -> str:
     draft, view = Draft.load(session, draft_id), session.open()
     builder = Builder(session, draft, view)
     change = builder.change()
-    trial, outcome, problems = build(view, change, session.config, session.now, lost=session.repo.state().get("lost")) if not builder.problems else (view, Outcome(), {})
+    trial, outcome, problems = _try(session, view, change) if not builder.problems else (view, Outcome(), {})
     if builder.problems or problems or outcome.conflicts:
         why = "ほかの人の書き込みとぶつかっている" if outcome.conflicts else "点検を通っていない"
         raise WikiError(f"下書き {draft_id} は、{why}。審査はせずに、書いた AI に「`save --id {draft_id}` を動かして、出てきた所を直す」と返す", state="conflict" if outcome.conflicts else "errors")

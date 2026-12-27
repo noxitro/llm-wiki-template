@@ -80,7 +80,7 @@ def run(session: Session, args: argparse.Namespace) -> str:
         words = report.clean_words(stdin_lines() if args.words == ["-"] else args.words)
         with session.index() as index:
             hits, total = search.find(index, words, session.scope, session.config, session.now, args.top)
-        return report.with_heading(session, search.render(hits, total, words) + report.forgotten(session), listed=bool(hits))
+        return report.with_heading(session, search.render(hits, total, words, not (session.absent or session.hidden_pages)) + report.forgotten(session), listed=bool(hits))
     if args.command == "show":
         return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages)
     if args.command == "guide":

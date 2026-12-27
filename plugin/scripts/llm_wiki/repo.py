@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import IO, Iterable, Iterator, NamedTuple
 from urllib.parse import SplitResult, urlsplit
 
-from .common import BUNDLE, NO_WINDOW, RAW, RESERVED, SLUG_RE, WikiError, home, patiently, read_json, write_json
+from .common import BUNDLE, NO_WINDOW, NOT_READ, RAW, RESERVED, SLUG_RE, WikiError, home, patiently, read_json, some_of, write_json
 
 # Windows は、名前だけで呼んだプログラムを作業フォルダからも探す。よそのリポジトリに置かれた git.exe を動かさない
 os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
@@ -221,6 +221,14 @@ class Busy(WikiError):
         super().__init__("この PC で、ほかの AI が同じ wiki を書いていて、順番が来なかった。少し待ってから、同じコマンドをもう一度実行する", state="busy")
 
 
+class Unreadable(WikiError):
+    """ファイルはあるのに、中身が手元に無く、取り寄せることもできない。無いファイルと取り違えない。"""
+
+    def __init__(self, paths: Iterable[str], why: str = "") -> None:
+        """why は、そのために分からないこと。"""
+        super().__init__(f"{why}{some_of(paths)} の{NOT_READ}。つながるときに、もう一度行う", state="errors")
+
+
 def _try_lock(fd: int) -> bool:
     try:
         if os.name == "nt":
@@ -302,7 +310,7 @@ class Tree:
         return self.read_many([path]).get(path)
 
     def read_many(self, paths: Iterable[str]) -> dict[str, str]:
-        """まとめて読む。中身が手元に無ければ、1 回の通信で取り寄せる。"""
+        """まとめて読む。中身が手元に無ければ、1 回の通信で取り寄せる。取り寄せられなかったものは、結果に入らない。"""
         wanted = [p for p in paths if p in self]
         oids = [self.oids[p] for p in wanted if p not in self.changes]
         if self.commit:
@@ -310,6 +318,14 @@ class Tree:
         blobs = self.repo.read_blobs(oids)
         found = ((p, self.changes[p] if p in self.changes else blobs.get(self.oids[p])) for p in wanted)
         return {p: decode(data) for p, data in found if data is not None}
+
+    def read_all(self, paths: Iterable[str], why: str = "") -> dict[str, str]:
+        """まとめて読む。あるのに取り寄せられないものがあれば、読めた分だけで進まずに止まる。"""
+        wanted = [p for p in paths if p in self]
+        found = self.read_many(wanted)
+        if len(found) < len(set(wanted)):
+            raise Unreadable((p for p in wanted if p not in found), why)
+        return found
 
     def write(self, path: str, text: str) -> None:
         self.changes[path] = text.encode("utf-8")
@@ -616,6 +632,13 @@ class Repo:
         problem = self._remake()
         return problem and (_tail(done.error()) or problem)
 
+    def reachable(self) -> bool:
+        """今、相手につながるか。"""
+        try:
+            return not self.git("ls-remote", "origin", "HEAD", timeout=30, check=False).code
+        except GitError:
+            return False
+
     def fresh(self, max_age: float) -> bool:
         return 0 <= time.time() - float(self.state().get("fetched") or 0) < max_age
 
@@ -702,6 +725,11 @@ class Repo:
     def log(self, *args: str, check: bool = False) -> str:
         """履歴。.mailmap とその人の設定(log.follow)は使わない。どちらも、まだ取り寄せていない中身が要る。"""
         return self.git("-c", "log.follow=false", "log", "--no-color", "--no-mailmap", *args, timeout=120, check=check).stdout.decode("utf-8", "replace")
+
+    def had(self, commit: str | None, path: str, oid: str) -> bool:
+        """そのファイルの中身が、この番号だったことがあるか。履歴だけで分かるので、中身を取り寄せられなくてもよい。"""
+        rows = self.log("--format=", "--raw", "--no-abbrev", "--no-renames", "-m", commit, "--", f":(literal){path}") if commit and oid.strip("0") else ""
+        return any(oid in row.split()[2:4] for row in rows.splitlines())
 
     # -- 書く
 

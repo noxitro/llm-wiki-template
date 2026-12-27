@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -254,6 +255,14 @@ class World:
 
     def doc(self, name: str) -> Doc:
         return Doc.parse(self.read(name))
+
+    @contextmanager
+    def out_of_reach(self, *names: str) -> Iterator[None]:
+        """取り込みと push は通るのに、main にある、このページと根拠(か、この番号)の中身だけを取り寄せられない。"""
+        lost = {name if re.fullmatch("[0-9a-f]{40}", name) else git("rev-parse", f"main:{name if name.startswith('wiki/') else f'wiki/{name}.md'}", cwd=self.remote) for name in names}
+        real = Repo.read_blobs
+        with mock.patch.object(Repo, "read_blobs", lambda repo, oids: {oid: data for oid, data in real(repo, oids).items() if oid not in lost}):
+            yield
 
     def commits(self) -> int:
         return int(git("rev-list", "--count", "main", cwd=self.remote))
