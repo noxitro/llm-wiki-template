@@ -123,21 +123,22 @@ class WriteTest(WikiTest):
     def test_the_writer_of_a_merged_page_cannot_settle_it(self) -> None:
         a, b, c, d = (self.world.pc(n) for n in ("alice", "bob", "carol", "dave"))
         a.write(evidence(), page())
-        b.write(evidence("two"), page("common/two", title="別の話", keywords="two", body="**要点**: 別。[^two]"))
-        s, t = (self.world.doc(n).get("sources")[0]["id"] for n in ("common/build/foo", "common/two"))
-        c.write(page("common/two", base=c.base("common/two"), body=f"**要点**: 別。[^{t}]\n\n- bar.lib が要る。[^{s}]"), section("retire", "common/build/foo", base=c.base("common/build/foo"), to="common/two"))
-        self.assertEqual(self.world.doc("common/two").get("generated")["x-llm-wiki-with"], ["alice", "bob"])
-        self.assertIn("書いた本人", a.save(evidence("x"), section("verify", "common/two", base=a.base("common/two"), evidence="x")))
-        self.assertState(d.save(evidence("x"), section("verify", "common/two", base=d.base("common/two"), evidence="x")), "published")
-        self.assertEqual(self.world.doc("common/two").get("status"), "stable")
+        b.write(evidence("two"), page("common/bar", title="別の話", keywords="two", body="**要点**: 別。[^two]"))
+        s, t = (self.world.doc(n).get("sources")[0]["id"] for n in ("common/build/foo", "common/bar"))
+        c.write(page("common/bar", base=c.base("common/bar"), body=f"**要点**: 別。[^{t}]\n\n- bar.lib が要る。[^{s}]"), section("retire", "common/build/foo", base=c.base("common/build/foo"), to="common/bar"))
+        self.assertEqual(self.world.doc("common/bar").get("generated")["x-llm-wiki-with"], ["alice", "bob"])
+        self.assertIn("書いた本人", a.save(evidence("x"), section("verify", "common/bar", base=a.base("common/bar"), evidence="x")))
+        self.assertState(d.save(evidence("x"), section("verify", "common/bar", base=d.base("common/bar"), evidence="x")), "published")
+        self.assertEqual(self.world.doc("common/bar").get("status"), "stable")
         # 確かめ済みの文章をまとめたときと、残す方の文章を変えていないときは、引き継がない
         a.write(evidence(), page("common/three", title="三つ目の題", keywords="three", body="**要点**: 三。[^log]"))
-        c.write(section("retire", "common/two", base=c.base("common/two"), to="common/three", to_base=c.base("common/three")))
+        a.save(section("move", "common/bar", base=a.base("common/bar"), to="render/bar"))
+        c.write(section("retire", "render/bar", base=c.base("render/bar"), to="common/three", to_base=c.base("common/three")))
         self.assertNotIn("x-llm-wiki-with", self.world.doc("common/three").get("generated"))
-        b.write(evidence(), page("common/four", title="四つ目の話", keywords="four", body="**要点**: 四。[^log]"))
-        c.save(evidence("x"), section("verify", "common/four", base=c.base("common/four"), evidence="x"))
-        u, v = (self.world.doc(n).get("sources")[0]["id"] for n in ("common/three", "common/four"))
-        a.write(page("common/three", base=a.base("common/three"), body=f"**要点**: 三。[^{u}]\n\n- 四。[^{v}]"), section("retire", "common/four", base=a.base("common/four"), to="common/three"))
+        b.write(evidence(), page("render/four", title="四つ目の話", keywords="four", body="**要点**: 四。[^log]"))
+        c.save(evidence("x"), section("verify", "render/four", base=c.base("render/four"), evidence="x"))
+        u, v = (self.world.doc(n).get("sources")[0]["id"] for n in ("common/three", "render/four"))
+        a.write(page("common/three", base=a.base("common/three"), body=f"**要点**: 三。[^{u}]\n\n- 四。[^{v}]"), section("retire", "render/four", base=a.base("render/four"), to="common/three"))
         self.assertNotIn("x-llm-wiki-with", self.world.doc("common/three").get("generated"))
 
     def test_merging_pages_needs_a_review(self) -> None:
@@ -153,10 +154,10 @@ class WriteTest(WikiTest):
         self.assertState(a.approve(first), "published")
         self.assertIn("Wiki-Review: pass", git("log", "-1", "--format=%B", "main", cwd=self.world.remote))
         # 審査の後で廃止を足したら、やり直しになる
-        a.write(evidence(), page("common/x", title="x の話", keywords="xx"))
-        reply = a.save(page("common/x", base=a.base("common/x"), body=None, description="直した説明。"))
+        a.write(evidence(), page("common/alpha", title="x の話", keywords="xx"))
+        reply = a.save(page("common/alpha", base=a.base("common/alpha"), body=None, description="直した説明。"), args=("--maintain",))
         token = a.review(reply)
-        a.save(section("retire", "common/build/foo", base=a.base("common/build/foo"), to="common/x"), draft=reply.id)
+        a.save(section("retire", "common/build/foo", base=a.base("common/build/foo"), to="common/alpha"), draft=reply.id)
         self.assertIn("もう一度審査", self.assertState(a.approve(reply, token), "review"))
 
 

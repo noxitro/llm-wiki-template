@@ -246,6 +246,68 @@ def rewrite_links(text: str, source: str, exists: Callable[[str], bool], old_sou
     return "\n".join(out)
 
 
+def rivals(body: str, source: str) -> list[str]:
+    """`⚠️ 矛盾` の行が、食い違う相手として指しているページ。"""
+    out, inside = [], False
+    for line in prose(body).split("\n"):
+        inside = bool(CONTRADICTION_RE.match(line)) or inside and line.lstrip().startswith(">")
+        out += [path for path in (resolve(source, target) for target in links_in(line) if inside) if path]
+    return list(dict.fromkeys(out))
+
+
+def _unlinked(text: str) -> tuple[str, dict[int, tuple[str, str]]]:
+    """ほかのページへのリンクを、表示の文字だけにした本文と、外したリンク(本文の何文字目か → 先と表示の文字)。画像・外へのリンク・説明の付いたリンクは、そのまま残す。
+
+    リンクを外すと、文の分け方が変わることがある。それで食い違わないように、本文は分け直し、位置は空白を除いて数える。
+    """
+    out, links, at = [], {}, 0
+    for in_code, line in mark_code(text):
+        plain, pos = "", 0
+        for m in () if in_code or len(line) > MAX_LINE else LINK_RE.finditer(mask_code(line)):
+            image, _, target, note = m.groups()
+            label = line[m.start(2):m.end(2)]
+            if image or not label.strip() or note or "\0" in target or resolve(f"{BUNDLE}/x.md", target) is None:
+                continue
+            plain += line[pos:m.start()]
+            links[at + len("".join(plain.split()))] = target, label
+            plain += label
+            pos = m.end()
+        plain += line[pos:]
+        out.append(plain)
+        at += len("".join(plain.split()))
+    return one_sentence_per_line("\n".join(out)), links
+
+
+def only_links_fixed(old: str, new: str, source: str, home: Callable[[str], str | None]) -> bool:
+    """2 つの本文の違いが、行き先の無くなったリンクを、直したか外しただけか。
+
+    home: リンクの先を読むと着くページ(廃止なら移った先、無ければ None)。次のことは、文章を変えたのと同じに扱う:
+    生きているリンクの行き先を替える・外す、新しく張る、リンクになる文字を変える、`#` と `?` の後ろを書き替える(消すのはよい)。
+    """
+    (before, was), (after, now) = _unlinked(old), _unlinked(new)
+    if before != after or cited_ids(old) != cited_ids(new) or now.keys() - was.keys():
+        return False
+    for spot, (target, label) in was.items():
+        if now.get(spot) == (target, label):
+            continue
+        path = resolve(source, target)
+        alive = home(path) if path else None
+        if spot not in now:
+            if alive:
+                return False
+            continue
+        fixed, shown = now[spot]
+        same_place = _tail(fixed) == _tail(target)
+        if shown != label or not (same_place or not _tail(fixed) and alive != path) or alive and resolve(source, fixed) != alive:
+            return False
+    return True
+
+
+def _tail(target: str) -> str:
+    """リンクの先の、`#` か `?` から後ろ。"""
+    return target[len(re.split(r"[#?]", target, maxsplit=1)[0]):]
+
+
 # ---------------------------------------------------------------------------
 # 状態(下書き・確定・要再確認)
 # ---------------------------------------------------------------------------
@@ -301,6 +363,12 @@ def expected_status(doc: Doc, config: dict) -> tuple[str, str | None]:
         except OverflowError:  # 日付として表せない先の記録は、確かめたことにしない
             pass
     return "draft", None
+
+
+def standing(doc: Doc, config: dict) -> dict:
+    """重なったページのどちらを残すかを、比べるのに要る項目(search.py の meta_of と同じ名前)。"""
+    status, stale_after = state_of(doc, config)
+    return {"status": status, "stale_after": stale_after, "checks": len(counted(doc)), "created": one_line(text_of(doc.get(X_CREATED)))}
 
 
 def is_recorded(doc: Doc) -> bool:

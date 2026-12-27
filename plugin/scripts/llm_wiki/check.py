@@ -274,6 +274,59 @@ def check_page_path(path: str, config: dict) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# 重なったページをまとめる
+# ---------------------------------------------------------------------------
+
+# 残す方を決める順。前のものから比べ、違いが出た所で決める
+STAYS = ("置き場所と名前が決まりに合っている", "common/ にある", "確定している", "確かめた人が多い", "先に書かれた", "名前の順で先に来る")
+
+
+def can_merge(one: str, two: str, config: dict) -> bool:
+    """別々の scope のページは、まとめない。決まりに合わない場所にあるページは、どこへでも片付けられる。"""
+    scopes = {scope_of(one), scope_of(two)}
+    return len(scopes) == 1 or COMMON in scopes or bool(check_page_path(one, config) or check_page_path(two, config))
+
+
+def which_stays(one: str, two: str, metas: dict[str, dict], config: dict, now: datetime) -> tuple[str, str]:
+    """まとめるときに残す方と、その理由。metas は pages.standing の項目。"""
+    def rank(path: str) -> tuple:
+        meta = metas[path]
+        settled = meta["status"] == "stable" and not pages.is_stale(meta["stale_after"], now)
+        # 日付として読めない「最初に書いた日」は、いちばん新しいとみなす
+        return bool(check_page_path(path, config)), scope_of(path) != COMMON, not settled, -meta["checks"], meta["created"] if parse_time(meta["created"], date_ok=True) else "9999", path
+
+    first, second = sorted((one, two), key=rank)
+    return first, next(why for why, a, b in zip(STAYS, rank(first), rank(second)) if a != b)
+
+
+class Refusal(NamedTuple):
+    """決まりに合わないまとめ方。"""
+
+    why: str
+    undo: list[tuple[str, str]]  # 下書きから取り消す区切り(種類と場所)
+
+
+def merge_problem(path: str, target: str, metas: dict[str, dict], config: dict, now: datetime, origin: str | None = None, new: bool = False) -> Refusal | None:
+    """path を廃止して target にまとめるのが、決まりに合わなければ、その理由と直し方。
+
+    origin: 同じ下書きで target へ移してくるページの、移す前の場所。new: target は、この下書きで初めて書くページ。
+    """
+    undo = [("retire", path), ("page", target)]
+    if not can_merge(path, target, config):
+        return Refusal(f"{short(target)} とは scope が別なので、まとめない。両方を残す", undo)
+    stay, why = which_stays(path, target, metas, config, now)
+    if stay == target:
+        return None
+    if new:
+        return Refusal(f"新しいページ {short(target)} は作らずに、今あるページへまとめる。書こうとした事実は、残すページに `page` で足す", undo)
+    # 廃止するなら、先に移すことはない。移す前の場所のままでは、まとめられないか、残す方が逆になるときだけ、移した先を廃止する
+    as_was = origin and can_merge(path, origin, config) and which_stays(path, origin, {path: metas[path], origin: metas[target]}, config, now)[0] == path
+    drop = origin if as_was else target
+    return Refusal(f"残すのは {short(path)} の方({why})。{short(drop)} にしか無い事実を {short(path)} に足し、`retire {short(drop)}` に `to: {short(path)}` を付ける",
+                   [*undo, *([("move", drop)] if drop != target else [])])
+
+
+# ---------------------------------------------------------------------------
 # ページ
 # ---------------------------------------------------------------------------
 

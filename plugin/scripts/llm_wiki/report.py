@@ -1,10 +1,11 @@
 """読む: ページの表示・一覧・履歴・点検・見直しの候補・決まりの案内。"""
 from __future__ import annotations
 
+from functools import reduce
 from typing import Callable, Iterable
 
 from . import pages
-from .check import DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, TITLE_MAX, WARN, Finding, check_page_path, check_tree, render as render_findings
+from .check import DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, TITLE_MAX, WARN, Finding, can_merge, check_page_path, check_tree, render as render_findings, which_stays
 from .common import (BUNDLE, CLOCK_SKEW, COMMON, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
                      path_of_resource, scope_of, short, unmangle)
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
@@ -162,6 +163,8 @@ def lint(session: Session) -> str:
     return with_heading(session, render_findings(lint_findings(session)), listed=True)
 
 
+# 審査と同じ目で見る
+JUDGE = "根拠と読み比べ、合わない文を直す。合っていれば seen。置き場所が逆なら move も"
 # 書いた本人の verify は数えないので、頼まない
 OWN = "書いた本人なので verify はできない。根拠と読み比べ、合っていれば seen、違えば page で直す"
 
@@ -211,21 +214,33 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
             return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-setup スキルの purge)"
         return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
 
+    def merge(one: str, two: str) -> str:
+        stay, why = which_stays(one, two, live, config, now)
+        chain, more = chains[one], ""
+        if len(chain) > 2:
+            if id(chain) not in lasts:  # 続いているページが多くても、比べるのは 1 回にする
+                lasts[id(chain)] = reduce(lambda a, b: which_stays(a, b, live, config, now)[0], chain)
+            last = lasts[id(chain)]
+            if can_merge(one, last, config) and can_merge(two, last, config):
+                more = f"({len(chain)} ページが続けて似ている。ほかの組も同じ話題なら、1 つの下書きで、最後に残す {short(last)} へまとめる)"
+        return f"読み比べ、同じなら、残す {short(stay)}({why})に足りない事実を足し、{short(two if stay == one else one)} を retire{more}。別なら seen"
+
     unjudged = unreviewed(session, metas, tip)
     broken = [(page_path(f.where), f) for f in (lint_findings(session, with_evidence=False) if findings is None else findings) if f.level == ERROR]
     collect(((p, f"点検のエラー: {one_line(f.message)}", fix(p, f.message)) for p, f in broken if is_page(p)), skip_seen=False)
-    collect((p, "審査を通らずに入った", "根拠と読み比べ、合わない文を直す。合っていれば seen")
+    collect((p, "審査を通らずに入った", JUDGE)
             for p in oldest(p for p, at in unjudged.items() if p in live and live[p]["seen"] <= at))
     collect(((p, "まだ文章に使われていない根拠がある", "根拠を読み、文章に足すか、要らなければ seen") for p in oldest(live) if live[p]["unused"]), skip_seen=False)
-    collect((p, "⚠️ 矛盾 が残っている", "版や環境の違いなら、条件を付けて両方を残す。違うなら、確かめて決着させる。決められなければ seen") for p in oldest(live) if live[p]["contradictions"])
+    collect((p, "⚠️ 矛盾 が残っている", "印に別のページへのリンクがあれば、そのページも読む。版や環境の違いなら、条件を付けて両方を残す。違うなら、確かめて決着させる。決められなければ seen") for p in oldest(live) if live[p]["contradictions"])
     # 期限の後に見たものは後ろへ。まだ見ていないものは、期限の古い順
     stale = [p for p, m in live.items() if m["status"] == "stable" and pages.is_stale(m["stale_after"], now)]
     stale.sort(key=lambda p: (live[p]["seen"] if live[p]["seen"] > live[p]["stale_after"] else "", live[p]["stale_after"], p))
     collect((p, "期限が切れた(要再確認)", check(p, "確かめ直して verify。合わなければ page で直す")) for p in stale)
-    near = alike(live, 0.7)
+    near = alike(live, 0.7, lambda one, two: can_merge(one, two, config))
     # 2 つで 1 件(読み比べるときに、両方を見る)
     pairs = [p for p in oldest(near) if near.get(near[p]) != p or p < near[p]]
-    collect((p, f"{short(near[p])} と同じ話題かもしれない", "読み比べ、同じなら 1 つにまとめて retire。別なら seen") for p in pairs)
+    chains, lasts = linked(near), {}
+    collect((p, f"{short(near[p])} と同じ話題かもしれない", merge(p, near[p])) for p in pairs)
     waiting = [p for p in oldest(live) if live[p]["status"] == "draft" and (written := parse_time(live[p]["updated"])) and now - written > recheck]
     collect((p, "下書きのまま、だれも確かめていない", check(p, "確かめて verify。確かめられなければ seen")) for p in waiting)
     # 「見た」印を付けられず、片付くまで挙がり続けるので、最後にする
@@ -240,7 +255,18 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     rest = sorted((row for g in groups for row in g if row[0] not in first), key=lambda row: seen_before[row[0]])[:max(room - len(first), 0)]
     chosen = first | {row[0] for row in rest}
     kept = [row for g in groups for row in g if row[0] in chosen]
-    return [*kept, *((path, "最近入ったページの抜き取り", "根拠と読み比べ、合わない文を直す。合っていれば seen") for path in samples)][:limit]
+    return [*kept, *((path, "最近入ったページの抜き取り", JUDGE) for path in samples)][:limit]
+
+
+def linked(near: dict[str, str]) -> dict[str, list[str]]:
+    """似ているページを辿って着くページの全部(A と B、B と C が似ていれば、どれからも 3 つとも)。"""
+    chains: dict[str, list[str]] = {}
+    for one, two in near.items():
+        small, large = sorted((chains.setdefault(one, [one]), chains.setdefault(two, [two])), key=len)
+        if small is not large:
+            large += small
+            chains.update(dict.fromkeys(small, large))
+    return chains
 
 
 def unreviewed(session: Session, metas: dict[str, dict], tip: str | None = None) -> dict[str, str]:
@@ -303,6 +329,9 @@ def guide(session: Session, name: str) -> str:
     config = session.config
     with session.index() as index:
         metas = index.all()
+    allowed, note = session.writable_scopes(), "" if session.scope else "(このプロジェクトには scope の設定が無い)"
+    if name == "maintain":  # 置き場所の間違いを直すために、どの scope へも移せる
+        allowed, note = list(dict.fromkeys([COMMON, *session.open().scopes()])), "(見直しの下書きでは、どの scope にも置ける)"
     tags: dict[str, int] = {}
     for meta in metas.values():
         if meta["status"] != "deprecated":
@@ -311,12 +340,12 @@ def guide(session: Session, name: str) -> str:
     folders: dict[str, int] = {}
     for path in metas:
         folder = short(path).rpartition("/")[0]
-        if scope_of(path) in session.writable_scopes() and all(map(SLUG_RE.match, folder.split("/"))):
+        if scope_of(path) in allowed and all(map(SLUG_RE.match, folder.split("/"))):
             folders[folder] = folders.get(folder, 0) + 1
-    scopes, mark = "、".join(f"`{s}/`" for s in session.writable_scopes()), new_mark()
+    scopes, mark = "、".join(f"`{s}/`" for s in allowed), new_mark()
     live = [
         "# 今の wiki", "",
-        f"- 新しいページを置ける所: {scopes}" + ("" if session.scope else "(このプロジェクトには scope の設定が無い)"),
+        f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
         "- type: " + " / ".join(f"`{k}`({v})" for k, v in config["types"].items()),
         f"- 使われているタグ: {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))[:60]) or 'まだ無い'}",

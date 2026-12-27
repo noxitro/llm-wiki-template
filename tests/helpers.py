@@ -130,8 +130,11 @@ class Pc:
             raise AssertionError(text)
         return m.group(1)
 
-    def save(self, *sections: str, draft: str = "", args: tuple[str, ...] = (), end: str = "end") -> Reply:
+    def save(self, *sections: str, draft: str = "", args: tuple[str, ...] = (), end: str = "end", maintain: bool | None = None) -> Reply:
+        """maintain: 見直しの下書きにするか。指定が無ければ、見直しのときだけ使える retire があるときに付ける。"""
         text = "\n".join([f"===== {MARK} draft あ", *sections, f"===== {MARK} {end}", ""])
+        if maintain or maintain is None and not draft and any(s.startswith(f"===== {MARK} retire ") for s in sections):
+            args = (*args, "--maintain")
         return self.wiki("save", *(["--id", draft] if draft else ["--by", BY]), *args, stdin=text)
 
     def save_again(self, draft: str) -> Reply:

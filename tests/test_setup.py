@@ -432,9 +432,11 @@ class PurgeTest(WikiTest):
     def test_an_unpublished_merge_does_not_take_the_old_page_along(self) -> None:
         a, m = self.world.pc("alice"), self.world.pc("mia", submit="manual")
         a.write(evidence(), page("common/old", title="古い方", keywords="old"))
-        a.write(evidence(), page("common/zed", title="新しい方", keywords="new", different_from="common/old"))
-        self.assertState(m.approve(m.save(section("retire", "common/old", base=m.base("common/old"), to="common/zed", to_base=m.base("common/zed")))), "queued")
-        self.assertIn("消した(", m.admin("purge", "common/zed", "--yes"))
+        a.write(evidence(), page("common/new", title="新しい方", keywords="new", different_from="common/old"))
+        # 見直しはすぐに出るが、ためてある分があれば、一緒にためる
+        self.assertState(m.approve(m.save(evidence(), page("common/held", title="ためた話", keywords="held"))), "queued")
+        self.assertState(m.approve(m.save(section("retire", "common/old", base=m.base("common/old"), to="common/new", to_base=m.base("common/new")))), "queued")
+        self.assertIn("消した(", m.admin("purge", "common/new", "--yes"))
         self.assertIn("wiki/common/old.md", self.world.files())
 
     def test_a_removal_that_failed_is_not_done_later(self) -> None:
@@ -459,14 +461,14 @@ class PurgeTest(WikiTest):
         """消せなかったのに、消すページを指す書き込みを「そのページが無い」と下書きに戻さない。消せたときに戻し、そう伝える。"""
         a = self.world.pc("alice")
         a.write(evidence(), page("common/old", title="古い方", keywords="old"))
-        a.write(evidence(), page("common/zed", title="新しい方", keywords="new", different_from="common/old"))
-        self.pending(a, section("retire", "common/old", base=a.base("common/old"), to="common/zed", to_base=a.base("common/zed")))
+        a.write(evidence(), page("common/new", title="新しい方", keywords="new", different_from="common/old"))
+        self.pending(a, section("retire", "common/old", base=a.base("common/old"), to="common/new", to_base=a.base("common/new")))
         with mock.patch.object(Repo, "push", return_value="error: 403"):
-            told = a.admin("purge", "common/zed", "--yes")
+            told = a.admin("purge", "common/new", "--yes")
         self.assertIn("まだ消せていない", told)
         self.assertNotIn("下書きに戻した", told)
         self.assertEqual(len(a.outbox()), 1)
-        told = a.admin("purge", "common/zed", "--yes")
+        told = a.admin("purge", "common/new", "--yes")
         self.assertIn("消した(", told)
         self.assertIn("公開せずに下書きに戻した", told)
         self.assertEqual(a.outbox(), [])
@@ -488,10 +490,10 @@ class PurgeTest(WikiTest):
         """出せずに残っていた分を先に出すと、下見に無いページまで消え、切れたリンクも公開される。"""
         a = self.world.pc("alice")
         a.write(evidence(), page("common/old", title="古い方", keywords="old"))
-        a.write(evidence(), page("common/zed", title="新しい方", keywords="new", different_from="common/old"))
-        self.pending(a, section("retire", "common/old", base=a.base("common/old"), to="common/zed", to_base=a.base("common/zed")))
-        self.assertNotIn("common/old", a.admin("purge", "common/zed"))
-        self.assertIn("下書きに戻した", a.admin("purge", "common/zed", "--yes"))
+        a.write(evidence(), page("common/new", title="新しい方", keywords="new", different_from="common/old"))
+        self.pending(a, section("retire", "common/old", base=a.base("common/old"), to="common/new", to_base=a.base("common/new")))
+        self.assertNotIn("common/old", a.admin("purge", "common/new"))
+        self.assertIn("下書きに戻した", a.admin("purge", "common/new", "--yes"))
         self.assertEqual(self.world.doc("common/old").get("status"), "draft")
         self.pending(a, evidence("two"), page("common/link", title="別の話題", keywords="z", body="**要点**: [old](/common/old.md) を見る。[^two]"))
         self.assertIn("下書きに戻した", a.admin("purge", "common/old", "--yes"))

@@ -1,6 +1,6 @@
 ---
 name: wiki-lint
-description: LLM Wiki の全体を点検し、古くなったページ・重なったページ・矛盾を見直す。
+description: 「wiki を点検して」「wiki を見直して」と頼まれたときだけ使う。LLM Wiki の全体を点検し、古くなったページ・重なったページ・矛盾を見直す。
 disable-model-invocation: true
 allowed-tools:
   - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
