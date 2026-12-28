@@ -85,6 +85,8 @@ class RuleTest(unittest.TestCase):
         page = next(s for s in got.sections if s.kind == "page")
         self.assertIn(page.head["type"], load_config()["types"])
         self.assertLessEqual(set(draft.NEW_PAGE_REQUIRED), set(page.head))
+        # リンクの見本は、そのまま写されてもよい形(相手の題名)にする
+        self.assertIn(f"`[{page.head['title']}](/{common.short(page.name)}.md)`", read(PLUGIN / "rules" / "schema.md"))
 
     def test_marks_in_the_documents_are_the_sample(self) -> None:
         """受け取れる合い言葉を文書に書くと、だれでも知っている合い言葉になる。"""

@@ -61,4 +61,4 @@ class Checked:
             return found
         findings = lint_findings(library.session, with_evidence=False, page=page, main=tree)
         self._kept = {p: kept for p, kept in self._kept.items() if p in tree}
-        return {"rows": [{"path": short(path), "why": why, "what": what} for path, why, what in candidates(library.session, 100_000, findings, library.tip)], "findings": [f._asdict() for f in findings]}
+        return {"rows": [{"path": short(path), "why": why, "what": what} for path, found in candidates(library.session, 100_000, findings, library.tip) for why, what in found], "findings": [f._asdict() for f in findings]}

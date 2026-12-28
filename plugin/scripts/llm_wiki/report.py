@@ -88,7 +88,9 @@ def _show_page(session: Session, tree: Tree, path: str) -> list[str]:
               "keywords": ", ".join(strings_of(doc.get(X_KEYWORDS))), "confidence": text_of(doc.get(X_CONFIDENCE)), "valid_days": str(doc.get(X_VALID_DAYS) or "")}
     body = [*(f"{k}: {v}" for k, v in fields.items() if v), "---", pages.clean_text(doc.body, fields["title"])]
     sources = [f"[^{text_of(s.get('id'))}]: {text_of(s.get('title'))} — {text_of(s.get('resource')).lstrip('/')}" for s in dicts_of(doc.get("sources"))]
-    out = [*head, "", fence(short(path), "\n".join([*body, "", "根拠:", *sources]))]
+    out = [*head, "", fence(short(path), "\n".join(body))]
+    if sources:  # 本文と同じ囲みに入れると、直すときに、本文の続きとして写される
+        out += ["", "このページの根拠(本文では [^名前] で引用する。この一覧はスクリプトが付けるので、本文に写さない):", fence(f"{short(path)} の根拠", "\n".join(sources))]
     unused = [u for u in strings_of(doc.get(X_UNUSED)) if pages.EVIDENCE_RESOURCE_RE.match(u)]
     if unused:
         out += ["", "まだ文章に使われていない根拠(引用するときは、ファイルの名前を [^名前] に書く):", *(f"- {u.lstrip('/')}" for u in unused)]
@@ -171,13 +173,16 @@ def lint(session: Session) -> str:
 JUDGE = "根拠と読み比べ、合わない文を直す。合っていれば seen。置き場所が逆なら move も"
 # 書いた本人の verify は数えないので、頼まない
 OWN = "書いた本人なので verify はできない。根拠と読み比べ、合っていれば seen、違えば page で直す"
+# 1 ページに並べる、似たページの数(書くときに知らせるのと同じ)
+MAX_TWINS = 5
 
 
-def candidates(session: Session, top: int | None = None, findings: list[Finding] | None = None, tip: str | None = None) -> list[tuple[str, str, str]]:
-    """見直した方がよいページを、(パス, 理由, すること) で、急ぐ順に。findings は、もう点検してあれば、その結果(lint_findings)。
+def candidates(session: Session, top: int | None = None, findings: list[Finding] | None = None, tip: str | None = None) -> list[tuple[str, list[tuple[str, str]]]]:
+    """見直した方がよいページを、(パス, [(理由, すること), …]) で、急ぐ順に。findings は、もう点検してあれば、その結果(lint_findings)。
 
     理由ごとに集める。理由の中では、長く見ていないものを先にし、同じページばかりが挙がらないようにする。
     理由をまたいでも、前の見直しで見たページは、まだ見ていないページより後にする(期限切れなどは、見ただけでは無くならず、くり返し候補に戻る)。
+    1 つのページには、当てはまる理由を全部付ける。「見た」印は理由ごとではないので、1 つしか知らせないと、残りは見ないまま候補から外れる。
     """
     config, now = session.config, session.now
     recheck = days(config["maintain_recheck_days"])
@@ -188,20 +193,26 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
         meta["seen"] = "" if meta["seen"] > latest else meta["seen"]
     live = {p: m for p, m in metas.items() if m["status"] in ("draft", "stable")}
     seen_before: dict[str, str] = {}  # 候補にしたページと、前の見直しで見た日時(まだなら空)
-    groups: list[list[tuple[str, str, str]]] = []
+    reasons: dict[str, list[tuple[str, str]]] = {}
+    groups: list[list[str]] = []
 
     def looked(meta: dict) -> str:
         since = meta["stale_after"] if pages.is_stale(meta["stale_after"], now) else meta["updated"]
         return meta["seen"] if meta["seen"] > since else ""
 
     def collect(rows: Iterable[tuple[str, str, str]], skip_seen: bool = True) -> None:
-        group: list[tuple[str, str, str]] = []
+        group: list[str] = []
+        told: set[str] = set()
         for path, why, what in rows:
             meta = metas.get(path)
             seen = parse_time(meta["seen"]) if meta else None
-            if path not in seen_before and not (meta and meta["status"] == "deprecated") and not (skip_seen and seen and now - seen < recheck):
+            if path in told or (meta and meta["status"] == "deprecated") or (skip_seen and seen and now - seen < recheck):
+                continue
+            told.add(path)
+            if path not in reasons:
                 seen_before[path] = looked(meta) if meta and skip_seen else ""
-                group.append((path, why, what))
+                group.append(path)
+            reasons.setdefault(path, []).append((why, what))
         groups.append(group)
 
     def oldest(found: Iterable[str]) -> list[str]:
@@ -218,16 +229,31 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
             return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-setup スキルの purge)"
         return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
 
-    def merge(one: str, two: str) -> str:
-        stay, why = which_stays(one, two, live, config, now)
-        chain, more = chains[one], ""
-        if len(chain) > 2:
-            if id(chain) not in lasts:  # 続いているページが多くても、比べるのは 1 回にする
-                lasts[id(chain)] = reduce(lambda a, b: which_stays(a, b, live, config, now)[0], chain)
-            last = lasts[id(chain)]
-            if can_merge(one, last, config) and can_merge(two, last, config):
-                more = f"({len(chain)} ページが続けて似ている。ほかの組も同じ話題なら、1 つの下書きで、最後に残す {short(last)} へまとめる)"
-        return f"読み比べ、同じなら、残す {short(stay)}({why})に足りない事実を足し、{short(two if stay == one else one)} を retire{more}。別なら seen"
+    def alike_to(path: str) -> str:
+        shown, rest = earlier[path][:MAX_TWINS], len(earlier[path][MAX_TWINS:])
+        return f"{'、'.join(map(short, shown))}{f' ほか {rest} ページ' if rest else ''} と同じ話題かもしれない"
+
+    def linked(path: str) -> list[str]:
+        """似ているページを辿って着くページの全部(どのページから辿っても同じ)。1 回の下書きに収まらない数なら、空。"""
+        found = [path]
+        for one in found:
+            found += [p for p in near[one] if p not in found]
+            if len(found) > config["max_pages_per_save"]:
+                return []
+        return found
+
+    def merge(path: str) -> str:
+        together, more = linked(path), ""
+        if len(together) > 2:
+            last = reduce(lambda a, b: which_stays(a, b, live, config, now)[0], together)
+            if all(can_merge(p, last, config) for p in together if p != last):
+                more = f"({len(together)} ページが続けて似ている。ほかの組も同じ話題なら、1 つの下書きで、最後に残す {short(last)} へまとめる)"
+        stays = [(other, *which_stays(path, other, live, config, now)) for other in earlier[path][:MAX_TWINS]]
+        if len(stays) > 1:
+            kept = "、".join(f"{short(other)} となら {short(stay)}({why})" for other, stay, why in stays)
+            return f"それぞれと読み比べ、同じものがあれば、残す方に足りない事実を足し、もう一方を retire{more}。残すのは、{kept}。どれとも別なら seen"
+        other, stay, why = stays[0]
+        return f"読み比べ、同じなら、残す {short(stay)}({why})に足りない事実を足し、{short(other if stay == path else path)} を retire{more}。別なら seen"
 
     unjudged = unreviewed(session, metas, tip)
     broken = [(page_path(f.where), f) for f in (lint_findings(session, with_evidence=False) if findings is None else findings) if f.level == ERROR]
@@ -240,37 +266,27 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     stale = [p for p, m in live.items() if m["status"] == "stable" and pages.is_stale(m["stale_after"], now)]
     stale.sort(key=lambda p: (live[p]["seen"] if live[p]["seen"] > live[p]["stale_after"] else "", live[p]["stale_after"], p))
     collect((p, "期限が切れた(要再確認)", check(p, "確かめ直して verify。合わなければ page で直す")) for p in stale)
-    near = alike(live, 0.7, lambda one, two: can_merge(one, two, config))
-    # 2 つで 1 件(読み比べるときに、両方を見る)
-    pairs = [p for p in oldest(near) if near.get(near[p]) != p or p < near[p]]
-    chains, lasts = linked(near), {}
-    collect((p, f"{short(near[p])} と同じ話題かもしれない", merge(p, near[p])) for p in pairs)
+    # 書くときに知らせるのと同じ近さで拾う。つながらない間に書いた分のように、書くときに比べられなかった組もある
+    near = alike(live, config["similar_threshold"], lambda one, two: can_merge(one, two, config))
+    # 後から書かれた方に、先にあった似たページを並べる。どの組も 1 回だけ挙がり、「見た」印が付けば、その時にあった相手とは比べ終わっている
+    turn = {p: i for i, p in enumerate(sorted(sorted(near, reverse=True), key=lambda p: live[p]["updated"]))}
+    earlier = {p: found for p, others in near.items() if (found := [other for other in others if turn[other] < turn[p]])}
+    collect((p, alike_to(p), merge(p)) for p in oldest(earlier))
     waiting = [p for p in oldest(live) if live[p]["status"] == "draft" and (written := parse_time(live[p]["updated"])) and now - written > recheck]
     collect((p, "下書きのまま、だれも確かめていない", check(p, "確かめて verify。確かめられなければ seen")) for p in waiting)
     # 「見た」印を付けられず、片付くまで挙がり続けるので、最後にする
-    collect(((p, "ページの形になっていない(探しても出ない)", "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable), skip_seen=False)
+    collect(((p, "ページの形になっていない(探しても出ない)", "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable if p not in reasons), skip_seen=False)
     # 最近入ったページから少しだけ抜き取り、審査が効いているかを見る。ほかの候補が多くても、枠を残す
     recent = sorted((p for p, m in live.items() if p not in seen_before and (not m["seen"] or m["seen"] < m["updated"] <= latest)), key=lambda p: live[p]["updated"], reverse=True)
     limit = top or config["maintain_items"]
     samples = recent[:min(config["maintain_samples"], limit)]
     room = max(limit - min(len(samples), limit // 4), 1)
     # どの理由からも最低 1 件は出し、残りを急ぐ順に埋める。前に見たものは、その後に、見たのが古い順
-    first = {g[0][0] for g in [g for g in groups if g][:room]}
-    rest = sorted((row for g in groups for row in g if row[0] not in first), key=lambda row: seen_before[row[0]])[:max(room - len(first), 0)]
-    chosen = first | {row[0] for row in rest}
-    kept = [row for g in groups for row in g if row[0] in chosen]
-    return [*kept, *((path, "最近入ったページの抜き取り", JUDGE) for path in samples)][:limit]
-
-
-def linked(near: dict[str, str]) -> dict[str, list[str]]:
-    """似ているページを辿って着くページの全部(A と B、B と C が似ていれば、どれからも 3 つとも)。"""
-    chains: dict[str, list[str]] = {}
-    for one, two in near.items():
-        small, large = sorted((chains.setdefault(one, [one]), chains.setdefault(two, [two])), key=len)
-        if small is not large:
-            large += small
-            chains.update(dict.fromkeys(small, large))
-    return chains
+    first = {g[0] for g in [g for g in groups if g][:room]}
+    rest = sorted((path for g in groups for path in g if path not in first), key=lambda path: seen_before[path])[:max(room - len(first), 0)]
+    chosen = first.union(rest)
+    kept = [(path, reasons[path]) for g in groups for path in g if path in chosen]
+    return [*kept, *((path, [("最近入ったページの抜き取り", JUDGE)]) for path in samples)][:limit]
 
 
 def unreviewed(session: Session, metas: dict[str, dict], tip: str | None = None) -> dict[str, str]:
@@ -301,7 +317,7 @@ def unreviewed(session: Session, metas: dict[str, dict], tip: str | None = None)
 
 def maintain(session: Session, top: int | None = None) -> str:
     rows = candidates(session, top)
-    lines = [f"見直すページ {len(rows)} 件(急ぐ順)"] + [f"{i}. {short(path)}\n   理由: {why}\n   すること: {what}" for i, (path, why, what) in enumerate(rows, 1)]
+    lines = [f"見直すページ {len(rows)} 件(急ぐ順)"] + [f"{i}. {short(path)}" + "".join(f"\n   理由: {why}\n   すること: {what}" for why, what in found) for i, (path, found) in enumerate(rows, 1)]
     return with_heading(session, "\n".join(lines) if rows else "見直すページは無い", listed=bool(rows))
 
 

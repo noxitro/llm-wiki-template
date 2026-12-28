@@ -418,8 +418,8 @@ def similar(index: Index, title: str, keywords: list[str], config: dict, skip: I
     return sorted(out, key=lambda r: (-r[0], r[1]))[:5]
 
 
-def alike(metas: dict[str, dict], score: float, together: Callable[[str, str], bool]) -> dict[str, str]:
-    """似ているページがあるページと、その相手(いちばん似たもの)。together は、その 2 つをまとめてよいか。
+def alike(metas: dict[str, dict], score: float, together: Callable[[str, str], bool]) -> dict[str, list[str]]:
+    """似ているページがあるページと、その相手の全部(似ている順)。together は、その 2 つをまとめてよいか。
 
     全部の組を比べると、ページの数の 2 乗の時間がかかる。score 以上に似る 2 つは、めずらしい語から順に見た
     決まった数の中に、同じ語を必ず持つので、その語でつながる相手だけを比べる。
@@ -427,7 +427,7 @@ def alike(metas: dict[str, dict], score: float, together: Callable[[str, str], b
     topics = {path: topic_tokens(meta["title"], meta["keywords"]) for path, meta in metas.items() if meta["status"] in ("draft", "stable")}
     count = Counter(token for topic in topics.values() for token in topic)
     holders: dict[str, list[str]] = {}
-    best: dict[str, tuple[float, str]] = {}
+    near: dict[str, list[tuple[float, str]]] = {}
     for path, topic in topics.items():
         rare = sorted(topic, key=lambda t: (count[t], t))
         keys = rare[:len(rare) - math.ceil(score / (2 - score) * len(rare) - 1e-9) + 1]
@@ -435,7 +435,7 @@ def alike(metas: dict[str, dict], score: float, together: Callable[[str, str], b
             found = similarity(topic, topics[other])
             if found >= score and together(path, other):
                 for one, two in ((path, other), (other, path)):
-                    best[one] = max(best.get(one, (0.0, "")), (found, two))
+                    near.setdefault(one, []).append((-found, two))
         for key in keys:
             holders.setdefault(key, []).append(path)
-    return {path: other for path, (_, other) in best.items()}
+    return {path: [other for _, other in sorted(others)] for path, others in near.items()}

@@ -538,7 +538,7 @@ def _check_links(where: str, path: str, body: str, exists: Callable[[str], bool]
     for pattern, shape in ((pages.WIKILINK_RE, "[[リンク]]"), (pages.REFERENCE_LINK_RE, "[表示][名前]")):
         m = pattern.search(text)
         if m:
-            out.append(Finding(ERROR, where, f"{_place(text, m.group(0))}に、{shape} の形のリンクがある({one_line(m.group(0))[:40]})。リンクは [表示](/common/build/foo.md) と書く。{AS_CODE}"))
+            out.append(Finding(ERROR, where, f"{_place(text, m.group(0))}に、{shape} の形のリンクがある({one_line(m.group(0))[:40]})。リンクは、[相手のページの題名](/common/build/foo.md) のように書く。{AS_CODE}"))
     for target in pages.links_in(body):
         resolved = pages.resolve(path, target)
         if resolved is None:

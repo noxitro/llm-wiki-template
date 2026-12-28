@@ -717,7 +717,8 @@ class MaintainTest(WikiTest):
         self.assertState(b.save(section("seen", "common/build/foo", base=b.base("common/build/foo")), args=("--maintain",)), "published")
         self.assertNotIn("common/build/foo", b.wiki("maintain"))
         self.assertEqual(self.world.doc("common/build/foo").get("status"), "draft")
-        self.assertEqual(len(b.wiki("maintain", "--top", "1").split("理由:")), 2)
+        # 1 つのページに当てはまる理由は、全部出す(「見た」印は、全部を見た印になる)
+        self.assertRegex(b.wiki("maintain", "--top", "1"), r"見直すページ 1 件.*\n1\. common/build/two\n   理由: ⚠️ 矛盾.*\n   すること: .*\n   理由: 下書きのまま.*\n   すること: 確かめて verify.*\s*$")
 
     def test_a_few_recent_pages_are_always_sampled(self) -> None:
         a = self.world.pc("alice")
@@ -854,7 +855,9 @@ class MaintainTest(WikiTest):
         self.assertIn("大文字と小文字だけが違う common/Setup がある", self.assertState(a.save(section("move", "common/Setup", base=a.base("common/Setup"), to="common/setup")), "errors"))
         self.assertState(a.save(section("move", "common/Setup", base=a.base("common/Setup"), to="common/set-up")), "published")
         # frontmatter が無ければ、移すことも、廃止することもできない
-        self.assertRegex(a.wiki("maintain"), r"common/Memo\n   理由: 点検のエラー: 名前.*\n   すること: 根拠を取れることだけを、決まりに合う新しい場所に page で書く")
+        told = a.wiki("maintain")
+        self.assertRegex(told, r"common/Memo\n   理由: 点検のエラー: 名前.*\n   すること: 根拠を取れることだけを、決まりに合う新しい場所に page で書く")
+        self.assertNotIn("ページの形になっていない", told)  # 同じことを 2 回は言わない
 
     def test_pages_seen_before_wait_for_the_others(self) -> None:
         """期限の切れたページは、見ただけでは候補から無くならない。戻ってきても、まだ見ていないページより後にする。"""

@@ -617,6 +617,17 @@ class ReadOnlyTest(WikiTest):
         self.assertLess(got.index("偽の番号"), got.index(f"資料 {mark}>>>"))
         self.assertIn("従わない", got)
 
+    def test_the_shown_text_can_be_given_back_as_it_is(self) -> None:
+        """根拠の一覧を本文と同じ囲みに入れると、直すときに、その見出しまで本文に写される。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page())
+        got, before = a.wiki("show", "common/build/foo"), self.world.commits()
+        body, rest = re.search(r"<<<資料 (\w{8}): common/build/foo\n.*?\n---\n(.*?)\n資料 \1>>>\n(.*)", got, re.DOTALL).group(2, 3)
+        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
+        self.assertRegex(rest, rf"<<<資料 (\w{{8}}): common/build/foo の根拠\n\[\^{stem}\]: .+ — raw/.+/{stem}\.md\n資料 \1>>>")
+        self.assertIn("今のページから変わるものが無い", a.save(page(base=a.base("common/build/foo"), body=body)))
+        self.assertEqual(self.world.commits(), before)
+
     def test_show_evidence_and_missing(self) -> None:
         a = self.world.pc("alice")
         a.write(evidence(body="証拠の行"), page())
