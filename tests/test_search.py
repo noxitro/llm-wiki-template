@@ -100,10 +100,12 @@ class SearchTest(WikiTest):
         pick = random.Random(3)
         metas = {f"p{i}": {"title": " ".join(pick.sample([f"w{n}" for n in range(12)], pick.randint(1, 7))), "keywords": [], "status": "draft"} for i in range(300)}
         topics = {p: topic_tokens(m["title"], []) for p, m in metas.items()}
-        best = {p: max(similarity(t, u) for q, u in topics.items() if q != p) for p, t in topics.items()}
-        got = alike(metas, 0.7, lambda one, two: True)
-        self.assertEqual(set(got), {p for p, score in best.items() if score >= 0.7})
-        self.assertTrue(all(similarity(topics[p], topics[q]) == best[p] for p, q in got.items()))
+        scores = {p: {q: similarity(t, u) for q, u in topics.items() if q != p} for p, t in topics.items()}
+        for least in (0.3, self.config["similar_threshold"], 0.7, 1):
+            with self.subTest(least=least):
+                got = alike(metas, least, lambda one, two: True)
+                # 決めた近さ以上の相手の全部を、似ている順に
+                self.assertEqual(got, {p: found for p, others in scores.items() if (found := sorted((q for q, score in others.items() if score >= least), key=lambda q: (-others[q], q)))})
 
     def test_a_broken_index_is_made_again(self) -> None:
         self.assertEqual(self.found("LNK2019"), ["common/build/link"])

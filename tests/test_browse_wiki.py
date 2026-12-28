@@ -435,6 +435,8 @@ class PageTest(_Seen):
     def test_care(self) -> None:
         got = Checked().look(self.library)
         self.assertIn("render/shader/late", {r["path"] for r in got["rows"]})
+        self.assertEqual(len(got["rows"]), len({(r["path"], r["why"]) for r in got["rows"]}))
+        self.assertTrue(all(r["why"] and r["what"] for r in got["rows"]))
         self.assertTrue(any("nowhere" in json.dumps(f, ensure_ascii=False) for f in got["findings"]))
 
     def test_reading_again_keeps_unchanged_pages(self) -> None:

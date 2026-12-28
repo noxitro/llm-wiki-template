@@ -10,7 +10,7 @@ from llm_wiki import pages, save as save_module
 from llm_wiki.check import can_merge, merge_problem, which_stays
 from llm_wiki.common import load_config
 from llm_wiki.repo import Repo
-from llm_wiki.report import linked
+from llm_wiki.search import similarity, topic_tokens
 
 SAME = {"title": "foo のリンクが止まる", "keywords": "LNK2019, bar.lib"}
 
@@ -72,13 +72,6 @@ class RefusalTest(unittest.TestCase):
                 ("render/ant", "common/zoo", "render/zoo", "retire render/zoo", ["retire", "page"])):  # 移すのをやめると、common/ の方が残ることになる
             with self.subTest(path=path, origin=origin):
                 self.assertEqual(self.told(path, origin, target), (retire, undo))
-
-
-class LinkedTest(unittest.TestCase):
-    def test_pages_that_are_alike_one_after_another(self) -> None:
-        near = {"a": "b", "b": "a", "c": "b", "x": "y", "y": "x", "d": "e", "e": "c"}
-        got = linked(near)
-        self.assertEqual({p: sorted(chain) for p, chain in got.items()}, {**dict.fromkeys("abcde", list("abcde")), **dict.fromkeys("xy", list("xy"))})
 
 
 class MergeCase(WikiTest):
@@ -147,6 +140,82 @@ class MergeTest(MergeCase):
         told = c.wiki("maintain")
         self.assertRegex(told, r"render/early\n   理由: render/foo と同じ話題かもしれない\n   すること: 読み比べ、同じなら、残す render/early\(名前の順で先に来る\)に足りない事実を足し、render/foo を retire。")
         self.assertNotIn("audio/foo と同じ話題", told)
+
+    def test_pages_that_could_not_be_compared_while_writing(self) -> None:
+        """つながらない間に書くと、ほかの人の似たページに気づけない。書くときに知らせる近さの組は、見直しでも挙げる。"""
+        one, two = {"title": "foo のリンクが LNK2019 で止まる", "keywords": "LNK2019, bar_open, foo, bar.lib"}, {"title": "bar_open が未解決になる", "keywords": "LNK2019, bar_open, dumpbin, unresolved external symbol"}
+        near = similarity(*(topic_tokens(p["title"], p["keywords"].split(", ")) for p in (one, two)))
+        self.assertTrue(self.config["similar_threshold"] <= near < self.config["similar_threshold"] + 0.1, near)  # 知らせるぎりぎりの近さ
+        a, b, c = (self.world.pc(n) for n in ("alice", "bob", "carol"))
+        b.wiki("list")
+        a.write(evidence(), page("common/build/foo-lnk2019", **one))
+        gone = self.world.dir / "gone"
+        self.world.remote.rename(gone)
+        self.assertState(b.approve(b.save(evidence("two"), page("common/cpp/bar-open", body="**要点**: bar.lib が要る。[^two]", **two))), "pending")
+        gone.rename(self.world.remote)
+        self.assertState(b.wiki("submit"), "published")
+        told = c.wiki("maintain")
+        self.assertRegex(told, r"common/build/foo-lnk2019\n   理由: common/cpp/bar-open と同じ話題かもしれない")
+        self.assertEqual(told.count("と同じ話題かもしれない"), 1)
+        # 別の話題だと決めれば、しばらく挙がらない
+        self.assertState(c.save(section("seen", "common/build/foo-lnk2019", base=c.base("common/build/foo-lnk2019")), args=("--maintain",)), "published")
+        self.assertNotIn("同じ話題かもしれない", c.wiki("maintain"))
+
+    def test_a_double_that_came_after_the_other_page_was_looked_at(self) -> None:
+        a, c = self.world.pc("alice"), self.world.pc("carol")
+        a.write(evidence(), page("common/ant", **SAME))
+        self.assertState(c.save(section("seen", "common/ant", base=c.base("common/ant")), args=("--maintain",)), "published")
+        a.now = c.now = "2026-12-24T09:00:00Z"
+        a.write(evidence("two"), page("common/zoo", body="**要点**: 別の書き方。[^two]", different_from="common/ant", **SAME))
+        self.assertRegex(c.wiki("maintain"), r"common/zoo\n   理由: common/ant と同じ話題かもしれない")
+        self.assertState(c.save(section("seen", "common/zoo", base=c.base("common/zoo")), args=("--maintain",)), "published")
+        self.assertNotIn("同じ話題かもしれない", c.wiki("maintain"))
+
+    def test_a_double_that_is_listed_for_another_reason(self) -> None:
+        """そこで付いた「見た」印で、似た相手と比べないまま、候補から外れないように。"""
+        a, c = self.world.pc("alice"), self.world.pc("carol")
+        a.write(evidence(), page("common/ant", **SAME))
+        a.now = c.now = "2026-12-24T09:00:00Z"
+        a.write(evidence("two"), page("common/zoo", body="**要点**: 別の書き方。[^two]\n\n> ⚠️ 矛盾: 要らないとする記述がある。", different_from="common/ant", **SAME))
+        told = c.wiki("maintain")
+        double = r"   理由: common/ant と同じ話題かもしれない\n   すること: 読み比べ、同じなら、残す common/ant\(先に書かれた\)に足りない事実を足し、common/zoo を retire。別なら seen\n"
+        self.assertRegex(told, rf"common/zoo\n   理由: ⚠️ 矛盾 が残っている\n   すること: 印に別の.*決められなければ seen\n{double}")
+        self.assertEqual(told.count("と同じ話題かもしれない"), 1)
+        # 逆も同じ。似た相手があっても、だれも確かめていない下書きは、確かめてもらう
+        c.now = "2027-03-01T09:00:00Z"
+        self.assertRegex(c.wiki("maintain"), rf"{double}   理由: 下書きのまま、だれも確かめていない\n   すること: 確かめて verify")
+
+    def test_every_page_that_is_alike_is_named(self) -> None:
+        """いちばん似た相手だけを挙げると、それが別の話題のとき、2 番目に似た本当の重複が、いつまでも挙がらない。"""
+        a, c = self.world.pc("alice"), self.world.pc("carol")
+        a.write(evidence(), page("common/ant", title="foo のリンクが止まる", keywords="LNK2019, bar_open"))
+        a.write(evidence("two"), page("common/bee", title="foo の起動が止まる", keywords="LNK2019, bar_open, baz", body="**要点**: 起動。[^two]", different_from="common/ant"))
+        a.now = c.now = "2026-12-24T09:00:00Z"
+        a.write(evidence("three"), page("common/cat", title="foo の起動が止まる", keywords="LNK2019, baz", body="**要点**: 三つ目。[^three]", different_from="common/ant, common/bee"))
+        told = c.wiki("maintain")
+        self.assertRegex(told, r"common/cat\n   理由: common/bee、common/ant と同じ話題かもしれない\n   すること: それぞれと読み比べ、同じものがあれば、残す方に足りない事実を足し、もう一方を retire\(3 ページが続けて似ている。.*最後に残す common/ant へまとめる\)。"
+                         r"残すのは、common/bee となら common/bee\(先に書かれた\)、common/ant となら common/ant\(先に書かれた\)。どれとも別なら seen\n")
+        # ant と bee の組も、1 回だけ挙がる
+        self.assertEqual((told.count("と同じ話題かもしれない"), told.count("理由: common/bee と同じ話題かもしれない")), (2, 1))
+
+    def test_many_pages_that_are_alike(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page("common/p0", **SAME))
+        self.world.seed({f"wiki/common/p{i}.md": self.world.read("common/p0") for i in range(1, 8)})
+        told = a.wiki("maintain", "--top", "50")
+        self.assertRegex(told, r"common/p0\n   理由: common/p1、common/p2、common/p3、common/p4、common/p5 ほか 2 ページ と同じ話題かもしれない\n   すること: それぞれと読み比べ")
+        self.assertRegex(told, r"common/p6\n   理由: 審査を通らずに入った\n   すること: .*\n   理由: common/p7 と同じ話題かもしれない\n   すること: 読み比べ")
+        self.assertNotIn("1 つの下書きで", told)  # 8 ページは、1 つの下書きには収まらない
+
+    def test_every_row_names_the_same_last_page(self) -> None:
+        """両端は似ていなくても、続けて似ていれば、どのページの行でも、最後に残すのは同じ 1 つ。"""
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        words = ["aa bb cc dd", "cc dd ee ff", "ee ff gg hh", "gg hh ii jj"]
+        for i, title in enumerate(words):
+            a.write(evidence(f"e{i}"), page(f"common/p{i}", title=title, keywords=title.replace(" ", ", "), body=f"**要点**: a。[^e{i}]", different_from=f"common/p{i - 1}" if i else ""))
+        self.assertState(self.check(b, "common/p3"), "published")
+        told = b.wiki("maintain")
+        self.assertEqual((told.count("(4 ページが続けて似ている。"), told.count("最後に残す common/p3 へまとめる")), (3, 3))
 
     def test_a_page_that_moved_to_common_first(self) -> None:
         """同じ下書きで common/ に移すなら、移した先の場所で決める。"""

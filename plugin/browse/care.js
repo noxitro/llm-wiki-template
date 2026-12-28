@@ -1,7 +1,7 @@
 // 見直し: 読む人が困るページと、これから手を入れるとよいページを、理由ごとに。直すのは AI なので、頼む文をコピーできるようにする。
 
 import { copy, fill, h, icon, number, titled } from './dom.js';
-import { empty, needsCare, paged, pageRow, part, rows as rowsOf, waiting } from './parts.js';
+import { empty, joined, needsCare, paged, pageRow, part, rows as rowsOf, waiting } from './parts.js';
 import { alive, ask, site, term, to, unread, wiki } from './store.js';
 import { worst } from './trust.js';
 
@@ -75,23 +75,23 @@ function now() {
 
 function later(got) {
   if (got.failed) return h('p', { class: 'band', role: 'alert' }, icon('caution'), got.failed);
+  const twins = text => (/^(\S+)(?: ほか \d+ ページ)? と同じ話題/.exec(text)?.[1].split('、') ?? []).filter(path => wiki.by.has(path));
   const groups = new Map();
   for (const row of got.rows) {
     const page = wiki.by.get(row.path);
     const [, name, what, wish] = SOFT.find(([re]) => re.test(row.why)) ?? [];
-    if (!page || !name || needsCare(page)) continue;
+    if (!page || !name || needsCare(page) && !twins(row.why).length) continue;  // 似たページは、上の理由の所には出ない
     if (!groups.has(name)) groups.set(name, { name, what, wish, pages: [], why: new Map() });
     groups.get(name).pages.push(page);
     groups.get(name).why.set(page, row.why);
   }
   const others = got.findings.filter(f => !wiki.by.has(f.where));
-  const twin = text => (path => wiki.by.has(path) ? path : '')(/^(\S+) と同じ話題/.exec(text)?.[1]);
   const why = text => {
-    const like = twin(text);
-    if (like) return h('p', { class: 'soft' }, '似ているページ: ', h('a', { href: to(`page/${like}`), data: { path: like } }, titled(wiki.by.get(like).title)));
+    const like = twins(text);
+    if (like.length) return h('p', { class: 'soft' }, '似ているページ: ', joined(like.map(path => h('a', { href: to(`page/${path}`), data: { path } }, titled(wiki.by.get(path).title)))));
     return text.startsWith('点検のエラー') ? h('p', { class: 'soft' }, text) : null;
   };
-  return [groups.size ? h('h2', { class: 'apart' }, '急がないもの') : null, [...groups.values()].map(({ why: said, ...rest }, i) => section({ ...rest, key: `later-${i}`, extra: page => why(said.get(page)), like: page => twin(said.get(page)) })),
+  return [groups.size ? h('h2', { class: 'apart' }, '急がないもの') : null, SOFT.map(([, name], i) => [groups.get(name), i]).filter(([group]) => group).map(([{ why: said, ...rest }, i]) => section({ ...rest, key: `later-${i}`, extra: page => why(said.get(page)), like: page => twins(said.get(page)).join('、') })),
     others.length ? h('section', null, h('h2', null, 'ページのほかで見つかったこと', h('span', { class: 'count' }, number(others.length))), h('ul', { class: 'findings' }, others.slice(0, 50).map(f => h('li', null, h('code', null, f.where), ' ', f.message)))) : null];
 }
 
