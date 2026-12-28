@@ -13,7 +13,7 @@ from unittest import mock
 
 from helpers import WikiTest, evidence, git, page, repo_module, swapped
 from llm_wiki.common import WikiError, write_json
-from llm_wiki.repo import VIEW, Busy, Done, GitError, Repo, Tree, check_url, file_lock, run_git, ssh_env, wiki_key
+from llm_wiki.repo import VIEW, Busy, Done, GitError, Repo, Tree, Unreadable, check_url, file_lock, run_git, ssh_env, wiki_key
 
 ME = ("alice", "alice@example.com")
 
@@ -96,7 +96,7 @@ class RepoTest(WikiTest):
         self.assertEqual(tree.read_many(["wiki/common/a.md"]), {})
 
     def test_a_server_that_never_answers(self) -> None:
-        """つながったまま返事が来ないと、時間切れになる。書く・探す・消すときは、読めた分だけで進まずに止まる。閲覧の画面だけは、手元の分を出す。"""
+        """つながったまま返事が来ないと、時間切れになる。取り寄せられなかったのと同じに扱い、同じコマンドの間は、もう待たない。"""
         files = {f"wiki/common/{name}.md": name * 9 for name in "abc"}
         self.world.seed(files)
         repo = self.repo()
@@ -104,16 +104,23 @@ class RepoTest(WikiTest):
         self.assertEqual(len(tree.read_many(["wiki/common/b.md"])), 1)
         lost = tree.oids["wiki/common/a.md"].encode()
 
+        waits = []
+
         def slow(repo: Repo, *args: str, **kwargs) -> Done:
             if "fetch" not in args and not (args == ("cat-file", "--batch") and lost in kwargs["data"]):
                 return real(repo, *args, **kwargs)
+            waits.append(args)
             raise GitError(args, -1, "180 秒待っても終わらなかった")
 
         with mock.patch.object(Repo, "git", slow):
-            with self.assertRaisesRegex(GitError, "待っても終わらなかった"):
-                tree.read_many(files)
-            repo.partial = True
-            self.assertEqual(tree.read_many(files), {"wiki/common/b.md": files["wiki/common/b.md"]})
+            for wanted in (files, ["wiki/common/a.md"], files):
+                self.assertEqual(tree.read_many(wanted), {p: files[p] for p in wanted if p == "wiki/common/b.md"})
+            self.assertEqual(len(waits), 1)
+            self.assertRaises(Unreadable, tree.read_all, files)
+            repo.stalled = False
+            self.assertEqual((tree.read_many(["wiki/common/a.md"]), len(waits)), ({}, 2))
+        repo.stalled = False
+        self.assertEqual(tree.read_many(files), files)
 
     def test_history_needs_no_texts(self) -> None:
         """名前の読み替え(.mailmap)や、その人の git の設定で、履歴を読むのに、取り寄せていない中身が要るようにしない。"""

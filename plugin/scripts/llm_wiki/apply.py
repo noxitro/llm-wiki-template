@@ -124,10 +124,11 @@ class Applier:
     """deferred は、前に出せなかった分の送り直し。文章がぶつかったら全部をやめ、確かめた記録だけなら、根拠を残して続ける。
 
     loose は、まだ公開しないで、手元で見るための木を作るとき。引用した根拠の題名と、リンクの先を取り寄せられなくても、止まらずに続ける。
+    times は、そのときの、ページごとの日時。
     """
 
     def __init__(self, tree: Tree, change: dict, config: dict, now: datetime, deferred: bool = False,
-                 give_up: frozenset[str] = frozenset(), lost: dict[str, dict[str, str]] | None = None, loose: bool = False) -> None:
+                 give_up: frozenset[str] = frozenset(), lost: dict[str, dict[str, str]] | None = None, loose: bool = False, times: dict[str, datetime] | None = None) -> None:
         self.tree = tree
         self.change = change
         self.config = config
@@ -138,6 +139,7 @@ class Applier:
         self.give_up = give_up
         self.lost = lost or {}
         self.loose = loose
+        self.times = times or {}
         self.outcome = Outcome()
         self.evidence = {pages.stem_of(e["path"]): e for e in change.get("evidence", [])}
         # この変更の page が直す前の、文章の指紋
@@ -158,7 +160,9 @@ class Applier:
                     self.borrowed.setdefault(text_of(entry.get("id")), entry)
 
     def run(self) -> Outcome:
+        now = self.now
         for op in self.change["ops"]:
+            self.now = self.times.get(op["path"], now)
             try:
                 if op["path"] in self.give_up:
                     raise Conflict("text", op["path"])
@@ -219,6 +223,7 @@ class Applier:
             raise Conflict("gone", path)
         if text_of(doc.get("status")) == "deprecated":
             target = self._live(path)
+            load(self.tree, target)  # さらに先への案内かもしれないので、読めなければ、そこを今の場所だと教えずに止まる
             raise Conflict("moved" if target != path else "gone", path, target)
         # 同じ変更の page が先に当たっていれば、確かめた・見直したのは、その前の文章
         now = self.before.get(path) if op["op"] in ("verify", "seen") else None
@@ -259,14 +264,16 @@ class Applier:
         """id に当たる sources の項目。見つからなければ None(点検が知らせる)。"""
         if stem in self.evidence:
             return pages.source_entry(self._place(stem), self.evidence[stem]["title"])
-        known = next((e for e in [*dicts_of(doc.get("sources")), *((base or {}).get("sources") or [])] if text_of(e.get("id")) == stem), None) or self.borrowed.get(stem)
+        known = next((e for e in dicts_of(doc.get("sources")) if text_of(e.get("id")) == stem), None) or self.borrowed.get(stem)
         if known and text_of(known.get("title")) != stem:
             return known
+        # 前に読んだ文章にしか無い項目は、題名が古い。その後で、根拠の中身を消していることがある
+        known = known or next((e for e in (base or {}).get("sources") or [] if text_of(e.get("id")) == stem), None)
         # すでに wiki にある根拠は、ファイルの名前で引用できる。loose で付けた仮の題名が残っていれば、ここで本当の題名にする
         for path in self.tree.paths():
             if is_evidence(path) and path.endswith(f"/{stem}.md") and (not known or resource_of(path) == text_of(known.get("resource"))):
                 found = load(self.tree, path, soft=self.loose)
-                return {**(known or {}), **pages.source_entry(path, text_of(found.get("title")) if found else stem)}
+                return {**(known or {}), **pages.source_entry(path, text_of(found.get("title") if found else (known or {}).get("title")) or stem)}
         return known
 
     def _finish(self, path: str, doc: Doc, base: dict | None = None) -> None:

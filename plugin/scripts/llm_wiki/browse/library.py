@@ -12,9 +12,10 @@ from functools import cached_property
 from typing import Callable, Iterable
 
 from .. import pages
-from ..common import BUNDLE, COMMON, INDEX, X_USER, one_line, path_of_resource, reveal, scope_of, short
+from ..common import BUNDLE, COMMON, INDEX, X_USER, is_evidence, one_line, path_of_resource, reveal, scope_of, short
 from ..frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from ..publish import layers_of
+from ..repo import is_page
 from ..report import unreviewed
 from ..search import meta_of
 from ..session import Session
@@ -88,12 +89,16 @@ class Library:
             self.pages[p] = kept.get(p) or Page(p, self.tree.oids[p], texts.get(p), self.config)
             if tell and i % 100 == 0:
                 tell(i, len(paths))
+        # この PC で書いて、まだ公開していないのに、今の wiki に重ねて読めないもの。ページは、中身を取り寄せられなかったものとして見せる
+        self.hidden = {p for p in session.hidden if p not in self.tree}
+        self.behind = {p for p in session.hidden if p in self.tree}  # こちらは、公開済みの、前の文章が見えている
+        self.pages |= {p: Page(p, "", None, self.config) for p in sorted(self.hidden) if is_page(p)}
         self.pending = set(layers_of(self.tree))
         self.index = self.tree.read(INDEX_PATH)
         # 中身を取り寄せられなかったもの
         self.absent = {p for p, page in self.pages.items() if page.source is None} | ({INDEX_PATH} if self.index is None and INDEX_PATH in self.tree else set())
         self.tip = self.repo.tip()
-        self.heading = session.heading()
+        self.heading = "\n".join(filter(None, [session.heading(), *session.unread()]))
         # 審査を通らずに入ったページと、入った時刻
         same = before and before.tip == self.tip and before.absent == self.absent
         self.unreviewed = before.unreviewed if same else unreviewed(session, {p: page.meta for p, page in self.pages.items()}, self.tip)
@@ -120,7 +125,7 @@ class Library:
                 target = self.place(target)
                 if target in self.pages:
                     self.links[path][target] += target != path
-                elif target not in self.tree:
+                elif not self.has(target):
                     self.broken.setdefault(path, []).append(target)
             for resource, _ in page.sources.values():
                 self.users.setdefault(path_of_resource(resource), []).append(path)
@@ -132,7 +137,11 @@ class Library:
 
     def place(self, target: str) -> str:
         """`.md` を省いたリンクも、ページを指しているものとして読む。"""
-        return target if target in self.tree or target + ".md" not in self.tree else target + ".md"
+        return target if self.has(target) or not self.has(target + ".md") else target + ".md"
+
+    def has(self, path: str) -> bool:
+        """中身を読めるかは別にして、あるか。"""
+        return path in self.tree or path in self.hidden
 
     # -- 画面に渡すもの
 
@@ -143,8 +152,8 @@ class Library:
         for line in (self.index or "").splitlines():
             if m := _SCOPE_RE.match(line):
                 listed.setdefault(m[1].strip("/"), one_line(m[2] or ""))
-        there = self.tree.scopes()
-        names = [n for n in dict.fromkeys([COMMON, *listed, *there]) if n in there]
+        there = {*self.tree.scopes(), *(scope_of(p) for p in self.hidden if not is_evidence(p))}
+        names = [n for n in dict.fromkeys([COMMON, *listed, *sorted(there)]) if n in there]
         return [{"name": n, "description": listed.get(n, "")} for n in names]
 
     @cached_property
@@ -167,7 +176,8 @@ class Library:
         return {"path": page.name, "title": meta["title"], "description": meta["description"], "type": meta["type"], "scope": scope_of(path), "tag": meta["tags"], "keyword": meta["keywords"],
                 "state": state, "confidence": meta["confidence"], "user": meta["user"], "verified": page.checkers, "checks": len(page.checkers), "updated": meta["updated"], "created": meta["created"],
                 "until": meta["stale_after"], "links": links, "backlinks": back, "sources": len(page.sources), "size": len(page.body), "has": flags, "oid": page.oid[:12],
-                "next": short(path_of_resource(meta["superseded_by"])) if page.deprecated and meta["superseded_by"] else ""}
+                "next": short(path_of_resource(meta["superseded_by"])) if page.deprecated and meta["superseded_by"] else "",
+                **({"behind": True} if path in self.behind else {})}
 
     @cached_property
     def facts(self) -> list[dict]:

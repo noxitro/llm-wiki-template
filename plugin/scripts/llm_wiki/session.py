@@ -1,13 +1,12 @@
 """どの wiki を、だれが、どの scope で使うかを決める。"""
 from __future__ import annotations
 
-import time
 from datetime import datetime
 from pathlib import Path
 
 from . import setup
 from .common import COMMON, FORMAT, NOT_READ, WikiError, load_config, now, some_of
-from .publish import EMPTY, NOT_FETCHED, OUTDATED, is_published, not_started, refresh, release, wiki_format
+from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, read_view, refresh, release, wiki_format
 from .repo import Repo, Tree, Unreadable, is_page, wiki_key
 from .search import Index
 
@@ -63,14 +62,7 @@ class Session:
 
     def reload(self) -> None:
         """読む位置を取り直す(手元の書き込みを取り消した後など)。"""
-        for wait in (0.02, 0.1, 0):  # 別のセッションが重ね直している間に読むと、読む位置と、重ねられなかった分の記録が食い違う
-            commit, (at, skipped) = self.repo.view(), self.repo.state().get("hidden") or (None, {})
-            if not skipped or at == commit:
-                break
-            time.sleep(wait)
-        # 取り消した分は外す。公開したばかりで、まだ読む位置に無い分は残す
-        waiting = [n for n in skipped if (self.repo.outbox / f"{n}.json").is_file() or is_published(self.repo, n)] if at == commit else []
-        self._tree, self._hidden = Tree(self.repo, commit), sorted({p for n in waiting for p in skipped[n]})
+        self._tree, self._hidden = read_view(self.repo)
 
     @property
     def hidden(self) -> list[str]:
@@ -88,7 +80,7 @@ class Session:
         return index
 
     def heading(self) -> str:
-        """読んだ結果の先頭に付ける注意。1 回しか出ない知らせ(notes)は、出すときに別に付ける。"""
+        """読んだ結果の先頭に付ける注意。1 回しか出ない知らせ(notes)と、読むたびに変わりうる注意(unread)は、出すときに別に付ける。"""
         tree = self.open()
         lines = [] if self.registered else [f"注意: この人が登録していない wiki({wiki_key(self.url)})を、プロジェクトの設定に従って読んでいる。書くことはできない"]
         missing = self._missing()
@@ -96,11 +88,16 @@ class Session:
             lines.append(f"注意: {NOT_FETCHED}" if missing == NOT_FETCHED else "注意: wiki がまだ空。使い始めるときは、人が wiki-setup スキルで最初の中身を作る")
         if self._outdated():
             lines.append(f"注意: {OUTDATED}")
+        return "\n".join(lines)
+
+    def unread(self) -> list[str]:
+        """読めなかったページの注意。"""
+        lines = []
         if self.absent:
             lines.append(f"注意: {len(self.absent)} ページの{NOT_READ}ので、下の答えには入っていない({some_of(self.absent)})。つながるときに、もう一度行う")
         if self.hidden_pages:
             lines.append(f"注意: まだ公開していない書き込みを、今のページに重ねられない({NOT_READ})。次のページは、その書き込みの前の形か、無いように見える: {some_of(self.hidden_pages)}。つながるときに、もう一度行う")
-        return "\n".join(lines)
+        return lines
 
     def _outdated(self) -> bool:
         """ページの形が、この版より新しいか。確かめられないだけなら止めない(公開の直前に、もう一度確かめる)。"""
@@ -116,6 +113,15 @@ class Session:
         if not tip:
             return NOT_FETCHED if self.repo.unsure() else EMPTY
         return EMPTY if not_started(tree if tree.commit == tip else Tree(self.repo, tip)) else ""
+
+    def require_readable(self, published: bool = False) -> None:
+        """まだ何も取り込めていなければ、「無い」「0 件」と答えずに止まる。
+
+        先端の印だけが壊れていて、前に重ねた分を読めるなら、それで答える。published は、公開済みの分だけを見るコマンド。
+        """
+        layered = self.open().commit and not self.repo.state().get("empty")  # 空だと思っていた wiki に重ねた分しか無ければ、その後で、ほかの人が書いたかもしれない
+        if (published or not layered) and self._missing() == NOT_FETCHED:
+            raise WikiError(NOT_FETCHED, state="git_error")
 
     # -- 書く
 

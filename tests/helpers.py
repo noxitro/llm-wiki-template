@@ -26,7 +26,7 @@ import wiki_admin  # noqa: E402
 from llm_wiki import repo as repo_module  # noqa: E402
 from llm_wiki.common import load_config, parse_time  # noqa: E402
 from llm_wiki.frontmatter import Doc  # noqa: E402
-from llm_wiki.repo import Repo, Tree  # noqa: E402
+from llm_wiki.repo import GitError, Repo, Tree  # noqa: E402
 
 NOW = "2026-12-22T10:00:00Z"
 MARK = "7c2e90b4"
@@ -259,10 +259,26 @@ class World:
     @contextmanager
     def out_of_reach(self, *names: str) -> Iterator[None]:
         """取り込みと push は通るのに、main にある、このページと根拠(か、この番号)の中身だけを取り寄せられない。"""
-        lost = {name if re.fullmatch("[0-9a-f]{40}", name) else git("rev-parse", f"main:{name if name.startswith('wiki/') else f'wiki/{name}.md'}", cwd=self.remote) for name in names}
-        real = Repo.read_blobs
+        lost, real = self._numbers(names), Repo.read_blobs
         with mock.patch.object(Repo, "read_blobs", lambda repo, oids: {oid: data for oid, data in real(repo, oids).items() if oid not in lost}):
             yield
+
+    @contextmanager
+    def silent(self, *names: str) -> Iterator[list[str]]:
+        """つながったまま、このページと根拠の中身だけ、返事が来ずに時間切れになる。返す一覧には、待つたびに 1 つ足す。"""
+        lost, real, waits = self._numbers(names), Repo.git, []
+
+        def slow(repo: Repo, *args: str, **kwargs) -> repo_module.Done:
+            if (args == ("cat-file", "--batch") or "fetch" in args and "--stdin" in args) and any(oid.encode() in kwargs["data"] for oid in lost):
+                waits.append("fetch" if "fetch" in args else args[0])
+                raise GitError(args, -1, "180 秒待っても終わらなかった")
+            done = real(repo, *args, **kwargs)
+            return done._replace(stdout=re.sub("|".join(lost).encode(), b"", done.stdout)) if "--batch-all-objects" in args else done
+        with mock.patch.object(Repo, "git", slow):
+            yield waits
+
+    def _numbers(self, names: tuple[str, ...]) -> set[str]:
+        return {name if re.fullmatch("[0-9a-f]{40}", name) else git("rev-parse", f"main:{name if name.startswith('wiki/') else f'wiki/{name}.md'}", cwd=self.remote) for name in names}
 
     def commits(self) -> int:
         return int(git("rev-list", "--count", "main", cwd=self.remote))

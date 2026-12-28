@@ -1762,6 +1762,22 @@ class HeldTest(PublishCase):
         self.assertState(a.wiki("submit"), "published")
         self.assertIn("A と B の文", self.world.read("common/build/foo"))
 
+    def test_what_is_left_is_told_along_with_a_clash(self) -> None:
+        """1 件がぶつかっても、読めないものがあって出せずに残った別の書き込みのことを、黙っていない。"""
+        a, b = self.world.pc("alice", submit="manual"), self.world.pc("bob")
+        b.write(evidence(), page())
+        b.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        s, two = self.stem(), self.world.doc("common/two").get("sources")[0]["id"]
+        self.assertState(a.approve(a.save(page(base=a.base("common/build/foo"), body=f"**要点**: A の文。[^{s}]"))), "queued")
+        self.assertState(a.approve(a.save(page("common/two", base=a.base("common/two"), title="影がちらつく", description="A の説明。", body=None))), "queued")
+        b.write(page(base=b.base("common/build/foo"), body=f"**要点**: B の文。[^{s}]"), page("common/two", base=b.base("common/two"), title="影がちらつく", body=f"**要点**: B の影。[^{two}]"))
+        with self.world.out_of_reach("common/two"):
+            told = self.assertState(a.wiki("submit"), "conflict")
+        self.assertIn("出せなかった分は、まだこの PC にある: common/two。", told)
+        self.assertIn("もう一度「wiki を出して」", told)
+        self.assertIn("common/two の中身を取り寄せられなかった", told)
+        self.assertEqual(len(a.outbox()), 1)
+
     def test_adding_an_item_to_what_is_held(self) -> None:
         """ためた項目だけの直しに 1 つ足しても、前に渡した項目は消えない(ぶつかってはいない)。"""
         a, b, name = self.world.pc("alice", submit="manual"), self.world.pc("bob"), "common/build/foo"

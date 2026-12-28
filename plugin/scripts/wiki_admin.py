@@ -21,7 +21,7 @@ from llm_wiki import launcher, pages, setup  # noqa: E402
 from llm_wiki.common import BUNDLE, FORMAT, INDEX, PAGE_REPO_DIR, WikiError, format_time, is_evidence, load_config, now, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
 from llm_wiki.frontmatter import Doc, YamlError, text_of  # noqa: E402
 from llm_wiki.output import emit, setup_streams  # noqa: E402
-from llm_wiki.publish import NOT_FETCHED, OUTDATED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, refresh, settle, sources_of, why_returned, wiki_format, withdraw  # noqa: E402
+from llm_wiki.publish import NOT_FETCHED, OUTDATED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, read_view, refresh, settle, sources_of, why_returned, wiki_format, withdraw  # noqa: E402
 from llm_wiki.repo import Busy, Repo, Tree, check_url, run_git, ssh_env, wiki_key  # noqa: E402
 from llm_wiki.save import drafts_with  # noqa: E402
 
@@ -51,19 +51,18 @@ def _reach(url: str) -> bool:
     return not done.text()
 
 
-def _open(url: str, person: dict, notes: list[str], send: bool = True) -> tuple[Repo, Tree]:
+def _open(repo: Repo, person: dict, notes: list[str], send: bool = True) -> Tree:
     """最新を取り込む。notes には、ついでに送り直した書き込みがどうなったかを足す。send でなければ、送り直さず、少しの間は wiki.py からも出させない。"""
-    repo = Repo(url)
     repo.ensure_clone()
     with repo.lock():  # ほかの AI が書いていれば、終わるのを待つ。手元の古い分だけを見て「無い」と答えない
         repo.update_state(retry_after=0)  # つながらなかった直後でも、もう一度つなぐ
-        notes += refresh(repo, load_config(), now(), send=send and setup.registered(person, url) is not None, latest=True)
+        notes += refresh(repo, load_config(), now(), send=send and setup.registered(person, repo.url) is not None, latest=True)
         waiting = not send and any(not c.get("held") for c in Outbox(repo).load())
         if waiting:  # 人に見せている間に、wiki.py のついでに、取り消すはずの書き込みを出してしまわない
             repo.update_state(retry_after=time.time() + RETRY_SECONDS)
         if repo.unsure() and not repo.tip():  # 公開済みかどうかが分からないまま、「無い」「公開していない」と答えない
             raise WikiError(NOT_FETCHED + ("\n\nまだ公開していない書き込みがある。それを消したいなら、先に `wiki.py` の `status` で番号を見て、`discard <番号>` で取り消す(`search` や `show` を使うと、公開されることがある)" if waiting else ""), state="git_error")
-        return repo, Tree(repo, repo.view())
+        return Tree(repo, repo.view())
 
 
 def _started(repo: Repo, tree: Tree) -> Tree:
@@ -71,6 +70,11 @@ def _started(repo: Repo, tree: Tree) -> Tree:
     if f"{BUNDLE}/index.md" not in tree:
         raise WikiError("wiki のリポジトリに、最初の中身がまだ無い。先に init-wiki で入れる", state="not_set_up")
     return tree
+
+
+def _scopes(repo: Repo, tree: Tree) -> list[str]:
+    """今ある scope。足したのをまだ公開していなくて、今の wiki に重ねて読めないものも。"""
+    return sorted({*tree.scopes(), *(p.split("/")[1] for p in read_view(repo)[1] if p.endswith("/.gitkeep"))})
 
 
 def _unsent(repo: Repo, path: str) -> str:
@@ -114,11 +118,11 @@ def _switched(wikis: list[str], added: list[str], manual: bool, yes: bool) -> li
     return out
 
 
-def _purge_unpublished(url: str, person: dict, name: str, yes: bool, notes: list[str]) -> str | None:
+def _purge_unpublished(repo: Repo, person: dict, name: str, yes: bool, notes: list[str]) -> str | None:
     """まだ公開していない書き込みのファイルなら、書き込みごと取り消す。公開済みのファイルもあれば、None を返して先へ進む。"""
-    if not Outbox(Repo(url)).load():  # まだ手元に写しが無いこともある
+    if not Outbox(repo).load():  # まだ手元に写しが無いこともある
         return None
-    repo, view = _open(url, person, notes, send=False)  # 公開済みかは、最新で決める。送り直すと、消したい中身まで公開してしまう
+    view = _open(repo, person, notes, send=False)  # 公開済みかは、最新で決める。送り直すと、消したい中身まで公開してしまう
     main, wanted, queue = Tree(repo, repo.tip()), [name, page_path(name)], Outbox(repo).load()
     published = any(p in main for p in wanted)
     places = [page_path(name)]
@@ -137,9 +141,11 @@ def _purge_unpublished(url: str, person: dict, name: str, yes: bool, notes: list
     left = [f"取り消すのは、まだ公開していない分だけ。元の文章は {short(home)} に公開されていて、そのまま残る。それも消すなら、続けて `purge {short(home)}` を行う"] if not published and home in main else []
     together = [e["path"] for c in changes for e in c.get("evidence", [])]
     beside = "" if published or left or is_evidence(places[0]) else _left_beside(view, places[:1], together)
-    if not (published or left or is_evidence(places[0]) or places[0] in view):  # 今のページに重ねられなかった。書き込みの本文から、公開済みの根拠を探す
+    if not (published or left or is_evidence(places[0]) or places[0] in view and places[0] not in read_view(repo)[1]):  # 今のページに重ねられなかった。書き込みの本文からも、残る根拠を探す
+        seen = "\n".join(view.read_all(places[:1], UNSEEN).values())
+        there = {*main.paths(), *view.paths(), *(e["path"] for c in queue for e in c.get("evidence", []))}
         cited = {i for c in changes for op in c["ops"] if op["path"] in places for i in pages.cited_ids(op.get("text") or (op.get("base") or {}).get("text") or "")}
-        beside = _beside([p for p in main.paths() if is_evidence(p) and p not in together and pages.stem_of(p) in cited], "このページの根拠")
+        beside = _beside(sorted(p for p in there if is_evidence(p) and p not in together and (pages.stem_of(p) in cited or resource_of(p) in seen)), "このページの根拠")
     # 公開済みのページを消すときに、一緒に書いてあった別のページの文章まで消さない
     kept = [c for c in changes if c in citing or published and not any(e["path"] in wanted for e in c.get("evidence", [])) and any(p not in wanted and s not in wanted for p, s in sources_of(c).items())]
     dropped = [c for c in changes if c not in kept]
@@ -259,26 +265,26 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         if empty:
             lines.append(f"このリポジトリはまだ空。設定した後に `init-wiki --wiki {url}` で最初の中身を入れる")
         return "\n".join([*lines, "", "設定した。" if args.yes else DRY])
+    url = _url(args, person)
+    repo = Repo(url)  # 1 つを使い回す(時間切れになったことを覚えている)
     if args.command == "setup-project":
-        url = _url(args, person)
-        tree = _started(*_open(url, person, notes))
-        folder = Path(args.dir).resolve()
-        if args.scope not in tree.scopes():
-            raise WikiError(f"scope「{args.scope}」は無い。今あるのは: {', '.join(tree.scopes()) or 'なし'}")
-        changed = setup.set_up_project(folder, url, args.scope, tree.scopes(), dry_run=not args.yes)
+        tree = _open(repo, person, notes)
+        folder, scopes = Path(args.dir).resolve(), _scopes(repo, _started(repo, tree))
+        if args.scope not in scopes:
+            raise WikiError(f"scope「{args.scope}」は無い。今あるのは: {', '.join(scopes) or 'なし'}")
+        changed = setup.set_up_project(folder, url, args.scope, scopes, dry_run=not args.yes)
         return "\n".join([f"wiki: {url}", f"scope: {args.scope}", f"書く場所: {folder}", *setup.placement(folder), "書くファイル:", *(f"- {c}" for c in changed or ["(変わらない)"]), "",
                           "書いた。3 つともコミットして、プロジェクトの全員で共有する。" if args.yes else DRY])
-    url = _url(args, person)
     if args.command == "scopes":
-        tree = _started(*_open(url, person, notes))
-        return "\n".join([f"wiki: {url}", "", *(tree.scopes() or ["まだ無い"])])
+        tree = _open(repo, person, notes)
+        return "\n".join([f"wiki: {url}", "", *(_scopes(repo, _started(repo, tree)) or ["まだ無い"])])
     name = unmangle(args.path).replace("\\", "/") if args.command == "purge" else ""
     if name:  # 先に見る(この後で下書きに戻した分は、返事に出る)
-        notes += drafts_with(Repo(url), page_path(name))
-    done = _purge_unpublished(url, person, name, args.yes, notes) if name else None
+        notes += drafts_with(repo, page_path(name))
+    done = _purge_unpublished(repo, person, name, args.yes, notes) if name else None
     if done:
         return f"wiki: {url}\n{done}"
-    repo, tree = _open(url, person, notes, send=not name)  # purge は、消すのを先に出す。ためてある分は、その後の木に当て直す
+    tree = _open(repo, person, notes, send=not name)  # purge は、消すのを先に出す。ためてある分は、その後の木に当て直す
     if args.command == "init-wiki":
         if f"{BUNDLE}/index.md" in tree:
             return f"wiki: {url}\n最初の中身は、もうある" + _unsent(repo, f"{BUNDLE}/index.md")
@@ -289,7 +295,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         return _publish(repo, person, notes, {"op": "init", "path": BUNDLE, "files": files})
     if args.command == "add-scope":
         setup.check_scope_name(args.name, load_config()["max_name_length"])
-        if f"{BUNDLE}/{args.name}/.gitkeep" in _started(repo, tree):
+        if f"{BUNDLE}/{args.name}/.gitkeep" in (*_started(repo, tree).paths(), *read_view(repo)[1]):
             return f"wiki: {url}\nscope {args.name} は、もうある" + _unsent(repo, f"{BUNDLE}/{args.name}/.gitkeep")
         description = " ".join(args.description.split())
         if not args.yes:

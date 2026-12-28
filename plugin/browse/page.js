@@ -59,13 +59,16 @@ export async function page({ url, name, params, signal }) {
     },
     renew(changed) {
       const now = wiki.by.get(name);
-      if (now?.oid !== found.oid) fill(news, rewritten(now, name));
+      if (now?.state === 'away') fill(news, found.fetched ? unseen() : null);
+      else if (now?.behind && found.fetched && found.has.includes('pending')) fill(news, unlaid());
+      else if (row.behind && found.fetched && now?.has.includes('pending') && now.oid !== found.oid) fill(news, laid());
+      else if (now?.oid !== found.oid && (found.fetched || !now)) fill(news, rewritten(now, name, found.fetched));
       else detail(name).then(fresh => {
         const moved = address(now);  // ページが増えると、町が組み直されて、番地が変わることがある
         lot.replaceWith(moved);
         lot = moved;
         fill(belief, trust(fresh));
-        if (fresh.fetched && !found.fetched) fill(news, late());
+        fill(news, fresh.fetched && !found.fetched ? late() : null);
         if (changed.length) ties.again(fresh);
       }, () => {});
     },
@@ -73,11 +76,20 @@ export async function page({ url, name, params, signal }) {
 }
 
 /** 開いている間に、中身が変わったとき。読んでいる本文は、勝手には変えない。 */
-function rewritten(now, name) {
+function rewritten(now, name, seen) {
   const text = now ? ['このページが、いま書き換えられました', now.user ? `(${now.user} の AI)` : null, '。', h('a', { href: to(`page/${name}`, { view: 'history' }) }, '違いを見る'), ' ', h('button', { type: 'button', class: 'plain-button', on: { click: reread } }, '新しい方を読む')]
-    : ['このページは、いま消されました。見えているのは、消される前の中身です。', h('a', { href: to('changes', { path: name }) }, 'この場所の変更の記録')];
+    : ['このページは、いま消されました。', seen ? '見えているのは、消される前の中身です。' : null, h('a', { href: to('changes', { path: name }) }, 'この場所の変更の記録')];
   return h('p', { class: 'band' }, icon('again'), h('span', null, text));
 }
+
+/** 開いている間に、今の本文を取り寄せられなくなったとき。変わったのかも、まだ分からない。 */
+const unseen = () => h('p', { class: 'band' }, icon('caution'), h('span', null, 'このページの今の本文を、取り寄せられません。見えているのは、前に読んだ中身です。つながると、もう一度取り寄せます。'));
+
+/** この PC の、まだ公開していない変更を、開いている間に重ねられなくなったとき。だれも書き換えていない。 */
+const unlaid = () => h('p', { class: 'band' }, icon('caution'), h('span', null, 'この PC にだけある変更を、いまは今のページに重ねられません。見えているのは、前に重ねた中身です。つながると、もう一度重ねます。'));
+
+/** 重ねられずにいた変更を、開いている間に重ねられたとき。書いたのは、開く前。 */
+const laid = () => h('p', { class: 'band' }, icon('again'), h('span', null, 'この PC にだけある変更を、今のページに重ねました。', h('button', { type: 'button', class: 'plain-button', on: { click: reread } }, '新しい方を読む')));
 
 /** 取り寄せられなかった本文が、開いている間に届いたとき。 */
 const late = () => h('p', { class: 'band' }, icon('again'), h('span', null, '本文を取り寄せました。', h('button', { type: 'button', class: 'plain-button', on: { click: reread } }, '読む')));
@@ -269,6 +281,6 @@ function arrived(found, shelf, params, url) {
 // ほかの見方
 // ---------------------------------------------------------------------------
 
-const past = (name, signal) => soon(() => ask('changes', { path: name }, signal), found => found.length ? changeList(found, { path: name, open: true }) : empty('変更の記録がありません'), signal, { class: 'history' });
+const past = (name, signal) => soon(() => ask('changes', { path: name }, signal), found => found.length ? changeList(found, { path: name, open: true }) : empty(wiki.by.get(name)?.state === 'away' ? 'このページの変更の記録を、いまは読めません' : '変更の記録がありません'), signal, { class: 'history' });
 
-const source = (name, signal) => soon(() => ask('source', { path: name }, signal), ({ text }) => [h('p', { class: 'soft' }, 'git に入っているファイルを、書いてあるまま見せています。 ', h('button', { type: 'button', class: 'small', on: { click: () => copy(text, '原文をコピーしました') } }, icon('copy'), 'コピー')), h('pre', { class: 'raw', tabindex: 0 }, h('code', null, text))], signal, { tag: 'section' });
+const source = (name, signal) => soon(() => ask('source', { path: name }, signal), ({ text, fetched }) => !fetched ? empty('いまの原文を、取り寄せられません', 'つながるときに、もう一度開いてください。') : [h('p', { class: 'soft' }, 'git に入っているファイルを、書いてあるまま見せています。 ', h('button', { type: 'button', class: 'small', on: { click: () => copy(text, '原文をコピーしました') } }, icon('copy'), 'コピー')), h('pre', { class: 'raw', tabindex: 0 }, h('code', null, text))], signal, { tag: 'section' });

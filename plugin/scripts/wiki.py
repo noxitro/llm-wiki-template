@@ -45,10 +45,15 @@ def stdin_lines() -> list[str]:
     return lines
 
 
-def open_session(command: str) -> Session:
+# 読んだ結果を返すコマンド
+READS = ("search", "show", "list", "maintain", "lint", "history")
+
+
+def open_session(command: str, part: int = 1) -> Session:
     # 探す・読むは待たせない(少し前に取り込んでいれば、それを使う)。ほかは、いつも最新から始める。
     # 審査は手元の分だけを読む(送り直しの知らせが、審査役にだけ出て、書いた AI に届かなくなるため)
-    return Session(latest=command not in ("search", "show", "guide", "status", "packet"), local=command == "packet")
+    # 続きの部も手元の分だけを読み、初めの部と同じものを見せる(間にほかの人が書くと、行がずれて、どの部にも出ない行ができる)
+    return Session(latest=command not in ("search", "show", "guide", "status", "packet"), local=command == "packet" or command in READS and part > 1)
 
 
 def browse(args: argparse.Namespace) -> str:
@@ -76,6 +81,8 @@ def browse(args: argparse.Namespace) -> str:
 
 
 def run(session: Session, args: argparse.Namespace) -> str:
+    if args.command in READS:
+        session.require_readable(published=args.command in ("maintain", "lint"))
     if args.command == "search":
         words = report.clean_words(stdin_lines() if args.words == ["-"] else args.words)
         with session.index() as index:
@@ -183,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "browse":
                 text = browse(args)
             else:
-                session = open_session(args.command)
+                session = open_session(args.command, args.part)
                 text = run(session, args)
         emit(text, args.part, args.again, session.notes if session else [])
         return 0

@@ -22,6 +22,8 @@ UNREADABLE = f"{NOT_READ}。つながるときに、もう一度読む"
 
 def with_heading(session: Session, text: str, listed: bool = False) -> str:
     """listed は、ページの題名や説明を、囲みを付けずに並べているとき。"""
+    # 続きを読むまでの間に変わりうるので、本文には混ぜない(output.emit)。ほかの知らせが多くても、省かれないように、先に置く
+    session.notes[:0] = session.unread()
     head = "\n".join(p for p in (session.heading(), LIST_NOTE if listed else "") if p)
     return f"{head}\n\n{text}" if head else text
 

@@ -184,7 +184,6 @@ class Wiki:
 
     def _read(self) -> None:
         session = Session(local=True, url=self.place.url)
-        session.repo.partial = True
         if not session.repo.exists():
             self.step = "clone"
             session.repo.ensure_clone()
@@ -231,6 +230,7 @@ class Wiki:
 
         publish.refresh は使わない。取り込めなかった印を AI の側と分け合うので、このサーバーの環境(起動した道具の、期限の切れた鍵など)だけの失敗で、AI の側の取り込みと公開まで止まる。
         """
+        session.repo.stalled = False  # 前に時間切れになっていても、もう一度取り寄せてみる
         with session.repo.lock(timeout=wait):
             problem = session.repo.sync(shared=False)
             refresh_view(session.repo, session.config, now())

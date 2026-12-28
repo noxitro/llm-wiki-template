@@ -19,7 +19,7 @@ class _Sure(Tree):
 
     def __init__(self, library: Library) -> None:
         super().__init__(library.repo, library.tip, library.tree.oids if library.tree.commit == library.tip else None)  # まだ出していない分を重ねて読んでいれば、公開済みの木を読む
-        self.known = {library.tree.oids[p] for p in library.absent}
+        self.known = {library.tree.oids[p] for p in library.absent if p in library.tree}
 
     def read_many(self, paths: Iterable[str]) -> dict[str, str]:
         wanted = [p for p in paths if p in self]
