@@ -272,6 +272,20 @@ class World:
         World._seeded = keep / "team-wiki.git"
         shutil.copytree(self.remote, World._seeded)
 
+    def rules(self, files: dict[str, str | None], afresh: bool = False) -> str:
+        """道具を通さずに、`rules` ブランチに直接コミットする。afresh なら、つながらない履歴で作り直す。"""
+        there = git("rev-parse", "--verify", "--quiet", "refs/heads/rules", cwd=self.remote, check=False)
+        rows = [b"commit refs/heads/rules\ncommitter someone <someone@example.com> 1766397600 +0000\ndata 5\nrules\n", f"from {there}\n".encode() if there and not afresh else b""]
+        for path, text in files.items():
+            rows.append(f"D {path}\n".encode() if text is None else b"M 100644 inline %s\ndata %d\n%s\n" % (path.encode(), len(text.encode()), text.encode()))
+        git("fast-import", "--quiet", "--force", cwd=self.remote, data=b"".join(rows))
+        return git("rev-parse", "refs/heads/rules", cwd=self.remote)
+
+    def rule(self, path: str) -> str | None:
+        """`rules` ブランチにあるファイルの中身。無ければ None。"""
+        done = subprocess.run(["git", "show", f"rules:{path}"], cwd=self.remote, capture_output=True)
+        return None if done.returncode else done.stdout.decode("utf-8")
+
     def files(self) -> list[str]:
         return git("ls-tree", "-r", "--name-only", "main", cwd=self.remote).splitlines()
 

@@ -76,7 +76,6 @@ jobs:
           gh auth setup-git --hostname github.com
           python llm-wiki/plugin/scripts/wiki_admin.py setup-user \
             --wiki "$WIKI_URL" --user "$WIKI_USER" --email "$WIKI_USER@users.noreply.github.com" --submit auto --yes
-          python llm-wiki/plugin/scripts/wiki_admin.py wiki-rules --accept latest --yes # この wiki だけの決まりを、今の版のまま使う
 
       - name: 機械で点検する(AI は使わない)
         id: look

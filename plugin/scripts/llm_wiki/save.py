@@ -933,7 +933,8 @@ def packet(session: Session, draft_id: str) -> str:
         draft.data["packets"] += 1
         draft.data["review"] = {"digest": digest, "token": secrets.token_hex(4)}
         draft.store("review")
-    out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.own_rules(), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
+    scopes = [*session.writable_scopes(), *(scope_of(p) for op in change["ops"] for p in (op["path"], op.get("to") or ""))]  # 見直しでは、このプロジェクトのほかの scope のページもある
+    out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
     cited: list[str] = []
     against: dict[str, str] = {}  # 食い違う相手の、今の場所 → この下書きを当てた後の場所
     # リンクを直しただけのページも見せる(審査の結果は 1 回の書き込みに 1 つなので、見せないページまで、審査に通ったことになる)

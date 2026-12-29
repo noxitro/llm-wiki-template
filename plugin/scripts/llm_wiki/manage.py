@@ -1,15 +1,16 @@
 """wiki を使い始める・足す・プロジェクトで使う・管理する操作。コマンド(wiki_admin.py)と、設定の画面(settings.py の handle)が、同じものを使う。"""
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import time
 from pathlib import Path
 
 from . import custom, setup
-from .common import BUNDLE, COMMON, INDEX, PAGE_REPO_DIR, WikiError, format_time, load_config, now, one_line, one_plain_line, reveal
-from .publish import NOT_FETCHED, RETRY_SECONDS, Outbox, layers_of, publish, read_view, refresh, refresh_view, settle, switched, why_returned
-from .repo import Busy, Repo, Tree, check_url, run_git, ssh_env, wiki_key
+from .common import BUNDLE, COMMON, CONFIRM_BY, INDEX, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line
+from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, layers_of, publish, read_view, refresh, refresh_view, settle, switched, why_returned
+from .repo import RULES_BRANCH, Busy, Repo, Tree, Unreadable, check_url, run_git, ssh_env, wiki_key
 
 HOME_PAGE = f"{BUNDLE}/{INDEX}"
 MAX_DESCRIPTION = 200
@@ -29,7 +30,7 @@ def reach(url: str) -> bool:
     if done.code:
         ssh_env.cache_clear()  # 動き続けるサーバーでも、その人が git の設定を直せば、次は通るように
         raise Unreachable(f"{url} につながらない。URL が合っているかと、読む権限があるかを確かめる。GitHub なら、端末で `gh auth login` と `gh auth setup-git` を動かす。設定はまだ書いていない\n\ngit の返事: {' '.join(done.error().split())[-300:]}")
-    return not done.text()
+    return all(ln.endswith(f"\trefs/heads/{RULES_BRANCH}") for ln in done.text().splitlines())  # 決まりだけがあっても、ページはまだ無い
 
 
 def open_latest(repo: Repo, person: dict, notes: list[str], send: bool = True) -> Tree:
@@ -108,10 +109,45 @@ def first_files() -> dict[str, str]:
     return {p.relative_to(PAGE_REPO_DIR).as_posix(): p.read_text(encoding="utf-8") for p in sorted(PAGE_REPO_DIR.rglob("*")) if p.is_file()}
 
 
-def init(repo: Repo, tree: Tree, person: dict, notes: list[str]) -> str:
+def init(repo: Repo, tree: Tree, person: dict, notes: list[str], confirm_by: str) -> str:
+    """最初の中身を公開し、その後で、人が選んだ確定の条件を書く(決まりのブランチを先に作ると、空だったリポジトリの既定ブランチになってしまう)。
+
+    確定の条件がもうあれば、ここからは変えない。ほかの人が決めた条件を、使い始めた人が知らずに替えてしまうため。
+    """
+    if confirm_by not in CONFIRM_BY:
+        raise WikiError(f"確定の条件を選ぶ({' か '.join(CONFIRM_BY)})", state="errors")
     if HOME_PAGE in tree:
-        return "最初の中身は、もうある" + unsent(repo, HOME_PAGE)
-    return publish_own(repo, person, notes, {"op": "init", "path": BUNDLE, "files": first_files()})
+        done, left = "最初の中身は、もうある", unsent(repo, HOME_PAGE)
+        if left:
+            raise WikiError(f"{done}{left}。確定の条件は、公開できた後に、もう一度選ぶ")
+    else:
+        try:
+            done = publish_own(repo, person, notes, {"op": "init", "path": BUNDLE, "files": first_files()})
+        except WikiError as e:
+            raise WikiError(f"{e}\n確定の条件は、まだ書いていない。最初の中身を公開できた後に、もう一度選ぶ", state=e.state) from e
+    try:
+        return f"{done}\n{_first_condition(repo, person, confirm_by)}"
+    except WikiError as e:
+        raise WikiError(f"{done}\n{e}", state=e.state) from e
+
+
+def _first_condition(repo: Repo, person: dict, confirm_by: str) -> str:
+    """確定の条件を、まだ無いときだけ書く。"""
+    for left in (2, 1, 0):
+        rules = custom.read(repo)
+        if WIKI_CONFIG in rules.oids:
+            config = custom.config_in(rules, load_config())
+            same = config["confirm_by"] == confirm_by
+            told = f"確定の条件は、もう決めてある(今は「{next(name for value, name, _ in custom.CONDITIONS if value == config['confirm_by'])}」、{config['min_verifications']} 人)ので、変えていない"
+            if same:
+                return told
+            raise WikiError(f"{told}。変えるなら、設定の画面の「ページが確定になる条件」か wiki-config で変える", state="conflict")
+        try:
+            return change_rules(repo, person, WIKI_CONFIG, config_text(confirm_by), "")
+        except WikiError as e:
+            if e.state != "conflict" or not left:  # 同じ時に、ほかの人が変えた。条件が入ったのかを見直す
+                raise WikiError(f"確定の条件は書けなかったので、もう一度選ぶ: {e}", state=e.state) from e
+    raise AssertionError
 
 
 def scope_there(repo: Repo, tree: Tree, name: str) -> str:
@@ -171,21 +207,74 @@ def known(person: dict, url: object) -> Repo:
 
 
 def state_of(repo: Repo) -> dict:
-    """画面に見せる、1 つの wiki の様子。words は、AI が指示として読む、この wiki だけの文章の全部。waiting は、最初の中身か scope を、まだ公開できていないか。"""
+    """画面に見せる、1 つの wiki の様子。waiting は、最初の中身か scope を、まだ公開できていないか。rules は、確定の条件と方針(読めなければ None)。"""
     tree, problem = peek(repo)
     if HOME_PAGE not in tree:
-        return {"wiki": repo.url, "started": False, "scopes": [], "words": "", "mark": "", "accepted": True, "waiting": False, "problem": problem}
-    words = custom.words_in(tree, load_config())
+        return {"wiki": repo.url, "started": False, "scopes": [], "waiting": False, "rules": None, "problem": problem}
     there, main = scopes(repo, tree), Tree(repo, repo.tip())
-    return {"wiki": repo.url, "started": True, "scopes": there, "waiting": HOME_PAGE not in main or not set(there) <= set(main.scopes()), "words": reveal(words), "mark": custom.mark(words), "accepted": custom.accepted(setup.load_person(), repo.url, words), "problem": problem}
+    try:
+        rules = rules_state(repo, there)
+    except Unreadable as e:
+        rules, problem = None, problem or one_line(str(e))
+    return {"wiki": repo.url, "started": True, "scopes": there, "waiting": HOME_PAGE not in main or not set(there) <= set(main.scopes()), "rules": rules, "problem": problem}
 
 
-def accept(repo: Repo, mark: str) -> None:
-    """人が画面で全文を見て認めた版を残す。見せたときから変わっていれば、認めない。"""
-    words = custom.words_in(peek(repo)[0], load_config())
-    if not words or custom.mark(words) != mark:
-        raise WikiError("見せたときから、決まりが変わっています。もう一度、中身を見てください", state="conflict")
-    setup.accept_words(repo.url, mark)
+def rules_state(repo: Repo, scopes: list[str]) -> dict:
+    """確定の条件と、ある分の方針。marks は、書き換えるときに渡してもらう、見せた中身の印(無いファイルは空)。"""
+    rules = custom.read(repo)
+    config = custom.config_in(rules, load_config())
+    return {"confirm_by": config["confirm_by"], "min_verifications": config["min_verifications"], "policies": {s: text for s in scopes if (text := rules.texts.get(custom.policy_path(s), "").strip())},
+            "marks": {path: rules.oids[path] for path in rules.texts}, "problems": [f"{f.where}: {f.message}" for f in custom.problems(rules, scopes)]}
+
+
+# ---------------------------------------------------------------------------
+# この wiki だけの決まり(rules ブランチ)
+# ---------------------------------------------------------------------------
+
+def config_text(confirm_by: str, min_verifications: int | None = None) -> str:
+    return json.dumps({"confirm_by": confirm_by, **({} if min_verifications is None else {"min_verifications": min_verifications})}, indent=2)
+
+
+def change_rules(repo: Repo, person: dict, path: str, text: str, mark: str | None = None) -> str:
+    """`rules` ブランチの 1 つのファイルを、まるごと書き換える(text が空なら消す)。ブランチが無ければ作る。
+
+    mark は、人に見せた中身の印。その後に変わっていれば、上書きせずに止まる。手元にためて後で送ることは、しない(後から届くと、その間の、ほかの人の変更に勝ってしまう)。
+    """
+    if not person.get("user") or setup.registered(person, repo.url) is None:
+        raise WikiError("先に setup-user で、この wiki を登録する")
+    text = text.replace("\r\n", "\n").strip()
+    wrong = custom.problems_of(path, text) if text else []
+    if wrong:
+        raise WikiError(f"{path} に入れられない:\n" + "\n".join(f"- {w}" for w in wrong), state="errors")
+    with repo.lock():
+        problem = repo.sync()
+        if problem:
+            raise WikiError(f"最新を取り込めないので、何も変えていない: {problem}", state="git_error")
+        there = started(Tree(repo, repo.tip())).scopes()  # 決まりのブランチを、ページのブランチより先に作らない
+        scope = custom.scope_of_policy(path)
+        if text and scope and scope not in (COMMON, *there):  # 消すのは、scope が無くなった後でもできる
+            raise WikiError(f"公開済みの scope に「{scope}」は無い。今あるのは: {', '.join(there)}", state="errors")
+        rules, tip = custom.read(repo), repo.rules_tip()
+        if mark is not None and mark != rules.oids.get(path, ""):
+            raise WikiError(f"見せた後に、ほかの人が {path} を変えたので、上書きしていない。もう一度開いて、今の中身を確かめる", state="conflict")
+        if rules.texts.get(path, "").strip() == text and (text or path not in rules.oids):
+            return "今の中身と同じなので、変えていない"
+        tree = Tree(repo, tip)
+        tree.write(path, f"{text}\n") if text else tree.remove(path)
+        what = "確定の条件" if path == WIKI_CONFIG else f"{scope} の方針"
+        tree.save(f"wiki: {what}を{'変える' if text else '消す'}\n\nWiki-By: llm-wiki/wiki_admin\n", (person["user"], person["email"]))
+        reason = repo.push(tree.commit, rules=True)
+        if reason and not reason.startswith("!"):  # 断られたのではなく、返事が来なかった。届いているかもしれない
+            if repo.sync():
+                raise WikiError(f"返事が来なかったので、変わったかどうかを確かめられない。つながるときに、もう一度開いて、今の中身を見る\n\ngit の返事: {reason}", state="git_error")
+            if repo.rules_tip() == tree.commit:
+                reason = None
+        if reason and RACE_RE.search(reason):  # どのファイルが変わったのかは、ここでは分からない
+            raise WikiError(f"同じ時に、ほかの人が `{RULES_BRANCH}` ブランチを変えたので、何も変えていない。もう一度行う", state="conflict")
+        if reason:
+            raise WikiError((f"断られたので、何も変えていない。`{RULES_BRANCH}` ブランチが保護されていれば、このブランチに push できるのは管理者だけ。管理者に頼む" if "[remote rejected]" in reason
+                             else "push が通らなかったので、何も変えていない。このリポジトリに書く権限があるかを確かめる") + f"\n\ngit の返事: {reason}", state="git_error")
+    return f"{what}を{'変えた' if text else '消した'}({repo.url} の `{RULES_BRANCH}` ブランチ)。この wiki を使う全員に効く"
 
 
 def project(folder: object, person: dict, wanted: dict | None = None, yes: bool = False) -> dict:

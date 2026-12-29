@@ -18,7 +18,7 @@ from typing import Callable, NamedTuple
 from .. import settings, setup
 from ..common import CONFIDENCES, WikiError, now, read_json, write_json
 from ..publish import NOT_FETCHED, refresh_view
-from ..repo import MAIN, VIEW, Busy, Repo, file_lock, ssh_env, wiki_key
+from ..repo import MAIN, RULES, VIEW, Busy, Repo, file_lock, ssh_env, wiki_key
 from ..session import Session
 from . import find, history, process, query, views
 from .care import Checked
@@ -156,8 +156,8 @@ class Wiki:
                 if time.monotonic() >= due:
                     due = time.monotonic() + FETCH  # 途中で失敗しても、続けて何度も試さない
                     due = time.monotonic() + self._fetch()
-                    if self.library.absent and not self.problem:
-                        marks = None  # 中身を取り寄せられなかったページを、つながったところで読み直す
+                    if (self.library.absent or self.library.session.unsure) and not self.problem:
+                        marks = None  # 中身を取り寄せられなかったページと決まりを、つながったところで読み直す
                     continue
                 if self.proofs.step(self.library):
                     time.sleep(REST)
@@ -174,7 +174,7 @@ class Wiki:
         """読む位置か、その人の設定が動いたかを、git を動かさずに見分ける印。"""
         repo = Repo(self.place.url)
         out: list = []
-        for path in (repo.git_dir / MAIN, repo.git_dir / VIEW, repo.git_dir / "packed-refs", repo.git_dir / "reftable" / "tables.list", setup.person_file()):
+        for path in (repo.git_dir / MAIN, repo.git_dir / VIEW, repo.git_dir / RULES, repo.git_dir / "packed-refs", repo.git_dir / "reftable" / "tables.list", setup.person_file()):
             try:
                 found = path.stat()
                 out.append((found.st_mtime_ns, found.st_size, found.st_ino))

@@ -4,8 +4,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import launcher, manage, setup
-from .common import WikiError, one_plain_line
+from . import custom, launcher, manage, setup
+from .common import CONFIRM_BY, WIKI_CONFIG, WikiError, one_plain_line
 from .publish import switched
 from .repo import wiki_key
 
@@ -13,6 +13,7 @@ from .repo import wiki_key
 CHOICES = {
     "write": [["auto", "自動", "条件を満たす知見を、AI が書く。中身に迷った所だけを聞く"], ["propose", "提案", "新しいページは、選択肢で聞いてから書く。今あるページの直しは、迷った所だけを聞く"], ["ask", "頼んだときだけ", "頼まれるまで書かない。探して読むのは、いつもどおり"]],
     "everywhere": [["off", "設定を置いたプロジェクトだけ", "ほかのフォルダでは、頼んだときだけ使う"], ["on", "PC 全体", "どのフォルダの作業でも、AI が自分から探して書く"]],
+    "confirm_by": custom.CONDITIONS,
     "submit": [["auto", "書き終わるたび", "審査を通ったら、すぐに公開する"], ["manual", "頼んだとき", "「公開して」と頼むまで、この PC に置いておく"]],
 }
 
@@ -72,8 +73,8 @@ def _change(now: dict, wanted: object, mark: str, yes: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 # 人が押したときだけ動かすもの。コマンドから動かすときは、`--yes` が要る
-ACTS = ("register", "accept", "init", "scope", "icon")
-FIELDS = {"wiki": "URL", "user": "GitHub のユーザー名", "name": "scope の名前", "description": "scope の説明"}
+ACTS = ("register", "init", "scope", "confirm", "policy", "icon")
+FIELDS = {"wiki": "URL", "user": "GitHub のユーザー名", "name": "scope の名前", "description": "scope の説明", "confirm_by": "確定の条件"}
 
 
 def look() -> dict:
@@ -116,13 +117,21 @@ def handle(asked: dict) -> dict:
     person = setup.load_person()
     if do == "project":
         return manage.project(asked.get("folder"), person, asked if asked.get("wiki") else None, yes=asked.get("yes") is True)
-    if do not in ("wiki", "accept", "init", "scope"):
+    if do not in ("wiki", "init", "scope", "confirm", "policy"):
         raise WikiError("頼まれたことが分からない", state="errors")
     repo, notes, done = manage.known(person, asked.get("wiki")), [], ""
-    if do == "accept":
-        manage.accept(repo, text("mark"))
-    elif do == "init":
-        done = manage.init(repo, manage.open_latest(repo, person, notes), person, notes)
+    if do == "init":
+        confirm_by = text("confirm_by")
+        if confirm_by not in CONFIRM_BY:  # つなぎに行く前に
+            raise WikiError("確定の条件を選んでください", state="errors")
+        done = manage.init(repo, manage.open_latest(repo, person, notes), person, notes, confirm_by)
+    elif do == "confirm":
+        done = manage.change_rules(repo, person, WIKI_CONFIG, manage.config_text(text("confirm_by"), asked.get("min_verifications")), text("mark"))
+    elif do == "policy":
+        path, words = custom.policy_path(text("name")), asked.get("text")
+        if not custom.scope_of_policy(path) or not isinstance(words, str):
+            raise WikiError("方針を、scope の名前と文章(空なら消す)で渡す", state="errors")
+        done = manage.change_rules(repo, person, path, words, text("mark"))
     elif do == "scope":
         name, description = text("name"), text("description")
         if not description or len(description) > manage.MAX_DESCRIPTION:

@@ -2,7 +2,7 @@
 // wiki の中身は、だれが書いたか分からない入力として扱う。HTML の文字列は作らず、いつも文字として入れる。
 
 const ATTRS = new Set(['role', 'type', 'name', 'for', 'title', 'id', 'open', 'hidden', 'disabled', 'tabindex', 'placeholder', 'autocomplete', 'autocapitalize', 'autofocus', 'spellcheck', 'min', 'max', 'step', 'rel', 'target',
-  'colspan', 'rowspan', 'scope', 'headers', 'lang', 'start', 'popover', 'inputmode', 'enterkeyhint', 'datetime', 'closedby', 'inert', 'maxlength', 'width', 'height', 'download', 'action', 'required']);
+  'colspan', 'rowspan', 'scope', 'headers', 'lang', 'start', 'popover', 'inputmode', 'enterkeyhint', 'datetime', 'closedby', 'inert', 'maxlength', 'width', 'height', 'download', 'action', 'required', 'rows']);
 
 const VERBATIM = new Set(['code', 'pre', 'kbd']);  // ブラウザの翻訳で、名前やコマンドを変えさせない
 
@@ -41,7 +41,7 @@ export function swap(el, children, other) {
   const [name, byKey] = [at && same(at), at?.matches(':focus-visible')];
   fill(el, children);
   if (!at || at === el) return;
-  const again = [...el.querySelectorAll('a, button, input, select, summary')].find(found => same(found) === name && found.checkVisibility());
+  const again = [...el.querySelectorAll('a, button, input, select, textarea, summary')].find(found => same(found) === name && found.checkVisibility());
   if (again) again.focus({ preventScroll: true });
   else if (byKey) other?.focus();  // 指やマウスで押したときは、動かさない(打つ欄を選ぶと、キーボードが出てくる)
 }

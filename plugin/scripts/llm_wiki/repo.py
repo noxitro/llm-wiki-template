@@ -31,6 +31,9 @@ os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 MAIN = "refs/llm-wiki/main"
 VIEW = "refs/llm-wiki/view"
+# その wiki だけの決まり(custom.py)を置く、ページとはつながらないブランチと、手元の印
+RULES_BRANCH = "rules"
+RULES = "refs/llm-wiki/rules"
 MIN_GIT = (2, 31)
 # 手元に無い中身を、取りに行かせずに「無い」と答えさせられる版
 NO_LAZY_FETCH = (2, 45)
@@ -477,7 +480,7 @@ class Repo:
         """写しを作る。今の写しがあれば、新しい方ができてから入れ替える(途中で通信が切れても、今の写しで読める)。"""
         check_git_version()
         # 相手が返事をしないと、写しを作るのは何分も待つ。先に、短く確かめる
-        run_git(["ls-remote", "--", self.url, "HEAD"], cwd=self.dir, env=ssh_env(self.url), timeout=30)
+        listed = run_git(["ls-remote", "--", self.url, "HEAD", f"refs/heads/{RULES_BRANCH}"], cwd=self.dir, env=ssh_env(self.url), timeout=30).text()
         for left in self.dir.glob("clone-*"):
             shutil.rmtree(left, onerror=_force_remove)
         tmp = Path(tempfile.mkdtemp(prefix="clone-", dir=self.dir))
@@ -485,6 +488,8 @@ class Repo:
             fresh, old = tmp / "repo.git", tmp / "old.git"
             run_git(["clone", "--quiet", "--bare", "--filter=blob:none", "--single-branch", "--no-tags", "--", self.url, str(fresh)], cwd=tmp, env=ssh_env(self.url), timeout=600)
             branch = run_git([f"--git-dir={fresh}", "symbolic-ref", "--short", "HEAD"], cwd=tmp).text()
+            if branch == RULES_BRANCH:
+                raise WikiError(RULES_IS_DEFAULT, state="git_error")
             tip = run_git([f"--git-dir={fresh}", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd=tmp, check=False).text()
             if tip:
                 run_git([f"--git-dir={fresh}", "update-ref", MAIN, tip], cwd=tmp)
@@ -499,6 +504,8 @@ class Repo:
             self._torn = None
             # 先端が無くても、空とは決めない(既定ブランチの指す先が無いだけのことがある)。空かどうかは、sync が確かめる
             self.update_state(branch=branch, fetched=time.time(), empty=False, view="", url=self.url)
+            if self._sync_rules(_rules_tip(listed)):
+                self.update_state(fetched=0)  # 次のコマンドが、間を空けずに、もう一度取り寄せる
         finally:
             shutil.rmtree(tmp, onerror=_force_remove)
 
@@ -597,13 +604,15 @@ class Repo:
         text = listed.text()
         branch = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", text, re.MULTILINE)
         tip = re.search(r"^([0-9a-f]{40,64})\s+HEAD$", text, re.MULTILINE)
+        if branch and branch.group(1) == RULES_BRANCH:  # 決まりを、ページだと思って読まない。ページを、決まりのブランチに書かない
+            return RULES_IS_DEFAULT
         if branch and branch.group(1) != self.state().get("branch"):
             self.update_state(branch=branch.group(1))
         if tip and tip.group(1) != self.tip():
             problem = self._fetch()
             if problem:
                 return problem
-        elif not tip and "\trefs/heads/" in text:
+        elif not tip and re.search(rf"\trefs/heads/(?!{RULES_BRANCH}$)", text, re.MULTILINE):
             return "リモートの既定ブランチが、無いブランチを指している(ほかのブランチはある)。人に、リポジトリの既定ブランチの設定を直してもらう"
         elif not tip and (self.tip() or self.git("rev-parse", "--git-dir", check=False).code):
             # 空で作り直してある。手元の先端を今の main と思い続けると、捨てたはずの履歴を、次に書くときに全部 push してしまう。
@@ -611,8 +620,55 @@ class Repo:
             problem = self._remake()
             if problem:
                 return problem
+        problem = self._sync_rules(_rules_tip(text))
+        if problem:
+            return problem
         self.update_state(fetched=time.time(), empty=not tip, unsynced=False)
         return None
+
+    def _sync_rules(self, there: str) -> str | None:
+        """決まりのブランチを、リモートの先端(there。無ければ空)に合わせる(ロックの中で呼ぶ)。できなければ理由。
+
+        リモートで見た番号を先に残すので、取り寄せられなくても、「無い」と取り違えない(rules_tip)。
+        """
+        if self.state().get("rules") != there:
+            self.update_state(rules=there)
+        here = self._at(RULES)
+        if here == there:
+            return None
+        if not there:
+            self.git("update-ref", "-d", RULES, check=False)  # 消せなくても、上に「無い」と残したので、読まない
+            return None
+        if not here:
+            with suppress(OSError):  # 壊れた印が残っていると、中身を一緒に取り寄せる fetch が失敗する
+                (self.git_dir / RULES).unlink()
+        try:
+            # 小さいので、中身も一緒に取り寄せる(この後でつながらなくなっても使える)。印は後から書くので、履歴が書き直されていても追いつく
+            done = self.git("fetch", "--quiet", "--no-filter", "--no-tags", "--no-write-fetch-head", "origin", f"refs/heads/{RULES_BRANCH}", timeout=60, check=False)
+            if done.code:
+                problem = f"`{RULES_BRANCH}` ブランチを取り込めない: {_tail(done.error())}"
+                # 小さいので pack にならず、電源断で空のファイルが残ることがある。git は、同じ番号のものを置き直さないので、待っていても直らない
+                if any(self._broken(f.parent.name + f.name) for f in (self.git_dir / "objects").glob("[0-9a-f][0-9a-f]/*")):
+                    return self._remake() or (None if self._rules_match() else problem)
+                return problem
+            self._set_ref(RULES, there)
+        except GitError as e:
+            return f"`{RULES_BRANCH}` ブランチを取り込めない: {e.stderr}"
+        return None
+
+    def rules_tip(self) -> str | None:
+        """決まりのブランチの、手元で分かっている先端。リモートに無ければ None。あるはずのものが手元に無いか、あるかどうかも分からなければ Unreadable。"""
+        if not self._rules_match():
+            with suppress(Busy), self.lock():  # 別のセッションが、番号を見た後で、取り寄せている途中かもしれない。終わるのを待つ
+                pass
+            if not self._rules_match():
+                raise Unreadable([f"`{RULES_BRANCH}` ブランチ"])
+        return self.state().get("rules") or None
+
+    def _rules_match(self) -> bool:
+        """決まりのブランチの手元の印が、リモートで最後に見た番号と同じか(どちらにも無いなら、同じ)。"""
+        there = self.state().get("rules")
+        return there == "" or bool(there) and self._at(RULES) == there
 
     def _unusable(self) -> bool:
         """電源断などで、写しの設定か印(ref)の一覧が壊れている。つながっていても git が相手に聞けず、待っていても直らない。"""
@@ -676,7 +732,7 @@ class Repo:
                     rows = list(self._rows(commit))  # 待つ間に、別のセッションが作り直した
                 except GitError:
                     # 今の読む位置でなければ、待つ間に作り直されて、手元だけのコミットが無くなった。もう一度作り直しても戻らない
-                    if commit not in (self.view(), self.tip()) or self._remake():
+                    if commit not in (self.view(), self.tip(), self._at(RULES)) or self._remake():
                         raise
                     rows = list(self._rows(commit))
         # シンボリックリンク(120000)は、バンドルの外を指せるので読まない(OKF §3.2)。160000 はサブモジュール
@@ -835,9 +891,9 @@ class Repo:
                 entries[up].pop(name.encode("utf-8", "surrogateescape"), None)
         return root
 
-    def push(self, commit: str) -> str | None:
-        """既定ブランチへ出す。出せなければ理由。先を越されたのか断られたのかは、呼んだ側が先端を見て決める。"""
-        branch, tip = self.branch, self.tip()
+    def push(self, commit: str, rules: bool = False) -> str | None:
+        """既定ブランチ(rules なら、決まりのブランチ)へ出す。出せなければ理由。先を越されたのか断られたのかは、呼んだ側が先端を見て決める。"""
+        branch, tip = (RULES_BRANCH, self._at(RULES)) if rules else (self.branch, self.tip())
         # 下の印は、上に積んでいないコミットだと、ほかの人の分を消して出せてしまう
         off = self.git("merge-base", "--is-ancestor", tip, commit, check=False).code if tip else 0
         if off not in (0, 1):  # 手元の履歴が壊れていて、比べられない。作り直した写しに、当て直してもらう
@@ -856,14 +912,23 @@ class Repo:
         except GitError as e:
             return e.stderr or "終わらなかった"
         if not done.code:
-            self._set_ref(MAIN, commit)
-            self.update_state(fetched=time.time(), empty=False)
+            self._set_ref(RULES if rules else MAIN, commit)
+            self.update_state(**({"rules": commit} if rules else {"fetched": time.time(), "empty": False}))
             return None
         lines = [ln.strip() for ln in (done.stdout + b"\n" + done.stderr).decode("utf-8", "replace").splitlines()]
         # 断られた印の行(`! <番号>:refs/heads/main [remote rejected] (…)`)は、サーバーの説明がどれだけ長くても残す。番号は毎回違うので、同じ理由をまとめられるように外す
         marks = [re.sub(r"^!\s+\S+:refs/heads/\S+\s+", "! ", ln) for ln in lines if ln.startswith("!")]
         said = "\n".join(ln for ln in lines if ln.strip("-=*#") and ln != "remote:" and not ln.startswith(("!", "To ", "Done", "hint:")))
         return "\n".join([*marks, said[-800:]]).strip() or "出せなかった"
+
+
+RULES_IS_DEFAULT = f"リモートの既定ブランチが、決まりを置く `{RULES_BRANCH}` になっている。人に、リポジトリの設定で、ページのブランチ(main など)を既定にしてもらう"
+
+
+def _rules_tip(listed: str) -> str:
+    """`ls-remote` の出力から、決まりのブランチの先端。無ければ空。"""
+    found = re.search(rf"^([0-9a-f]{{40,64}})\trefs/heads/{RULES_BRANCH}$", listed, re.MULTILINE)
+    return found.group(1) if found else ""
 
 
 # つながらないときに、git がいつも最後に付ける文。本当の理由は、その前にある

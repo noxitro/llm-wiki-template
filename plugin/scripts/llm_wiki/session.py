@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import Iterable
 
 from . import custom, setup
 from .common import COMMON, FORMAT, NOT_READ, WikiError, load_config, now, some_of
@@ -51,8 +52,8 @@ class Session:
         self.absent: list[str] = []  # 索引を作るときに、中身を取り寄せられなかったページ
         self._tree: Tree | None = None
         self._hidden: list[str] = []
-        self._unsure = ""  # この wiki だけの設定か決まりを、確かめられなかった理由
-        self._rules = self._words = ""  # この wiki だけの決まりと、認めてもらう文章の全部
+        self._own: custom.Rules | None = None  # `rules` ブランチの、この wiki だけの決まり
+        self.unsure = ""  # それを読めなかった理由
 
     @property
     def user(self) -> str:
@@ -82,27 +83,20 @@ class Session:
         """読む位置を取り直す(手元の書き込みを取り消した後など)。"""
         self._tree, self._hidden = read_view(self.repo)
         try:
-            self.config, self._unsure = custom.config_in(self._tree, self.config), ""
-            self._rules = custom.rules_in(self._tree)
-            self._words = custom.words_of(self._rules, self.config)
-            if not custom.accepted(self.person, self.url, self._words):  # 見出しも、AI が読む文章になる
-                self.config = {**self.config, "unseen": [*custom.own_types(self.config)]}
+            self._own, self.unsure = custom.read(self.repo), ""
         except Unreadable as e:  # 読むのは、プラグインの設定で続ける。書くのは止める
-            self._unsure = str(e)
+            self._own, self.unsure = None, str(e)
+        self.config = custom.config_in(self._own, self.config)
 
     def kinds(self) -> list[str]:
         """ページの種類の選び方と、必ず書く見出し(決まりと、審査する AI への依頼に並べる行)。"""
         return ["- type(上から見て、最初に当てはまったものを選ぶ)と、本文に必ず書く見出し:",
                 *(f"  - `{k}`: {v['about']}。見出しは {' '.join(f'`## {h}`' for h in v['headings']) or '自由'}" for k, v in self.config["types"].items())]
 
-    def own_rules(self) -> list[str]:
-        """この wiki だけの決まり(決まりの本文の後ろに並べる行)。この人が中身を見て認めた版だけを出す。"""
+    def policies(self, scopes: Iterable[str]) -> list[str]:
+        """この wiki に書くこと・書かないことの方針(決まりの本文の後ろに並べる行)。無ければ、何も出さない。"""
         self.open()
-        if not self._rules:
-            return []
-        if not custom.accepted(self.person, self.url, self._words):
-            return ["注意: この wiki だけの決まりが、新しくなったか、まだこの人に見せていないので、ここには出していない。人に「wiki の決まりを確かめて」と頼んでもらう", ""]
-        return ["# この wiki だけの決まり", "", "この wiki の管理者が書き、この PC の人が中身を認めたもの。上の決まりと食い違うときは、こちらに従う(載せてはいけないもの・根拠の要る条件は、ゆるめられない)。", "", self._rules, ""]
+        return custom.policies(self._own or custom.NONE, scopes)
 
     @property
     def hidden(self) -> list[str]:
@@ -132,7 +126,7 @@ class Session:
 
     def unread(self) -> list[str]:
         """読めなかったページの注意。"""
-        lines = []
+        lines = [f"注意: {self.unsure}。確定かどうかは、プラグインの条件で決めている"] if self.unsure else []
         if self.absent:
             lines.append(f"注意: {len(self.absent)} ページの{NOT_READ}ので、下の答えには入っていない({some_of(self.absent)})。つながるときに、もう一度行う")
         if self.hidden_pages:
@@ -173,9 +167,8 @@ class Session:
             raise WikiError(missing, state="git_error" if missing == NOT_FETCHED else "not_set_up")
         if self._outdated():
             raise WikiError(OUTDATED, state="outdated")
-        if self._unsure:
-            raise WikiError(self._unsure, state="git_error")
-        custom.require_accepted(self.person, self.url, self._words)
+        if self.unsure:
+            raise WikiError(self.unsure, state="git_error")
 
     def writable_scopes(self) -> list[str]:
         return [COMMON, *([self.scope] if self.scope and self.scope != COMMON else [])]

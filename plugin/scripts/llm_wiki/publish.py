@@ -15,11 +15,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, ContextManager, Iterable
 
-from . import pages
+from . import custom, pages
 from .apply import TEXT_OPS, Applier, Outcome
 from .check import ERROR, IN_FUTURE, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
-from .custom import config_in
 from .frontmatter import Doc, YamlError
 from .repo import Busy, Repo, Tree, Unreadable, file_lock, is_page
 
@@ -28,7 +27,7 @@ RETRY_SECONDS = 120
 # 探す・読むついでに出すときに、続けて試す回数の上限。急がないので、混んでいるときに、探す人を長く待たせない
 QUICK_ATTEMPTS = 2
 # 先を越されたときの返事。GitHub は、少しの差で負けると [remote rejected] (cannot lock ref …) と返す(実測)
-_RACE_RE = re.compile(r"\[rejected\]|cannot lock ref|failed to update ref|failed to lock|incorrect old value|reference already exists")
+RACE_RE = re.compile(r"\[rejected\]|cannot lock ref|failed to update ref|failed to lock|incorrect old value|reference already exists")
 # 手元だけのコミットに書く、ページごとの、重なっている未公開の書き込み
 LAYERS = "Wiki-Layers"
 # show が出す番号。公開済みの文章なら git の番号だけ、未公開の書き込みが重なっていれば `u<番号>+<重なっている変更>…`
@@ -254,7 +253,6 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
           times: dict[str, datetime] | None = None) -> tuple[Tree, Outcome, dict[str, list]]:
     """変更を tree に当てた、まだコミットしていない木を返す。deferred と loose と times は、Applier に渡す。"""
     give_up: frozenset[str] = frozenset()
-    config = config_in(tree, config)
     while True:
         trial = tree.fork()
         outcome = Applier(trial, change, config, now, deferred, give_up, lost, loose, times).run()
@@ -271,7 +269,7 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
         give_up = more
 
 
-VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "own": "設定を変える", "init": "始める", "purge": "消す"}
+VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "init": "始める", "purge": "消す"}
 
 
 def message(change: dict, outcome: Outcome) -> str:
@@ -380,6 +378,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
         tree, made, moved = Tree(repo, tip), [], False
         try:
             outdated = wiki_format(tree) > FORMAT
+            config = custom.config_in(custom.read(repo), config)  # 取り込むたびに、決まりも新しくなっていることがある
         except Unreadable as e:
             result.pending = str(e)
             break
@@ -419,7 +418,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
                 outbox.save(change)
             reason = repo.push(tree.commit)
             if reason:
-                beaten = bool(_RACE_RE.search(reason))  # 先を越された。取り込んで、当て直す
+                beaten = bool(RACE_RE.search(reason))  # 先を越された。取り込んで、当て直す
                 races += beaten
                 if beaten and races < config["push_attempts"]:  # 取り込む前に休む。取り込んだ後に休むと、その間に、また先を越される
                     time.sleep(random.uniform(0.1, 0.5) * min(2 ** races, 12))
@@ -532,7 +531,12 @@ def refresh_view(repo: Repo, config: dict, now: datetime) -> None:
     if tip is None and repo.unsure():  # 先端が読めない。空の木に重ねると、公開済みのページが「無い」ことになる
         repo.update_state(view="", fetched=0)  # 次のコマンドが、取り込んで重ね直す
         return
-    key = hashlib.sha256(json.dumps([tip, [c["id"] for c in changes]]).encode()).hexdigest()
+    try:
+        rules = custom.read(repo) if changes else custom.NONE
+    except Unreadable:  # 読む側は、プラグインの値で続ける
+        rules = None
+    config = custom.config_in(rules, config)
+    key = hashlib.sha256(json.dumps([tip, [c["id"] for c in changes], [config[k] for k in custom.KEYS]]).encode()).hexdigest()  # 確定の条件が変われば、重ねたページの状態も変わる
     if repo.state().get("view") == key and (not changes or repo.view() != tip):  # 重ねたコミットが壊れて読めないときは、重ね直す
         return
     tree, lost = Tree(repo, tip) if changes else None, dict(repo.state().get("lost") or {})

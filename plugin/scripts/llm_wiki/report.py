@@ -6,13 +6,13 @@ from typing import Callable, Iterable
 
 from . import custom, pages, setup
 from .check import DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, RECHECK_MAX, TITLE_MAX, WARN, Finding, can_merge, check_page_path, check_tree, render as render_findings, which_stays
-from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, WIKI_CONFIG, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
+from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
                      WikiError, path_of_resource, scope_of, short, unmangle)
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import Outbox, base_of, names_of
-from .repo import Tree, Unreadable, is_page, wiki_key
+from .repo import RULES_BRANCH, Tree, Unreadable, is_page, wiki_key
 from .save import ONLY_ASKED, left_behind
 from .search import alike, used_tags
 from .session import Session
@@ -162,9 +162,9 @@ def lint_findings(session: Session, with_evidence: bool = True, page: Callable[[
         main = Tree(session.repo, session.repo.tip())
     found = check_tree(main, session.config, session.now, with_evidence, page)
     try:
-        found += [Finding(ERROR, WIKI_CONFIG, f"この wiki の設定に使えない所があるので、プラグインの設定で動いている: {p}。管理者が wiki_admin.py wiki-config で直す") for p in custom.problems_in(main, session.config)]
-    except Unreadable:
-        found.append(Finding(WARN, WIKI_CONFIG, NOT_READ))
+        found += custom.problems(custom.read(session.repo), main.scopes())
+    except Unreadable as e:
+        found.append(Finding(WARN, f"{RULES_BRANCH} ブランチ", str(e)))
     for info, files in _commits(session, main.commit, "--diff-filter=MD", "-n", "2000"):
         for path in files:
             if is_evidence(path) and not info["change"]:
@@ -366,9 +366,10 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     """決まりの本文と、その時点の種類・タグ・scope・上限。"""
     names = [*(["asked"] if name == "ingest" and asked else []), *GUIDES[name]]
     text = "\n\n".join((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in names)
-    own = "\n".join(session.own_rules()).strip()
-    if name in ("query", "review"):
-        return with_heading(session, f"{text}\n\n{own}" if own else text)
+    if name == "query":  # 方針は、書くときのもの
+        return with_heading(session, text)
+    if name == "review":
+        return with_heading(session, "\n\n".join(filter(None, [text, "\n".join(session.policies(session.writable_scopes())).strip()])))
     session.require_writable()
     if name == "ingest" and session.write == "ask" and not asked:
         raise WikiError(ONLY_ASKED, state="off")
@@ -378,27 +379,28 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     allowed, note = session.writable_scopes(), "" if session.scope else "(このプロジェクトには scope の設定が無い)"
     if name == "maintain":  # 置き場所の間違いを直すために、どの scope へも移せる
         allowed, note = list(dict.fromkeys([COMMON, *session.open().scopes()])), "(見直しの下書きでは、どの scope にも置ける)"
-    tags = used_tags(metas)
+    tags, policies = used_tags(metas), "\n".join(session.policies(allowed)).strip()
     folders: dict[str, int] = {}
     for path in metas:
         folder = short(path).rpartition("/")[0]
         if scope_of(path) in allowed and all(map(SLUG_RE.match, folder.split("/"))):
             folders[folder] = folders.get(folder, 0) + 1
     scopes, mark = "、".join(f"`{s}/`" for s in allowed), new_mark()
+    many = f"。{config['min_verifications']} 人分の記録が要る(同じ人は 1 人と数える)" if config["min_verifications"] > 1 else ""
     live = [
         "# 今の wiki", "",
         *([f"- 書き方: {ASKED if asked else WRITES[session.write]}", *_old_guides(session)] if name == "ingest" else []),
         f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
         *session.kinds(),
-        f"- 確定になるのは: {CONFIRMED[config['confirm_by']]}",
+        f"- 確定になるのは: {CONFIRMED[config['confirm_by']]}{many}",
         f"- 使われているタグ(表記をそろえるための一覧): {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))) or 'まだ無い'}",
         f"- 上限: 1 回 {config['max_pages_per_save']} ページ、1 ページ {config['max_page_lines']} 行、title {TITLE_MAX} 文字、description {DESCRIPTION_MAX} 文字、タグ {config['max_tags']} 個、"
         f"keywords {config['max_keywords']} 個(1 つ {KEYWORD_MAX} 文字)、recheck_when {RECHECK_MAX} 文字、決着していない矛盾 {config['max_contradictions']} 件、根拠 1 件 {config['max_evidence_chars']} 文字、パスは {DEPTH_MAX} 段まで、ページと根拠の名前は 1 つ {config['max_name_length']} 文字",
         f"- 下書きの合い言葉: `{mark}`(1 行目は `===== <合い言葉> draft {ENCODING_CHECK}`)",
     ]
     # 見本を写しても、だれも知らない合い言葉になるように、見本の中も替えて出す
-    return with_heading(session, text.replace(SAMPLE_MARK, mark) + "\n\n" + (f"{own}\n\n" if own else "") + "\n".join(live))
+    return with_heading(session, text.replace(SAMPLE_MARK, mark) + "\n\n" + (f"{policies}\n\n" if policies else "") + "\n".join(live))
 
 
 def clean_words(words: list[str]) -> list[str]:
