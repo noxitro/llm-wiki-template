@@ -71,11 +71,51 @@ class DoubtTest(ProposeCase):
         self.assertState(self.a.approve(self.assertState(self.a.wiki("save", "--id", one.id, "--answered", stdin=""), "review")), "published")
         self.assertIn("迷っている直し", self.world.read("common/build/foo"))
 
+    def test_a_doubt_while_giving_the_rest(self) -> None:
+        self.setting(write="auto")
+        half = self.a.save(evidence(), page(), end="more")
+        self.assertState(self.a.wiki("save", "--id", half.id, "--later", "迷い", stdin=""), "more")
+        self.assertIn("最後の分と一緒に", self.assertState(self.a.wiki("save", "--id", half.id, "--answered", stdin=""), "errors"))
+        self.assertIn("迷い", self.assertState(self.a.save(evidence(), draft=half.id), "ask"))
+
+    def test_an_answer_that_changes_the_place_is_not_asked_again(self) -> None:
+        reply = self.a.save(evidence(), page())
+        self.a.wiki("save", "--id", reply.id, "--pick", "common/build/foo", stdin="")
+        self.a.wiki("save", "--id", reply.id, "--later", "置き場所", stdin="")
+        moved = self.a.save(f"===== {MARK} remove page common/build/foo", page("render/foo"), draft=reply.id, args=("--answered",))
+        self.assertState(moved, "review")
+
+    def test_another_session_can_see_what_it_asks_about(self) -> None:
+        reply = self.a.save(evidence(), page(), args=("--later", "範囲"))
+        self.assertIn("bar.lib が要る。[^log]", self.assertState(self.a.save_again(reply.id), "ask"))
+
+    def test_a_question_that_is_closed_again_and_again(self) -> None:
+        self.setting(write="auto")
+        reply = self.a.save(evidence(), page(), args=("--later", "範囲"))
+        for _ in range(2):
+            self.assertNotIn("要らないものとして", self.assertState(self.a.save_again(reply.id), "ask"))
+            self.assertState(self.a.wiki("save", "--id", reply.id, "--later", "範囲", stdin=""), "later")
+        self.assertIn("要らないものとして", self.assertState(self.a.save_again(reply.id), "ask"))
+        self.assertEqual(json.loads(self.drafts()[0].read_text(encoding="utf-8"))["state"], "doubt")  # 前の版が、日数で消さない名前
+
+    def test_what_is_waiting_to_go_out_stays_when_refused(self) -> None:
+        path = self.a.home / ".llm-wiki.json"
+        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "submit": "manual", "write": "auto"}), encoding="utf-8")
+        reply = self.a.save(evidence(), page())
+        self.assertState(self.a.approve(reply), "queued")
+        self.assertState(self.a.save(evidence("b"), draft=reply.id, args=("--answered",), end="more"), "errors")
+        self.assertEqual(len(self.a.outbox()), 1)
+
     def test_a_doubt_about_a_similar_page(self) -> None:
         self.setting(write="auto")
         self.a.write(evidence(), page())
         near = (evidence(), page("common/build/foo2"))
-        self.assertState(self.a.save(*near), "similar")
+        self.setting(write="propose")
+        plain = self.assertState(self.a.save(*near), "similar")
+        self.assertState(self.a.wiki("save", "--id", plain.id, "--later", stdin=""), "later")  # 書かなくても、似たページのことだと分かる
+        self.assertIn("似たページに足すか", self.assertState(self.a.save_again(plain.id), "ask"))
+        self.a.wiki("discard", plain.id)
+        self.setting(write="auto")
         reply = self.assertState(self.a.save(*near, args=("--later", "足すか分けるか")), "later")
         asked = self.assertState(self.a.save_again(reply.id), "ask")
         for text in ("足すか分けるか", "似たページがある", "different_from"):
@@ -89,7 +129,7 @@ class DoubtTest(ProposeCase):
         self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", "common/build/foo", stdin=""), "review")
         self.assertState(self.a.wiki("save", "--id", reply.id, "--later", "範囲", stdin=""), "later")
         path = self.drafts()[0]
-        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "updated": time.time() - 99 * 86400}), encoding="utf-8")
+        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "since": time.time() - 99 * 86400, "updated": time.time() - 99 * 86400}), encoding="utf-8")
         self.assertIn("迷った所: 範囲", self.a.wiki("search", "zzz"))
         self.assertNotIn("新しく書きますか", self.assertState(self.a.save_again(reply.id), "ask"))
         self.assertState(self.a.wiki("save", "--id", reply.id, "--answered", stdin=""), "review")
@@ -108,7 +148,7 @@ class DoubtTest(ProposeCase):
     def test_a_choice_that_was_not_received(self) -> None:
         reply = self.a.save(evidence(), page())
         self.assertIn(f"save --id {reply.id} --pick common/build/foo`", self.assertState(self.a.save(page(), draft=reply.id, args=("--pick", "common/build/foo"), end="en"), "errors"))
-        self.assertIn("最後の分に付ける", self.assertState(self.a.save(evidence("more"), draft=reply.id, args=("--pick",), end="more"), "errors"))
+        self.assertIn("最後の分と一緒に", self.assertState(self.a.save(evidence("more"), draft=reply.id, args=("--pick",), end="more"), "errors"))
         self.assertState(self.a.save_again(reply.id), "ask")  # 下書きは残っている
 
     def test_what_was_decided_is_not_asked_elsewhere(self) -> None:
@@ -158,7 +198,7 @@ class WriteTest(ProposeCase):
         path = next((self.a.repo.dir / "drafts").glob("*.json"))
 
         def age(seconds: float) -> None:
-            path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "updated": time.time() - seconds}), encoding="utf-8")
+            path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "since": time.time() - seconds, "updated": time.time() - min(seconds, 2 * 86400)}), encoding="utf-8")
         age(3600)
         self.assertIn(f"- {reply.id}: common/build/foo", self.a.wiki("search", "zzz"))
         self.assertState(self.a.save_again(reply.id), "ask")
@@ -180,15 +220,10 @@ class WriteTest(ProposeCase):
         self.assertState(self.a.wiki("save", "--id", reply.id, "--asked", "--pick", "common/build/foo", stdin=""), "review")
 
     def test_the_guide_says_how_to_start(self) -> None:
-        self.assertIn("- 書き方: 提案。", self.whole_guide())
-        self.assertIn("- 書き方: 人に頼まれた。", self.whole_guide("--asked"))
-
-    def whole_guide(self, *args: str) -> str:
-        text, part = self.a.wiki("guide", "ingest", *args), 1
-        while f"[{part}/" in text and f"--part {part + 1}" in text:
-            part += 1
-            text += self.a.wiki("guide", "ingest", *args, "--part", str(part))
-        return text
+        self.assertIn("- 書き方: 提案。", self.a.guide("ingest"))
+        self.assertNotIn("# 頼まれて書くとき", self.a.guide("ingest"))
+        self.assertIn("- 書き方: 人に頼まれた。", self.a.guide("ingest", "--asked"))
+        self.assertIn("# 頼まれて書くとき", self.a.guide("ingest", "--asked"))
 
     def test_an_unfinished_page_is_asked_wherever_it_is_continued(self) -> None:
         wrong = self.assertState(self.a.save(evidence(), page(confidence="?")), "errors")
@@ -236,7 +271,7 @@ class WriteTest(ProposeCase):
         base = b.base("common/build/foo")
         reply = b.save(page(base=base, description="直した。", body=None), *TWO)
         for path in (b.repo.dir / "drafts").glob("*.json"):
-            path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "updated": time.time() - 15 * 86400}), encoding="utf-8")
+            path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "since": time.time() - 15 * 86400, "updated": time.time() - 15 * 86400}), encoding="utf-8")
         self.assertIn(f"- {reply.id}(ready): common/build/foo", b.wiki("search", "zzz"))
         self.assertEqual(len(list((b.repo.dir / "drafts").glob("*.json"))), 1)
 

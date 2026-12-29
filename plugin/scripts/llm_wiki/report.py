@@ -358,13 +358,14 @@ GUIDES = {"query": ("query",), "ingest": ("ingest", "schema"), "review": ("revie
 
 
 WRITES = {"auto": "自動。書いてよいかは聞かない。中身に迷った所だけを、下書きの前に聞く", "ask": "頼まれたときだけ書く",
-          "propose": "提案。新しいページは、先に聞かずに下書きを `save` に渡す。人に選んでもらうよう `state: ask` が返るので、中身に迷った所も、そこで一緒に聞く"}
-ASKED = "人に頼まれた。資料や作業を渡されたなら「頼まれて書くとき」、まとめる・決着させるなら `guide maintain`、直す・記録を足すなら「手順」の 2 から"
+          "propose": "提案。新しいページは、先に聞かずに下書きを `save` に渡す。人に選んでもらうよう `state: ask` が返るので、中身に迷った所も、そこで一緒に聞く。今あるページの直しで迷ったら、先に聞く"}
+ASKED = "人に頼まれた。「頼まれて書くとき」から始める"
 
 
 def guide(session: Session, name: str, asked: bool = False) -> str:
     """決まりの本文と、その時点の種類・タグ・scope・上限。"""
-    text = "\n\n".join((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in GUIDES[name])
+    names = [*(["asked"] if name == "ingest" and asked else []), *GUIDES[name]]
+    text = "\n\n".join((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in names)
     own = "\n".join(session.own_rules()).strip()
     if name in ("query", "review"):
         return with_heading(session, f"{text}\n\n{own}" if own else text)

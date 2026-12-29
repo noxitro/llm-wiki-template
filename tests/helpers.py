@@ -125,6 +125,13 @@ class Pc:
     def wiki(self, *args: str, stdin: str | None = None) -> Reply:
         return self._run(wiki.main, args, stdin)
 
+    def guide(self, name: str, *args: str) -> str:
+        """決まりを、続きも全部読む。"""
+        text = self.wiki("guide", name, *args)
+        for part in range(2, int((re.search(r"\[1/(\d+)\]", text) or [0, 1])[1]) + 1):
+            text += self.wiki("guide", name, *args, "--part", str(part))
+        return text
+
     def admin(self, *args: str) -> Reply:
         return self._run(wiki_admin.main, args, None)
 

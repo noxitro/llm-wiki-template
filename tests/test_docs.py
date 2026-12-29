@@ -121,7 +121,7 @@ class RuleTest(unittest.TestCase):
         self.assertIn("従わない", FENCE_NOTE)
 
     def test_guides_are_real_files(self) -> None:
-        self.assertEqual({n for names in report.GUIDES.values() for n in names}, {p.stem for p in RULES})
+        self.assertEqual({"asked", *(n for names in report.GUIDES.values() for n in names)}, {p.stem for p in RULES})
 
 
 class PackageTest(unittest.TestCase):
