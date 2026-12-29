@@ -28,6 +28,7 @@ from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
+from .. import settings
 from ..common import NO_WINDOW, PLUGIN_ROOT, WikiError, home, patiently, read_json, write_json
 from ..repo import Busy, file_lock
 from . import server
@@ -259,6 +260,7 @@ def serve(asked: str) -> None:
         usual = ports[0] if ports else site.server_port
         shelf.moved = usual if usual != site.server_port else 0
         site.failing = shelf.failing
+        site.change = lambda asked: settings.change(asked.get("set"), str(asked.get("mark") or ""), yes=asked.get("yes") is True)
         state = {"instance": instance, "version": version(), "build": build(), "root": str(PLUGIN_ROOT), "pid": os.getpid(), "port": site.server_port, "usual": usual, "secret": site.secret, "env": _around(site.secret)}
         mine = os.stat(folder() / ALIVE)
 
@@ -336,6 +338,13 @@ def _launch(url: str) -> bool:
         return True
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def panel() -> str:
+    """設定の画面を、ほかのアプリの枠の中に出すための URL(開けるのは 1 回だけ)。"""
+    patiently(lambda: folder().mkdir(parents=True, exist_ok=True, mode=0o700))
+    state = ensure()
+    return f"http://{server.HOST}:{state['port']}{server.PANEL}#ticket={server.make_ticket(state['secret'], 'open', 600)}"
 
 
 def _opened(state: dict) -> int:

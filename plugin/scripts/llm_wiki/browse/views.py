@@ -6,7 +6,7 @@ from typing import Callable
 from urllib.parse import unquote
 
 from .. import pages
-from ..common import BUNDLE, INDEX, X_EVIDENCE, X_FROM, X_KIND, X_PURGED, X_USER, X_WITH, WikiError, format_time, is_evidence, one_line, page_path, parse_time, path_of_resource, reveal, short
+from ..common import BUNDLE, INDEX, X_EVIDENCE, X_FROM, X_KIND, X_PURGED, X_RECHECK_WHEN, X_USER, X_WITH, WikiError, format_time, is_evidence, one_line, page_path, parse_time, path_of_resource, reveal, short
 from ..frontmatter import dicts_of, text_of
 from . import history, markup
 from .library import Library, Page, names, parse
@@ -69,15 +69,15 @@ def trust(library: Library, found: Page) -> dict:
     """だれが書き、だれが確かめ、どれが数えられるか。"""
     doc, config = found.doc, library.config
     written = doc.get("generated") if isinstance(doc.get("generated"), dict) else {}
-    authors, confirmed = pages.authors_of(doc), pages.confirmed(doc)
+    authors, confirmed = pages.authors_of(doc), pages.confirmed(doc, config)
     checks = []
     for event in dicts_of(doc.get("verified")):
         user, at = one_line(text_of(event.get(X_USER))), parse_time(event.get("at"))
         counted = confirmed.get(user.lower()) == at is not None
         checks.append({"user": user, "by": one_line(text_of(event.get("by"))), "at": format_time(at) if at else "", "evidence": names(event.get(X_EVIDENCE)), "counted": counted,
-                       "why": "" if counted else "書いた人の確認は数えない" if user.lower() in authors else "前の文章のときの確認"})
+                       "why": "" if counted else ("書いたのと同じ作業の中での確認" if config["confirm_by"] == "self" else "書いた人の確認は数えない") if user.lower() in authors else "前の文章のときの確認"})
     return {"user": one_line(text_of(written.get(X_USER))), "with": names(written.get(X_WITH)), "by": one_line(text_of(written.get("by"))), "at": found.meta["updated"],
-            "checks": sorted(checks, key=lambda c: c["at"], reverse=True), "needed": config["min_verifications"], "days": pages.valid_days(doc, config), "until": found.meta["stale_after"]}
+            "checks": sorted(checks, key=lambda c: c["at"], reverse=True), "own": config["confirm_by"] == "self", "when": one_line(text_of(doc.get(X_RECHECK_WHEN))), "needed": config["min_verifications"], "days": pages.valid_days(doc, config), "until": found.meta["stale_after"]}
 
 
 def backlinks(library: Library, path: str) -> list[dict]:

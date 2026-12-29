@@ -33,6 +33,22 @@ MARK = "7c2e90b4"
 BY = "claude-code/claude-opus-5-6"
 
 
+def plain(config: dict) -> dict:
+    """見出しを決めていない設定。見出しのほかのことを確かめるテストが、短い本文で書けるように。"""
+    return {**config, "types": {k: {**v, "headings": []} for k, v in config["types"].items()}}
+
+
+# wiki.py を動かす別のプロセス。設定は plain と同じにする
+APART = [sys.executable, "-c", f"""
+import sys
+sys.path[:0] = [{str(SCRIPTS)!r}, {str(ROOT / "tests")!r}]
+import helpers, wiki
+from llm_wiki import session
+session.load_config = lambda real=session.load_config: helpers.plain(real())
+sys.exit(wiki.main())
+"""]
+
+
 def git(*args: str, cwd: Path, data: bytes | None = None, check: bool = True) -> str:
     done = subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True)
     if check and done.returncode:
@@ -88,12 +104,15 @@ class Pc:
         (self.project / ".git").mkdir(parents=True)
         self.now = NOW
         self.fetch_interval = 0
+        self.headings = False  # 種類ごとの見出しも点検するか
+        self.work = ""  # AI のセッションの番号
 
     def _run(self, main, args: tuple[str, ...], stdin: str | None) -> Reply:
         out, old = io.StringIO(), (sys.stdin, sys.stdout, os.getcwd())
         # 時間を置かずに続けて動かすので、少し前の取り込みを使い回さない
-        config = {**load_config(), "fetch_interval_seconds": self.fetch_interval}
-        with swapped(LLM_WIKI_HOME=str(self.home), LLM_WIKI_NOW=self.now), mock.patch("llm_wiki.session.load_config", return_value=config):
+        config = {**(load_config() if self.headings else plain(load_config())), "fetch_interval_seconds": self.fetch_interval}
+        env = {"LLM_WIKI_HOME": str(self.home), "LLM_WIKI_NOW": self.now, "CLAUDE_CODE_SESSION_ID": self.work or None, "COPILOT_AGENT_SESSION_ID": None}
+        with swapped(**env), mock.patch("llm_wiki.session.load_config", return_value=config), mock.patch("wiki_admin.load_config", return_value=config):
             try:
                 sys.stdin, sys.stdout = _Input(stdin or ""), out
                 os.chdir(self.project)
@@ -295,7 +314,7 @@ class WikiTest(unittest.TestCase):
     def setUp(self) -> None:
         self.world = World()
         self.addCleanup(self.world.close)
-        self.config = load_config()
+        self.config = plain(load_config())
         self.now = parse_time(NOW)
         if self.started:
             self.world.start()

@@ -521,7 +521,7 @@ class ReadOnlyTest(WikiTest):
     def test_an_old_plugin_reads_but_does_not_write(self) -> None:
         a = self.world.pc("alice")
         a.write(evidence(), page())
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("format: 1", "format: 2")})
+        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("format: 2", "format: 3")})
         a.wiki("history")
         got = a.wiki("search", "LNK2019")
         self.assertIn("プラグインが古い", got)

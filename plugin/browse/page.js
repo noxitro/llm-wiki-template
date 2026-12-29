@@ -146,7 +146,7 @@ function tools(row) {
     } } }, icon('copy'), text))),
     github(row.path) ? h('li', null, h('a', { link: github(row.path) }, icon('out'), 'GitHub で開く')) : null));
   box.addEventListener('beforetoggle', () => { all.hidden = !folds().length; });
-  return [tool('send', 'チームに送る形でコピー', () => copy(forTeam(row), github(row.path) ? '題名・場所・GitHub の URL をコピーしました' : '題名と場所をコピーしました')), mark, more, box];
+  return [tool('send', '人に送る形でコピー', () => copy(forTeam(row), github(row.path) ? '題名・場所・GitHub の URL をコピーしました' : '題名と場所をコピーしました')), mark, more, box];
 }
 
 // ---------------------------------------------------------------------------
@@ -244,6 +244,7 @@ function record(found) {
     pair('作った日', found.created),
     pair('確かめた記録', checks.length ? h('ul', null, checks) : null),
     pair('確かめ直す期限', t.until ? [dated(t.until), `(${until(t.until)}。確かめてから ${t.days} 日)`] : null),
+    pair('確かめ直すきっかけ', t.when || null),
     pair('確度', found.confidence ? `${found.confidence} ${SURE[found.confidence] ?? ''}` : null),
     pair('探すための語', found.keyword.length ? joined(found.keyword.map(k => h('a', { href: to('search', { q: term('keyword', k) }) }, k))) : null),
     pair('長さ', `${number(found.size)} 文字`),

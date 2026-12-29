@@ -3,16 +3,16 @@ from __future__ import annotations
 
 import posixpath
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 from urllib.parse import quote as url_quote, unquote
 
-from .common import (BUNDLE, MAX_LINE, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_READ, X_SEEN, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
+from .common import (BUNDLE, MAX_LINE, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
                      one_line, parse_time, path_of_resource, resource_of)
 from .frontmatter import Doc, dicts_of, strings_of, text_of
 
 PAGE_ORDER = ("type", "title", "description", "tags", "status", "stale_after", "superseded_by", "generated", "verified", "sources",
-              X_CREATED, X_CONFIDENCE, X_KEYWORDS, X_VALID_DAYS, X_UNUSED, X_SEEN)
+              X_CREATED, X_CONFIDENCE, X_KEYWORDS, X_VALID_DAYS, X_RECHECK_WHEN, X_UNUSED, X_SEEN)
 EVIDENCE_RESOURCE_RE = re.compile(r"^/raw/\d{4}/\d{2}/\d{2}/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 PAGE_RESOURCE_RE = re.compile(r"^/(?!raw/)[a-z0-9-]+(?:/[a-z0-9-]+)+\.md$")
 # どれも、行や括弧をまたいで探し続けない形にする(長いページ 1 件で、全員の検索と点検を待たせない)
@@ -53,6 +53,22 @@ def _scan_code(text: str) -> tuple[list[tuple[bool, str]], bool]:
 def mark_code(text: str) -> list[tuple[bool, str]]:
     """行ごとに (コードブロックの中か, 行)。囲みの行も中とみなす。"""
     return _scan_code(text)[0]
+
+
+def sections(body: str) -> dict[str, bool]:
+    """`## ` の見出しと、その下に中身があるか。"""
+    out: dict[str, bool] = {}
+    current = ""
+    for in_code, line in mark_code(body):
+        m = None if in_code else re.match(r"^## +(.+?)(?: +#+)? *$", line)
+        if m:
+            current = m.group(1)
+            out.setdefault(current, False)
+        elif not in_code and re.match(r"^# ", line):
+            current = ""
+        elif current and line.strip() and (in_code or not FOOTNOTE_DEF_RE.match(line) and not re.match(r"^#{3,6} ", line)):
+            out[current] = True
+    return out
 
 
 def fence_open(text: str) -> bool:
@@ -320,21 +336,35 @@ def generated_of(doc: Doc) -> tuple[datetime | None, str]:
 
 
 def authors_of(doc: Doc) -> set[str]:
-    """今の文章にかかわった全員(小文字)。この人たちの確認は数えない。"""
+    """今の文章にかかわった全員(小文字)。この人たちの確認を数えるかは、wiki の設定(confirm_by)で決まる。"""
     info = doc.get("generated")
     info = info if isinstance(info, dict) else {}
     return {name.lower() for name in [text_of(info.get(X_USER)), *strings_of(info.get(X_WITH))] if name}
 
 
-def confirmed(doc: Doc) -> dict[str, datetime]:
-    """今の文章を確かめた、書いた人とは別の人(小文字)と、その日時(人ごとに最新の 1 件)。"""
+# どの作業で確かめたのかが分からない記録を、書いたときとは別の作業とみなすまでの間
+ANOTHER_WORK = timedelta(hours=24)
+
+
+def own_check_counts(doc: Doc, at: datetime, session: str, config: dict) -> bool:
+    """書いた人が、この日時に、この作業で確かめたことを数えるか。書いたときと同じ作業の中では、書いた時に見たものを見直しただけになる。"""
+    written, _ = generated_of(doc)
+    if config["confirm_by"] != "self" or not written:
+        return False
+    info = doc.get("generated")
+    wrote_in = text_of(info.get(X_SESSION)) if isinstance(info, dict) else ""
+    return at >= written and session != wrote_in if session and wrote_in else at - written >= ANOTHER_WORK
+
+
+def confirmed(doc: Doc, config: dict) -> dict[str, datetime]:
+    """今の文章を確かめた人(小文字)のうち、数える人と、その日時(人ごとに最新の 1 件)。"""
     written, author = generated_of(doc)
     if not written or not author:
         return {}
     authors, latest = authors_of(doc), {}
     for event in dicts_of(doc.get("verified")):
         at, user = parse_time(event.get("at")), text_of(event.get(X_USER)).lower()
-        if not at or not user or user in authors or not text_of(event.get("by")):
+        if not at or not user or not text_of(event.get("by")) or user in authors and not own_check_counts(doc, at, text_of(event.get(X_SESSION)), config):
             continue
         # どの版を確かめたかが書いてあれば、それで決める(PC の時計がずれていても取り違えない)
         if (parse_time(event.get(X_READ)) == written) if event.get(X_READ) else (at >= written):
@@ -342,9 +372,9 @@ def confirmed(doc: Doc) -> dict[str, datetime]:
     return latest
 
 
-def counted(doc: Doc) -> list[datetime]:
+def counted(doc: Doc, config: dict) -> list[datetime]:
     """確かめた記録のうち、数えるものの日時。新しい順。"""
-    return sorted(confirmed(doc).values(), reverse=True)
+    return sorted(confirmed(doc, config).values(), reverse=True)
 
 
 def valid_days(doc: Doc, config: dict) -> int:
@@ -356,7 +386,7 @@ def expected_status(doc: Doc, config: dict) -> tuple[str, str | None]:
     """記録から決まる (status, stale_after)。"""
     if text_of(doc.get("status")) == "deprecated":
         return "deprecated", None
-    times, needed = counted(doc), config["min_verifications"]
+    times, needed = counted(doc, config), config["min_verifications"]
     if len(times) >= needed:
         try:
             return "stable", format_time(times[needed - 1] + days(valid_days(doc, config)))
@@ -368,7 +398,7 @@ def expected_status(doc: Doc, config: dict) -> tuple[str, str | None]:
 def standing(doc: Doc, config: dict) -> dict:
     """重なったページのどちらを残すかを、比べるのに要る項目(search.py の meta_of と同じ名前)。"""
     status, stale_after = state_of(doc, config)
-    return {"status": status, "stale_after": stale_after, "checks": len(counted(doc)), "created": one_line(text_of(doc.get(X_CREATED)))}
+    return {"status": status, "stale_after": stale_after, "checks": len(counted(doc, config)), "created": one_line(text_of(doc.get(X_CREATED)))}
 
 
 def is_recorded(doc: Doc) -> bool:

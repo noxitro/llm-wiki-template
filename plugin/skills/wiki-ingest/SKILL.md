@@ -1,19 +1,17 @@
 ---
 name: wiki-ingest
-description: 作業の中で確かめた知見を、チームの LLM Wiki に書く・直す・確かめた記録を足す。プロジェクトに .llm-wiki.json があるときは、作業の区切りで、コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、頼まれなくても使う。「wiki に書いて」「wiki を直して」「wiki のページを 1 つにまとめて」「wiki の食い違いを決着させて」「格納する知見はある?」と頼まれたときも使う。.llm-wiki.json が無いプロジェクトで、頼まれてもいないときは使わない。
-allowed-tools:
-  - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
+description: 作業の中で確かめた知見を、LLM Wiki に書く・直す・確かめた記録を足す。プロジェクトに .llm-wiki.json があるか、LLM Wiki の案内を読み込んでいるときは、作業の区切りで、コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、頼まれなくても使う。「wiki に書いて」「wiki を直して」「wiki のページを 1 つにまとめて」「wiki の食い違いを決着させて」「格納する知見はある?」と頼まれたときも使う。どちらも無く、頼まれてもいないときは使わない。
+allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
-LLM Wiki に書く。人の承認は待たず、機械の点検と別の AI の審査を通れば、そのまま公開される。
+LLM Wiki に書く。機械の点検と別の AI の審査を通れば、そのまま公開される。新しいページを書く前に人が選ぶ設定のときだけ、`save` が `state: ask` を返す。
 
 以下の `<wiki>` は `python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py"`。このパスが `$` で始まる名前のまま見えているハーネスでは、この SKILL.md のフォルダから 2 つ上の `scripts/wiki.py` を絶対パスで使う。引用符の付け方と順番を変えず、1 回に 1 コマンドだけ動かす(`cd` や `&&` を足すと、許可の確認が出る)。
 
 - wiki のファイルや `~/.llm-wiki/` を直接読み書きしない。いつも `<wiki>` を通す。
 - 出力の最後に `[1/2]` のように出たら、そこに書いてあるとおりに `--part 2` を付けて、続きを読む。
 - `state: not_set_up` が返ったら、人に頼まれていたときだけ `wiki-setup` スキルを案内する。自分から使ったときは、何も言わずに元の作業へ戻る。
+- 人に頼まれて使うときは、`<wiki>` のコマンドに `--asked` を付ける。自分から使って `state: off` が返ったら、何も言わずに元の作業へ戻る。
 - `python` が無ければ `python3` で試す。
 
 ## 手順

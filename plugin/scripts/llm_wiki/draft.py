@@ -33,7 +33,7 @@ ENCODING_CHECK = "あ"
 GARBLED = "日本語が化けて届いた。PowerShell なら、コマンドの先頭に `$OutputEncoding = [Text.UTF8Encoding]::new($false);` を付けて渡し直す"
 KEYS = {
     "evidence": ("title", "kind", "from", "url"),
-    "page": ("base", "type", "title", "description", "tags", "keywords", "confidence", "valid_days", "different_from"),
+    "page": ("base", "type", "title", "description", "tags", "keywords", "confidence", "valid_days", "recheck_when", "different_from"),
     "verify": ("base", "evidence"),
     "move": ("base", "to"),
     "retire": ("base", "to", "to_base"),

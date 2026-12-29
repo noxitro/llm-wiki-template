@@ -14,8 +14,8 @@ function line(found) {
   const at = t.checks.find(c => c.counted)?.at;
   const checked = [joined(verified.map(person)), ' の AI が ', dated(at), `(${ago(at)})に`];
   return {
-    stable: ['前提にしてよいページです。', t.user ? [person(t.user), ' の AI が書き、'] : null, checked, '自分でも確かめ、その記録を根拠に付けました。'],
-    draft: ['手がかりに使うページです。', t.user ? [person(t.user), ' の AI が ', dated(t.at), ' に書きました。'] : null, 'ほかの人の AI は、まだ確かめていません', verified.length ? `(あと ${t.needed - verified.length} 人)` : null, '。'],
+    stable: ['前提にしてよいページです。', t.user ? [person(t.user), ' の AI が書き、'] : null, checked, 'もう一度確かめ、その記録を根拠に付けました。'],
+    draft: ['手がかりに使うページです。', t.user ? [person(t.user), ' の AI が ', dated(t.at), ' に書きました。'] : null, t.own ? '書いた後に、もう一度確かめた記録がまだありません' : 'ほかの人の AI は、まだ確かめていません', verified.length ? `(あと ${t.needed - verified.length} 人)` : null, '。'],
     stale: ['手がかりに使うページです。', checked, `確かめてから、期限の ${number(t.days)} 日を過ぎました。間違いが見つかったわけではありません。`],
     unchecked: ['正しいとみなさないでください。だれが、何を根拠に書いたかの記録がありません。'],
     deprecated: found.successor && found.successor !== found.path ? ['このページは、', pageLink(found.successor), ' にまとめられました。'] : ['このページは、もう使われていません。'],
@@ -27,6 +27,7 @@ function basis(found) {
   const { trust: t, confidence } = found;
   const facts = [SURE[confidence] ? `${SURE[confidence]}もの(確度 ${confidence})` : null, found.sources.length ? h('a', { href: '#sources' }, `根拠 ${number(found.sources.length)} 件`) : '根拠なし',
     t.until && found.state === 'stable' ? ['確かめ直す期限 ', h('time', { datetime: t.until }, day(t.until)), `(${until(t.until)})`] : null];
+  if (t.when && ['stable', 'draft'].includes(found.state)) facts.push(`次のことが起きていたら、確かめ直す: ${t.when}`);
   return h('p', { class: 'basis' }, facts.filter(Boolean).map(f => h('span', null, f)));
 }
 
@@ -37,7 +38,7 @@ function band(found) {
     unreadable: () => ['ページの書き方が壊れていて、読み取れません。書いてあるままを見せています。'],
     unreviewed: () => ['このページは、公開前の審査を通らずに入りました。'],
     contradiction: () => ['食い違う記述が残っています。まだ決着していないので、両方の根拠を見てください。', h('a', { href: '#conflict' }, 'その場所へ')],
-    pending: () => ['この PC にだけある変更が入っています。まだ、チームには見えていません。'],
+    pending: () => ['この PC にだけある変更が入っています。まだ、ほかの人には見えていません。'],
   }[name]?.();
   return text ? h('p', { class: `band${name === 'pending' ? ' quiet' : ''}` }, icon(name === 'pending' ? 'help' : 'caution'), h('span', null, text)) : null;
 }

@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import BY, MARK, NOW, SCRIPTS, WikiTest, evidence, git, page, repo_module, section
+from helpers import APART, BY, MARK, NOW, ROOT, SCRIPTS, WikiTest, evidence, git, page, repo_module, section
 import wiki_admin
 from llm_wiki import publish as publish_module, save
 from llm_wiki.common import write_text
@@ -20,10 +20,11 @@ THREE = "**要点**: a。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^log]"
 # wiki.py を動かす別のプロセス。渡された分を手元のページに当て終えたら、印のファイルを置く
 MARKED = """
 import pathlib, sys
-sys.path.insert(0, sys.argv.pop(1))
+sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1)]
 mark = pathlib.Path(sys.argv.pop(1))
-import wiki
-from llm_wiki import save
+import helpers, wiki
+from llm_wiki import save, session
+session.load_config = lambda real=session.load_config: helpers.plain(real())
 real = save.build
 save.build = lambda *args, **kwargs: (real(*args, **kwargs), mark.touch())[0]
 sys.exit(wiki.main())
@@ -49,7 +50,7 @@ class PublishCase(WikiTest):
         """審査まで済んだ下書きを、別々のプロセスで同時に出す。jobs は (pc, save の返事)。"""
         running = []
         for pc, reply in jobs:
-            running.append((pc, [sys.executable, str(SCRIPTS / "wiki.py"), "save", "--id", reply.id, "--review", pc.review(reply), "--reviewer", BY]))
+            running.append((pc, [*APART, "save", "--id", reply.id, "--review", pc.review(reply), "--reviewer", BY]))
         started = [subprocess.Popen(args, cwd=pc.project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env={**os.environ, "LLM_WIKI_HOME": str(pc.home)}) for pc, args in running]
         return [p.communicate(timeout=100)[0].decode("utf-8") for p in started]
 
@@ -1062,7 +1063,7 @@ class ResendTest(PublishCase):
         self.assertState(a.approve(reply), "pending")
         self.offline(False)
         self.retry_now(a)
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("x-llm-wiki-format: 1", "x-llm-wiki-format: 99")})
+        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("x-llm-wiki-format: 2", "x-llm-wiki-format: 99")})
         self.assertIn("プラグインが古い", a.wiki("search", "x"))
         self.assertNotIn("wiki/common/build/foo.md", self.world.files())
         self.assertEqual(len(a.outbox()), 1)
@@ -1115,7 +1116,7 @@ class LayerTest(PublishCase):
 
         def slow(repo: Repo, *args: str) -> str | None:
             if not started:
-                started.append(subprocess.Popen([sys.executable, "-c", MARKED, str(SCRIPTS), str(mark), "save", "--id", top.id, "--review", word, "--reviewer", BY], cwd=a.project,
+                started.append(subprocess.Popen([sys.executable, "-c", MARKED, str(SCRIPTS), str(ROOT / "tests"), str(mark), "save", "--id", top.id, "--review", word, "--reviewer", BY], cwd=a.project,
                                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env={**os.environ, "LLM_WIKI_HOME": str(a.home), "LLM_WIKI_NOW": a.now}))
                 self.addCleanup(started[0].kill)
                 until = time.monotonic() + 60
@@ -1489,9 +1490,10 @@ class RefusedTest(PublishCase):
             self.assertState(a.approve(bad), "pending")
             self.assertState(a.approve(good), "published")
         for _ in range(2):
-            got = self.assertState(a.save_again(bad.id), "errors")
-            self.assertIn("前に出せなかった理由: サーバーが受け取らなかった", got)
-            self.assertIn("だめな方", got)
+            for args in ((), ("--asked",)):  # 頼まれた印を付けても、読むだけなら同じ
+                got = self.assertState(a.wiki("save", "--id", bad.id, *args, stdin=""), "errors")
+                self.assertIn("前に出せなかった理由: サーバーが受け取らなかった", got)
+                self.assertIn("だめな方", got)
         self.assertState(a.approve(a.save(evidence(body="<伏せ字>"), draft=bad.id)), "published")
 
     def test_an_admin_change_can_be_cancelled_by_its_number(self) -> None:
@@ -1518,7 +1520,7 @@ class RefusedTest(PublishCase):
         def late(*args, **kwargs):
             self.retry_now(a)
             with mock.patch("llm_wiki.save.withdraw", real), mock.patch.object(wiki_admin, "withdraw", real):
-                other = subprocess.run([sys.executable, str(SCRIPTS / "wiki.py"), "search", "x"], cwd=a.project, env={**os.environ, "LLM_WIKI_HOME": str(a.home)}, capture_output=True)
+                other = subprocess.run([*APART, "search", "x"], cwd=a.project, env={**os.environ, "LLM_WIKI_HOME": str(a.home)}, capture_output=True)
                 self.assertEqual(other.returncode, 0)
             return real(*args, **kwargs)
 

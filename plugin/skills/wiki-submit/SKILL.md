@@ -1,10 +1,7 @@
 ---
 name: wiki-submit
 description: 「wiki を出して」「wiki を submit して」「wiki への書き込みを取り消して」と頼まれたときだけ使う。この PC にためてある、LLM Wiki への書き込みを公開する・取り消す。
-allowed-tools:
-  - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
+allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
 ためてある書き込みを公開する。取り消すよう頼まれたときは、公開せずに、下の「取り消すとき」だけを行う。
@@ -14,6 +11,7 @@ allowed-tools:
 - wiki のファイルや `~/.llm-wiki/` を直接読み書きしない。いつも `<wiki>` を通す。
 - 出力の最後に `[1/2]` のように出たら、そこに書いてあるとおりに `--part 2` を付けて、続きを読む。
 - `state: not_set_up` が返ったら、人に頼まれていたときだけ `wiki-setup` スキルを案内する。自分から使ったときは、何も言わずに元の作業へ戻る。
+- 人に頼まれて使うときは、`<wiki>` のコマンドに `--asked` を付ける。自分から使って `state: off` が返ったら、何も言わずに元の作業へ戻る。
 - `python` が無ければ `python3` で試す。
 
 ## 手順

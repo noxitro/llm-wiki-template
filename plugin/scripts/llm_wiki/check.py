@@ -8,13 +8,13 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple
 
 from . import pages
-from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, NOT_READ, RAW, SLUG_RE, STATUSES, WINDOWS_RESERVED,
-                     X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
+from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, NOT_READ, RAW, SLUG_RE, STATUSES, WIKI_CONFIG, WIKI_RULES, WINDOWS_RESERVED,
+                     X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_RECHECK_WHEN, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
                      one_line, parse_time, path_of_resource, scope_of, short, some_of, visible)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, text_of
 
 ERROR, WARN = "ERROR", "WARN"
-TITLE_MAX, DESCRIPTION_MAX, KEYWORD_MAX, DEPTH_MAX = 120, 400, 80, 4
+TITLE_MAX, DESCRIPTION_MAX, KEYWORD_MAX, RECHECK_MAX, DEPTH_MAX = 120, 400, 80, 200, 4
 AS_CODE = "コードや記号のことなら、バッククォート(`)で囲む"
 IN_FUTURE = "未来の日時"
 
@@ -364,7 +364,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     kind = text_of(doc.get("type"))
     if not kind:
         return [*out, Finding(WARN, where, "type が無いので、ページとして扱わない")]
-    if kind not in config["types"]:
+    if kind not in config["types"] and text_of(doc.get("status")) != "deprecated":  # 移した後の案内だけのページは、種類が使われなくなっても残る
         error(f"type「{kind}」は一覧に無い(使えるのは {' / '.join(config['types'])})")
 
     title, description = text_of(doc.get("title")), text_of(doc.get("description"))
@@ -408,7 +408,11 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     if valid is not None and not (days and valid <= config["valid_days"]):
         # 設定の上限を後から下げただけなら、読むときに小さい方を使うので、ページは直さなくてよい
         out.append(Finding(WARN if published and days else ERROR, where, f"valid_days は 1〜{config['valid_days']} の数字で書く"))
+    when = text_of(doc.get(X_RECHECK_WHEN))
+    if "\n" in when or len(when) > RECHECK_MAX:
+        error(f"recheck_when は、{RECHECK_MAX} 文字までの 1 行で書く")
     out += _check_sources(where, doc, exists)
+    out += _check_headings(where, doc, config["types"].get(kind), kind in config.get("unseen", ()))
     out += _check_body(where, doc, title, config)
     out += _check_links(where, path, doc.body, exists)
     return out
@@ -451,8 +455,8 @@ def _check_trust(where: str, doc: Doc, status: str, config: dict, now: datetime,
     if status in ("draft", "stable"):
         expected, stale_after = pages.expected_status(doc, config)
         if status != expected:
-            # 設定の min_verifications を後から変えただけなら、読むときに記録から決め直すので、ページは直さなくてよい
-            out.append(Finding(WARN if published and pages.counted(doc) else ERROR, where, f"status が記録と合わない(記録から決まるのは {expected})"))
+            # 設定の min_verifications か confirm_by を後から変えただけなら、読むときに記録から決め直すので、ページは直さなくてよい
+            out.append(Finding(WARN if published and pages.counted(doc, {**config, "confirm_by": "self"}) else ERROR, where, f"status が記録と合わない(記録から決まるのは {expected})"))
         elif expected == "stable" and doc.get("stale_after") is None:
             out.append(Finding(ERROR, where, "stable なのに stale_after が無い"))
         if doc.get("stale_after") is not None and parse_time(doc.get("stale_after"), date_ok=True) is None:
@@ -496,6 +500,18 @@ def _check_sources(where: str, doc: Doc, exists: Callable[[str], bool]) -> list[
         if not pages.EVIDENCE_RESOURCE_RE.match(resource) or not exists(path_of_resource(resource)):
             out.append(Finding(WARN, where, f"{X_UNUSED} の根拠が無い: {resource}"))
     return out
+
+
+def _check_headings(where: str, doc: Doc, rule: dict | None, unseen: bool) -> list[Finding]:
+    """種類ごとに、必ず書く見出しがあり、その下が空でないか。ほかの見出しを足すのは自由。unseen: 人がまだ見ていない決まりの見出しなので、中身を出さない。"""
+    found, wanted = pages.sections(doc.body), rule["headings"] if rule else []
+    kind = text_of(doc.get("type"))
+    missing = [h for h in wanted if h not in found]
+    empty = [h for h in wanted if h in found and not found[h]]
+    if unseen and (missing or empty):
+        return [Finding(ERROR, where, f"{kind} に要る見出しが無いか、その下が空(見出しは、人がこの wiki の決まりを確かめた後に出る)")]
+    return [*([Finding(ERROR, where, f"{kind} に要る見出しが無い: {'、'.join(f'`## {h}`' for h in missing)}。分かっていないことは、推測で埋めずに「分かっていない」と書く")] if missing else []),
+            *([Finding(ERROR, where, f"見出しの下が空: {'、'.join(f'`## {h}`' for h in empty)}")] if empty else [])]
 
 
 def _place(text: str, found: str) -> str:
@@ -647,8 +663,8 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
             out.append(Finding(ERROR, visible(path), "名前に、表示できない文字がある。管理者が wiki_admin.py purge で消す"))
         elif broken:
             out.append(Finding(ERROR, path, "Windows で作れない名前のファイルがある。管理者が wiki_admin.py purge で消す"))
-        elif path != "README.md" and parts[0] != BUNDLE:
-            out.append(Finding(WARN, path, "ページのリポジトリには README.md と wiki/ だけを置く"))
+        elif path not in ("README.md", WIKI_CONFIG, WIKI_RULES) and parts[0] not in (BUNDLE, ".github"):
+            out.append(Finding(WARN, path, f"ページのリポジトリには README.md・{WIKI_CONFIG}・{WIKI_RULES}・.github/・wiki/ だけを置く"))
         elif parts[0] == BUNDLE and not path.endswith(".md") and not parts[-1].startswith("."):
             out.append(Finding(WARN, path, "wiki/ の中に .md でないファイルがある"))
         elif is_evidence(path) and path.endswith(".md") and not pages.EVIDENCE_RESOURCE_RE.match(path[len(BUNDLE):]):

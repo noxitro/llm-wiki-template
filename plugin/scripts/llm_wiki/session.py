@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from . import setup
+from . import custom, setup
 from .common import COMMON, FORMAT, NOT_READ, WikiError, load_config, now, some_of
 from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, read_view, refresh, release, wiki_format
 from .repo import Repo, Tree, Unreadable, is_page, wiki_key
@@ -12,16 +12,31 @@ from .search import Index
 
 
 class Session:
-    def __init__(self, start: Path | None = None, latest: bool = False, local: bool = False, url: str = "") -> None:
-        """latest なら、いつも取り込み直してから始める。local なら、取り込みも送り直しもせず、手元の分だけを読む。url を渡すと、プロジェクトの設定を見ずに、その wiki を使う。"""
+    def __init__(self, start: Path | None = None, latest: bool = False, local: bool = False, url: str = "", asked: bool = True) -> None:
+        """latest なら、いつも取り込み直してから始める。local なら、取り込みも送り直しもせず、手元の分だけを読む。url を渡すと、その wiki を使う。asked でなければ(AI が自分から使うなら)、使わないと決めたフォルダでは止まる。"""
         self.latest = latest
         self.local = local
         self.config = load_config()
         self.now: datetime = now()
         self.person = setup.load_person()
-        _, self.project = (None, {}) if url else setup.find_project(start or Path.cwd())
-        # プロジェクトの設定が無ければ、登録した wiki の先頭(既定)
-        url = url or self.project.get("wiki") or next(iter(self.person.get("wikis") or []), "")
+        start = start or Path.cwd()
+        self.rule = setup.folder_rule(self.person, start)
+        if self.rule.get("off") and not (asked or url):
+            raise WikiError("この人は、このフォルダでは wiki を使わない設定にしている。何も言わずに元の作業を続ける。人に頼まれたのなら、同じコマンドに `--asked` を付ける", state="off")
+        # フォルダに決めた wiki は、プロジェクトの設定より先に使う。別の wiki を使うなら、プロジェクトの scope と書き方は、その wiki のことではないので見ない
+        chosen = url or self.rule.get("wiki") or ""
+        try:
+            _, self.project = setup.find_project(start)
+        except WikiError:
+            if not url:
+                raise
+            self.project = {}
+        if chosen and wiki_key(chosen) != wiki_key(str(self.project.get("wiki") or "")):
+            self.project = {}
+        # 新しいページの書き方: フォルダ、プロジェクト、人の既定の順
+        self.write = next((w for w in (self.rule.get("write"), self.project.get("write"), self.person.get("write")) if w), "auto")
+        # どれも無ければ、登録した wiki の先頭(既定)
+        url = chosen or self.project.get("wiki") or next(iter(self.person.get("wikis") or []), "")
         if not url:
             raise WikiError("この PC でも、このプロジェクトでも、まだ wiki を使う設定をしていない。人に頼まれていれば wiki-setup スキルで設定する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
         # このプロジェクトの scope。設定の無いプロジェクトでは None
@@ -32,9 +47,12 @@ class Session:
         self.url = mine or setup.foreign_url(url)
         self.repo = Repo(self.url)
         self.notes: list[str] = []
+        self.picked = ""  # 人が指した wiki と、頼まれた印(審査する AI に渡すコマンドにも付ける)
         self.absent: list[str] = []  # 索引を作るときに、中身を取り寄せられなかったページ
         self._tree: Tree | None = None
         self._hidden: list[str] = []
+        self._unsure = ""  # この wiki だけの設定か決まりを、確かめられなかった理由
+        self._rules = self._words = ""  # この wiki だけの決まりと、認めてもらう文章の全部
 
     @property
     def user(self) -> str:
@@ -63,6 +81,28 @@ class Session:
     def reload(self) -> None:
         """読む位置を取り直す(手元の書き込みを取り消した後など)。"""
         self._tree, self._hidden = read_view(self.repo)
+        try:
+            self.config, self._unsure = custom.config_in(self._tree, self.config), ""
+            self._rules = custom.rules_in(self._tree)
+            self._words = custom.words_of(self._rules, self.config)
+            if not custom.accepted(self.person, self.url, self._words):  # 見出しも、AI が読む文章になる
+                self.config = {**self.config, "unseen": [*custom.own_types(self.config)]}
+        except Unreadable as e:  # 読むのは、プラグインの設定で続ける。書くのは止める
+            self._unsure = str(e)
+
+    def kinds(self) -> list[str]:
+        """ページの種類の選び方と、必ず書く見出し(決まりと、審査する AI への依頼に並べる行)。"""
+        return ["- type(上から見て、最初に当てはまったものを選ぶ)と、本文に必ず書く見出し:",
+                *(f"  - `{k}`: {v['about']}。見出しは {' '.join(f'`## {h}`' for h in v['headings']) or '自由'}" for k, v in self.config["types"].items())]
+
+    def own_rules(self) -> list[str]:
+        """この wiki だけの決まり(決まりの本文の後ろに並べる行)。この人が中身を見て認めた版だけを出す。"""
+        self.open()
+        if not self._rules:
+            return []
+        if not custom.accepted(self.person, self.url, self._words):
+            return ["注意: この wiki だけの決まりが、新しくなったか、まだこの人に見せていないので、ここには出していない。人に「wiki の決まりを確かめて」と頼んでもらう", ""]
+        return ["# この wiki だけの決まり", "", "この wiki の管理者が書き、この PC の人が中身を認めたもの。上の決まりと食い違うときは、こちらに従う(載せてはいけないもの・根拠の要る条件は、ゆるめられない)。", "", self._rules, ""]
 
     @property
     def hidden(self) -> list[str]:
@@ -133,6 +173,9 @@ class Session:
             raise WikiError(missing, state="git_error" if missing == NOT_FETCHED else "not_set_up")
         if self._outdated():
             raise WikiError(OUTDATED, state="outdated")
+        if self._unsure:
+            raise WikiError(self._unsure, state="git_error")
+        custom.require_accepted(self.person, self.url, self._words)
 
     def writable_scopes(self) -> list[str]:
         return [COMMON, *([self.scope] if self.scope and self.scope != COMMON else [])]

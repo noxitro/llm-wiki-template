@@ -43,7 +43,7 @@ class Checked:
     def look(self, library: Library) -> dict:
         """点検するのは、公開済みの分だけ。先端は Library の読んだものを使う(いま読み直すと、読めない一瞬に「空の wiki」の点検になる)。"""
         tree, config, now = _Sure(library), library.config, library.now
-        if self._day != (day := now.strftime("%Y-%m-%d")):  # 点検には、日時が先のことになっていないかも入っている
+        if self._day != (day := f"{now:%Y-%m-%d} {config}"):  # 設定が変わっても、初めから。 点検には、日時が先のことになっていないかも入っている
             self._kept, self._day = {}, day
 
         def page(path: str, text: str) -> list[check.Finding]:

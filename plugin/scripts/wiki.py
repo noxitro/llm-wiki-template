@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from llm_wiki import draft, launcher, report, save, search  # noqa: E402
+from llm_wiki import draft, launcher, report, save, search, setup  # noqa: E402
 from llm_wiki.common import WikiError, page_path, plain_failures, short, unmangle  # noqa: E402
 from llm_wiki.output import emit, setup_streams  # noqa: E402
 from llm_wiki.session import Session  # noqa: E402
@@ -49,11 +49,17 @@ def stdin_lines() -> list[str]:
 READS = ("search", "show", "list", "maintain", "lint", "history")
 
 
-def open_session(command: str, part: int = 1) -> Session:
+# AI が自分から使うことのあるコマンド。使わないと決めたフォルダでは、`--asked` が無ければ止まる
+UNASKED = ("search", "show", "guide", "save")
+
+
+def open_session(args: argparse.Namespace) -> Session:
+    command, part = args.command, args.part
     # 探す・読むは待たせない(少し前に取り込んでいれば、それを使う)。ほかは、いつも最新から始める。
     # 審査は手元の分だけを読む(送り直しの知らせが、審査役にだけ出て、書いた AI に届かなくなるため)
     # 続きの部も手元の分だけを読み、初めの部と同じものを見せる(間にほかの人が書くと、行がずれて、どの部にも出ない行ができる)
-    return Session(latest=command not in ("search", "show", "guide", "status", "packet"), local=command == "packet" or command in READS and part > 1)
+    return Session(latest=command not in ("search", "show", "guide", "status", "packet"), local=command == "packet" or command in READS and part > 1,
+                   url=setup.named_wiki(setup.load_person(), args.wiki) if args.wiki else "", asked=args.asked or command not in UNASKED)
 
 
 def browse(args: argparse.Namespace) -> str:
@@ -69,7 +75,7 @@ def browse(args: argparse.Namespace) -> str:
             raise WikiError(reason)
         return reason
     try:
-        session = Session(local=True)
+        session = Session(local=True, url=setup.named_wiki(setup.load_person(), args.wiki) if args.wiki else "")
     except WikiError as e:
         if args.clicked and e.state == "not_set_up":
             raise WikiError("この PC では、まだ、使う wiki を決めていません。AI に「wiki のセットアップをして」と頼んでください。") from e
@@ -78,6 +84,16 @@ def browse(args: argparse.Namespace) -> str:
     text = process.show(place + (f"page/{quote(short(page_path(args.page)))}" if args.page else ""), browser=not args.no_open)
     launcher.prepare()
     return text if args.clicked else f"{text}\n{launcher.hint()}"
+
+
+def settings_page(args: argparse.Namespace) -> str:
+    """人ごとの設定を変える画面。"""
+    from llm_wiki.browse import process, server
+    if reason := process.elsewhere():
+        if args.panel:
+            raise WikiError(reason)
+        return f"{reason}。設定は、`wiki_admin.py settings` でも変えられる"
+    return process.panel() if args.panel else process.show(server.PANEL, browser=not args.no_open)
 
 
 def run(session: Session, args: argparse.Namespace) -> str:
@@ -91,14 +107,14 @@ def run(session: Session, args: argparse.Namespace) -> str:
     if args.command == "show":
         return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages)
     if args.command == "guide":
-        return report.guide(session, args.name)
+        return report.guide(session, args.name, args.asked)
     if args.command == "status":
         return report.status(session)
     if args.command == "save":
         if args.review and args.file:  # 黙って無視すると、直しも公開したつもりになる
             raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
         text = None if args.review else draft.decode(read_file(args.file) if args.file else read_stdin(optional=bool(args.id)))
-        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer)
+        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later)
         # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む
         args.again = f"save --id {reply.draft.id}" if reply.draft else ""
         return reply.render()
@@ -124,6 +140,8 @@ def parser() -> argparse.ArgumentParser:
     def add(name: str, text: str) -> argparse.ArgumentParser:
         sub = subs.add_parser(name, help=text, description=text)
         sub.add_argument("--part", type=int, default=1, help="長い出力の何番目を読むか")
+        sub.add_argument("--wiki", default="", help="登録した wiki が 2 つ以上あるときに、このフォルダの設定と違う方を使う(URL かリポジトリの名前)")
+        sub.add_argument("--asked", action="store_true", help="人に頼まれて使う(使わないと決めたフォルダや、頼んだときだけ書く設定でも動かす)")
         return sub
 
     p = add("search", "ページを探す")
@@ -141,6 +159,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--maintain", action="store_true", help="見直しの作業として書く")
     p.add_argument("--review", default="", help="審査に合格したときの合い言葉")
     p.add_argument("--reviewer", default="", help="審査した AI。<ハーネス>/<モデル>")
+    p.add_argument("--pick", nargs="*", metavar="パス", help="人が選んだ新しいページ。選ばれなかった分は取り消す")
+    p.add_argument("--later", action="store_true", help="人が答えられないので、新しいページを候補として残す")
     p = add("packet", "審査する中身を読む")
     p.add_argument("id")
     p = add("discard", "書きかけの下書きを消す")
@@ -157,6 +177,9 @@ def parser() -> argparse.ArgumentParser:
     p = add("history", "だれが何を書いたかの履歴")
     p.add_argument("page", nargs="?")
     p.add_argument("--count", type=int, default=20)
+    p = add("settings", "人が設定(書き方・使う所・フォルダごとの wiki)を変える画面を開く")
+    p.add_argument("--no-open", action="store_true", help="ブラウザを開かず、URL だけを出す")
+    p.add_argument("--panel", action="store_true", help=argparse.SUPPRESS)
     p = add("browse", "人がブラウザで読むための画面を開く")
     p.add_argument("page", nargs="?", default="", help="最初に開くページ(省くと、入口)")
     p.add_argument("--no-open", action="store_true", help="ブラウザを開かず、URL だけを出す")
@@ -172,7 +195,9 @@ def keep_words(argv: list[str]) -> list[str]:
         return argv
     options, words, rest = [], [], iter(argv[1:])
     for arg in rest:
-        if re.match(r"--(?:top|part)(?:=|$)", arg):
+        if arg == "--asked":
+            options.append(arg)
+        elif re.match(r"--(?:top|part|wiki)(?:=|$)", arg):
             options += [arg, *([] if "=" in arg else [v for v in [next(rest, None)] if v is not None])]
         else:
             (options if arg in ("-h", "--help") else words).append(arg)
@@ -187,10 +212,16 @@ def main(argv: list[str] | None = None) -> int:
     launcher.remember()
     try:
         with plain_failures():
-            if args.command == "browse":
+            if args.command == "settings":
+                text = settings_page(args)
+            elif args.command == "browse":
                 text = browse(args)
             else:
-                session = open_session(args.command, args.part)
+                session = open_session(args)
+                # 使わないと決めたフォルダでは、頼まれた印が無いと、続きのコマンドも、審査する AI のコマンドも止まる
+                session.picked = (f" --wiki {args.wiki}" if args.wiki else "") + (" --asked" if args.asked and session.rule.get("off") else "")
+                if session.picked:
+                    session.notes.append(f"この後に動かすコマンドにも、`{session.picked.strip()}` を付ける")
                 text = run(session, args)
         emit(text, args.part, args.again, session.notes if session else [])
         return 0
@@ -199,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         emit("\n".join([f"state: {e.state}", "", str(e), *(["", "人に頼まれた作業でなければ、何も言わずに元の作業を続ける"] if e.state == "git_error" else [])]),
              notes=session.notes if session else [])
         # 設定が無い・直して渡し直す・もう済んでいる、は失敗ではない
-        return 0 if not getattr(args, "clicked", False) and e.state in ("not_set_up", "errors", "conflict", "stopped", "outdated", "busy", "published", "pending", "queued") else 1
+        return 0 if not getattr(args, "clicked", False) and e.state in ("not_set_up", "errors", "conflict", "stopped", "outdated", "busy", "published", "pending", "queued", "off", "rules_changed") else 1
 
 
 if __name__ == "__main__":

@@ -41,7 +41,7 @@ class Page:
         self.source = text  # None は、中身を取り寄せられなかったもの
         found = meta_of(path, text, config) if text is not None else None
         self.readable = bool(found)
-        self.meta, self.doc = found or ({**dict.fromkeys(("type", "description", "stale_after", "superseded_by", "confidence", "updated", "user", "created", "seen"), ""), "title": self.name.rsplit("/", 1)[-1],
+        self.meta, self.doc = found or ({**dict.fromkeys(("type", "description", "stale_after", "superseded_by", "confidence", "updated", "user", "created", "seen", "recheck_when"), ""), "title": self.name.rsplit("/", 1)[-1],
                                          "tags": [], "keywords": [], "authors": [], "unused": [], "contradictions": 0, "status": "unchecked"}, Doc())
         self.body = reveal(pages.clean_text(self.doc.body, text_of(self.doc.get("title"))))
         prose = pages.prose(self.body)
@@ -54,7 +54,7 @@ class Page:
         # 根拠: 名前 → (場所, 題名)
         self.sources = {i: (text_of(s.get("resource")), one_line(text_of(s.get("title")))) for s in dicts_of(self.doc.get("sources")) if (i := text_of(s.get("id")))}
         names = {text_of(e.get(X_USER)).lower(): one_line(text_of(e.get(X_USER))) for e in dicts_of(self.doc.get("verified"))}
-        self.checkers = sorted(names[user] for user in pages.confirmed(self.doc))
+        self.checkers = sorted(names[user] for user in pages.confirmed(self.doc, config))
 
     @property
     def deprecated(self) -> bool:
@@ -77,12 +77,12 @@ class Library:
         """tell には、読み終えたページの数と、全部の数を、ときどき渡す。"""
         self.session = session
         self.repo = session.repo
-        self.config = session.config
         self.now = session.now
         self.tree = session.open()
+        self.config = session.config  # その wiki だけの設定は、開いてから重なる
         old = before.pages if before else {}
         paths = self.tree.pages()
-        kept = {p: old[p] for p in paths if p in old and old[p].oid == self.tree.oids[p] and old[p].source is not None}
+        kept = {p: old[p] for p in paths if p in old and old[p].oid == self.tree.oids[p] and old[p].source is not None and before.config == self.config}
         texts = self.tree.read_many(p for p in paths if p not in kept)
         self.pages: dict[str, Page] = {}
         for i, p in enumerate(paths):

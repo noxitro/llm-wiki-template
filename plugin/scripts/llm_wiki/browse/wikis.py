@@ -15,7 +15,7 @@ import traceback
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from .. import setup
+from .. import settings, setup
 from ..common import CONFIDENCES, WikiError, now, read_json, write_json
 from ..publish import NOT_FETCHED, refresh_view
 from ..repo import MAIN, VIEW, Busy, Repo, file_lock, ssh_env, wiki_key
@@ -258,7 +258,7 @@ class Wiki:
         if self._all is None or self._all[0] is not library:
             session = library.session
             found = {"version": library.version, "id": self.place.id, "key": session.repo.key, "registered": session.registered, "user": session.user, "heading": library.heading, "scopes": library.scopes,
-                     "types": library.config["types"], "needed": library.config["min_verifications"], "rows": library.rows, "edges": library.edges}
+                     "types": {k: v["about"] for k, v in library.config["types"].items()}, "own": library.config["confirm_by"] == "self", "needed": library.config["min_verifications"], "rows": library.rows, "edges": library.edges}
             self._all = (library, json.dumps(found, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
         return self._all[1]
 
@@ -336,6 +336,8 @@ class Shelf:
     def answer(self, name: str, args: dict[str, list[str]]) -> object:
         if name == "start":
             return self.start()
+        if name == "settings":
+            return settings.show()
         id, _, verb = name.partition("/")
         wiki = self.wiki(id)
 

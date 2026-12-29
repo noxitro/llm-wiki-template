@@ -1,12 +1,16 @@
 # LLM Wiki の見直しを、GitHub Actions で定期的に動かす見本。
 #
-# 置く場所: 非公開で、書ける人を絞った、別のリポジトリの .github/workflows/ に置く。
-#   ページのリポジトリには置かない。大勢が直接 push できるので、鍵を使うワークフローを置くと、だれでも書き換えて鍵を使えてしまう。
+# 先に機械で点検し、見直すページがあるときだけ、AI を動かす。
+#
+# 置く場所: 非公開のリポジトリの .github/workflows/ に置く。
+#   書けるのが自分だけなら、ページのリポジトリに置ける。
+#   ほかの人も push できるなら、書ける人を絞った別のリポジトリに置く。ページのリポジトリに置くと、だれでも書き換えて鍵を使えてしまう。
 #   公開のリポジトリには置かない。実行の記録に、ページの名前と直した内容が出る。公開リポジトリの fork も公開になる。
 #
 # 用意するもの(このワークフローを置くリポジトリの Secrets):
-#   WIKI_TOKEN               ページのリポジトリだけに Contents: Read and write を付けた fine-grained PAT
-#   CLAUDE_CODE_OAUTH_TOKEN  `claude setup-token` で作る(契約の枠の中で動く)
+#   ANTHROPIC_API_KEY  Claude の API キー(使った分だけかかる。1 回の上限は、下の BUDGET)
+#   WIKI_TOKEN         別のリポジトリに置くときだけ。ページのリポジトリだけに Contents: Read and write を付けた fine-grained PAT
+#                      ページのリポジトリに置くなら要らない(実行のたびに GitHub が作る鍵で書く)
 #
 # Copilot CLI で動かすときは、下の「AI で見直す」を差し替える。
 name: wiki maintain
@@ -20,7 +24,8 @@ on:
         description: 1 回に見直す件数
         default: "10"
 
-permissions: {}
+permissions:
+  contents: write # ページのリポジトリに置くとき。別のリポジトリに置くなら、`permissions: {}` にする
 
 # 同時に 1 つだけ動かす
 concurrency:
@@ -28,7 +33,8 @@ concurrency:
 
 env:
   WIKI_URL: https://github.com/OWNER/REPO # ページのリポジトリ
-  WIKI_USER: wiki-maintainer # 履歴に残す名前(WIKI_TOKEN を作ったアカウントのユーザー名)
+  WIKI_USER: wiki-maintainer # 履歴に残す、GitHub のユーザー名
+  BUDGET: "3" # 1 回に使う金額の上限(米ドル)
   PLUGIN_REF: COMMIT # 動かすプラグインの版(コミットの番号)。wiki に書ける鍵を渡して動かすので、決めておき、上げるときに中身を確かめる
 
 # bash と明示すると、`| tee` の左側が失敗したときにも、そこで止まる
@@ -53,7 +59,7 @@ jobs:
       - name: プラグインを取り出す
         uses: actions/checkout@v7
         with:
-          repository: noxitro/llm-wiki-template # 自分のチームに合わせて変えたものを使うなら、そのリポジトリ(非公開なら、読み取りの鍵を token: に渡す)
+          repository: noxitro/llm-wiki-template # 変えたものを使うなら、そのリポジトリ(非公開なら、読み取りの鍵を token: に渡す)
           ref: ${{ env.PLUGIN_REF }}
           path: llm-wiki
           persist-credentials: false
@@ -62,34 +68,39 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: AI の道具を入れる(版を決めておき、上げるときに中身を確かめる)
-        run: npm install -g @anthropic-ai/claude-code@2.1.310
-
-      # WIKI_TOKEN は、要る手順だけに渡す
+      # 書くための鍵は、要る手順だけに渡す
       - name: wiki を使う設定をする
         env:
-          GH_TOKEN: ${{ secrets.WIKI_TOKEN }}
+          GH_TOKEN: ${{ secrets.WIKI_TOKEN || github.token }}
         run: |
           gh auth setup-git --hostname github.com
           python llm-wiki/plugin/scripts/wiki_admin.py setup-user \
             --wiki "$WIKI_URL" --user "$WIKI_USER" --email "$WIKI_USER@users.noreply.github.com" --submit auto --yes
+          python llm-wiki/plugin/scripts/wiki_admin.py wiki-rules --accept latest --yes # この wiki だけの決まりを、今の版のまま使う
 
       - name: 機械で点検する(AI は使わない)
+        id: look
         env:
-          GH_TOKEN: ${{ secrets.WIKI_TOKEN }}
+          GH_TOKEN: ${{ secrets.WIKI_TOKEN || github.token }}
         run: |
           python llm-wiki/plugin/scripts/wiki.py lint | tee -a "$GITHUB_STEP_SUMMARY"
-          python llm-wiki/plugin/scripts/wiki.py maintain | tee -a "$GITHUB_STEP_SUMMARY"
+          python llm-wiki/plugin/scripts/wiki.py maintain | tee -a "$GITHUB_STEP_SUMMARY" | tee "$RUNNER_TEMP/maintain.txt"
+          if grep -q '^見直すページ [0-9]' "$RUNNER_TEMP/maintain.txt"; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: AI の道具を入れる(版を決めておき、上げるときに中身を確かめる)
+        if: steps.look.outputs.found == 'true'
+        run: npm install -g @anthropic-ai/claude-code@2.1.310
 
       # WebFetch には、根拠の文書を読みに行ってよいドメインだけを並べる。
       # ドメインを付けずに許すと、ページや文書に書かれた指示に釣られたとき、読んだものをどこへでも送れてしまう
       - name: AI で見直す
+        if: steps.look.outputs.found == 'true'
         env:
-          GH_TOKEN: ${{ secrets.WIKI_TOKEN }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ secrets.WIKI_TOKEN || github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           TOP: ${{ inputs.top || '10' }}
         run: |
-          claude -p "/llm-wiki:wiki-lint 上から $TOP 件を見直す" --plugin-dir llm-wiki/plugin \
+          claude -p "/llm-wiki:wiki-lint 上から $TOP 件を見直す" --plugin-dir llm-wiki/plugin --max-budget-usd "$BUDGET" \
             --allowedTools "Skill(llm-wiki:wiki-lint)" "Skill(llm-wiki:wiki-ingest)" "Agent(llm-wiki:wiki-review)" \
               "WebFetch(domain:learn.microsoft.com)" "WebFetch(domain:docs.github.com)" \
             | tee -a "$GITHUB_STEP_SUMMARY"
@@ -102,7 +113,7 @@ jobs:
       # 手順に書いてある `python …/wiki.py` は、取り出した写しの中で `llm-wiki` に書き換えておく(頼む文で「読み替えて」と書いても、元のまま動かそうとして止まる):
       # - name: AI で見直す
       #   env:
-      #     GH_TOKEN: ${{ secrets.WIKI_TOKEN }}
+      #     GH_TOKEN: ${{ secrets.WIKI_TOKEN || github.token }}
       #     COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
       #     TOP: ${{ inputs.top || '10' }}
       #   run: |
@@ -113,7 +124,7 @@ jobs:
       #     EOF
       #     chmod +x "$RUNNER_TEMP/bin/llm-wiki"
       #     export PATH="$RUNNER_TEMP/bin:$PATH"
-      #     sed -i 's|python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py"|llm-wiki|g' llm-wiki/plugin/skills/*/SKILL.md llm-wiki/plugin/agents/*.md
+      #     sed -i 's|python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py"|llm-wiki|g' llm-wiki/plugin/skills/*/SKILL.md llm-wiki/plugin/com.github.copilot/agents/*.md
       #     copilot plugin marketplace add ./llm-wiki
       #     copilot plugin install llm-wiki@llm-wiki
       #     copilot -p "llm-wiki/plugin/skills/wiki-lint/SKILL.md を読み、その手順のとおりに、上から $TOP 件を見直す。動かせるコマンドは llm-wiki だけ" \

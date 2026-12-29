@@ -13,12 +13,13 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import ContextManager, Iterable
+from typing import Callable, ContextManager, Iterable
 
 from . import pages
 from .apply import TEXT_OPS, Applier, Outcome
 from .check import ERROR, IN_FUTURE, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
+from .custom import config_in
 from .frontmatter import Doc, YamlError
 from .repo import Busy, Repo, Tree, Unreadable, file_lock, is_page
 
@@ -253,6 +254,7 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
           times: dict[str, datetime] | None = None) -> tuple[Tree, Outcome, dict[str, list]]:
     """変更を tree に当てた、まだコミットしていない木を返す。deferred と loose と times は、Applier に渡す。"""
     give_up: frozenset[str] = frozenset()
+    config = config_in(tree, config)
     while True:
         trial = tree.fork()
         outcome = Applier(trial, change, config, now, deferred, give_up, lost, loose, times).run()
@@ -269,7 +271,7 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
         give_up = more
 
 
-VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "init": "始める", "purge": "消す"}
+VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "own": "設定を変える", "init": "始める", "purge": "消す"}
 
 
 def message(change: dict, outcome: Outcome) -> str:
@@ -693,3 +695,27 @@ def settle(notes: list[str], result: Result) -> None:
     """refresh の後に、全部を出し終えた。その時の、出せずに残っているという知らせは、もう古いので外す。"""
     if not result.pending:
         notes[:] = [n for n in notes if not isinstance(n, Unsent)]
+
+
+def switched(wikis: list[str], added: list[str], manual: bool, save: Callable[[], object] | None) -> list[str]:
+    """出すときの設定を変えるか、外していた wiki を登録し直す(added)と、まだ出していない書き込みがどうなるか。save は、設定を書く処理(無ければ、答えるだけ)。
+
+    「頼んだとき」に変えるなら、頼まれるまで出さない印を付けてから、設定を書く。順番が来なければ、どちらも変えない。
+    """
+    out = []
+    repos = [Repo(url) for url in wikis]
+    with contextlib.ExitStack() as locks:
+        for repo in repos if save and manual else []:
+            if repo.dir.exists():
+                locks.enter_context(repo.lock())
+        for url, repo in zip(wikis, repos):
+            outbox = Outbox(repo)
+            drafts = [c for c in outbox.load() if c.get("draft")]
+            found = [c for c in drafts if url in added or bool(c.get("held")) != manual]
+            if found:
+                out.append(f"まだ出していない書き込み {len(found)} 件({' / '.join(map(names_of, found))})は、{'頼まれるまで出さない' if manual else '次に wiki を使うときに公開する'}")
+            for change in drafts if save and manual else []:
+                outbox.save({**change, "held": True})
+        if save:
+            save()
+    return out
