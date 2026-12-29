@@ -351,6 +351,7 @@ class OpenerTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
         self.claude, self.copilot, self.mine = self.home / ".claude" / "plugins", self.home / ".copilot", self.home / ".llm-wiki"
         self.mine.mkdir()
+        (self.home / ".git").mkdir()  # 一時フォルダの上にある、この PC の人の設定を、プロジェクトの設定として拾わない
         shutil.copyfile(OPENER, self.mine / "open.pyw")
 
     def plugin(self, root: Path, version: str, browse: bool = True, orphan: bool = False) -> Path:
