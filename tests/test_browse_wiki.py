@@ -678,6 +678,13 @@ class OutageTest(_Seen):
             self.wiki._read()
         self.assertTrue(before.repo.exists())
 
+    def test_a_wiki_taken_off_is_not_copied_again(self) -> None:
+        before = self.wiki.library
+        shutil.rmtree(before.repo.dir, onerror=repo_module._force_remove)
+        with mock.patch.object(wikis, "places", return_value=[]), mock.patch.object(Repo, "_clone", side_effect=AssertionError("写しを作り直した")), self.assertRaisesRegex(WikiError, "登録を外して"):
+            self.wiki._read()
+        self.wiki._read()  # もう一度足せば、読める
+
     def test_bad_moment_is_not_remembered(self) -> None:
         """先端を読めない一瞬に作った答えを、覚えない。"""
         library, usual = self.wiki.library, Checked().look(self.wiki.library)

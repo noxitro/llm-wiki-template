@@ -514,6 +514,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
             asked: bool = False, pick: list[str] | None = None, later: str | None = None, answered: bool = False, declared: bool = False) -> Reply:
     """asked: 人に頼まれた。pick: 人が選んだ新しいページ(空なら、どれも選ばなかった)。later: 人が答えられないので、答えをもらうまで残す(中身は、次に聞く、迷った所。無ければ空)。answered: 迷った所の答えをもらった。declared: 人が見ていない実行だという、AI の申告。"""
     session.require_writable()
+    session.require_permission()
     if session.write == "ask" and not (asked or maintain or draft_id):
         raise WikiError(ONLY_ASKED, state="off")
     if (pick is not None or answered) and not draft_id:

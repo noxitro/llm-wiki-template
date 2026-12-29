@@ -11,7 +11,7 @@ from unittest import mock
 from helpers import PLUGIN, ROOT
 import wiki
 import wiki_admin
-from llm_wiki import check, common, draft, report
+from llm_wiki import check, common, draft, report, save, setup
 from llm_wiki.common import FORMAT, load_config
 from llm_wiki.draft import parse
 from llm_wiki.frontmatter import Doc
@@ -106,6 +106,16 @@ class RuleTest(unittest.TestCase):
             self.assertIn(f"`{state}`", ingest)
         self.assertIn("`more`", schema)
 
+    def test_every_state_is_explained_to_people(self) -> None:
+        """人が読む表は README に 1 つだけ。AI がすることの表と、失敗にしない返事の一覧に出るものが、全部ある。"""
+        entry, table = read(PLUGIN / "scripts" / "wiki.py"), read(ROOT / "README.md").split("### `state` の意味")[1].split("\n### ")[0]
+        fine = re.findall(r'"(\w+)"', re.search(r"e\.state in \(([^)]+)\)", entry)[1])
+        rows = read(PLUGIN / "rules" / "ingest.md").split("| `state` |")[1].split("\n\n")[0]
+        told = {s for row in rows.splitlines()[2:] for s in re.findall(r"`(\w+)`", row.split("|")[1])}
+        self.assertLessEqual({"rewritten", "stopped", "off"}, set(fine) & told)
+        for state in {*fine, *told}:
+            self.assertIn(f"| `{state}` |", table)
+
     def test_maintenance_reasons_match(self) -> None:
         table = read(PLUGIN / "rules" / "maintain.md")
         for reason in ("点検のエラー", "審査を通らずに入った", "最近入ったページの抜き取り", "使われていない根拠", "矛盾", "期限切れ", "下書きのまま", "同じ話題", "ページの形になっていない", "人に聞くことが残っている", "広すぎるタグ", "鍵か個人の情報らしいもの"):
@@ -173,6 +183,27 @@ class PackageTest(unittest.TestCase):
         for path in (ROOT / "README.md", ROOT / "AGENTS.md"):
             for target in re.findall(r"\]\((?!https?:|#)([^)\s]+)\)", re.sub(r"```.*?```", "", read(path), flags=re.DOTALL)):
                 self.assertTrue((path.parent / target).exists(), f"{path.name}: {target}")
+
+    def test_headings_we_point_to_exist(self) -> None:
+        text = re.sub(r"^```.*?^```", "", read(ROOT / "README.md"), flags=re.DOTALL | re.MULTILINE)
+        there = {re.sub(r"[^\w\- ]", "", h).strip().lower().replace(" ", "-") for h in re.findall(r"^#+ (.+)$", text, re.MULTILINE)}
+        for target in re.findall(r"\]\(#([^)\s]+)\)", text):
+            self.assertIn(target, there)
+
+    def test_what_we_leave_on_the_pc_is_told(self) -> None:
+        leaving = read(ROOT / "README.md").split("\n## やめ方\n")[1].split("\n## ")[0]
+        for name in (setup.PROJECT_FILE, setup.CLAUDE_GUIDE, setup.COPILOT_GUIDE, "~/.claude/rules/llm-wiki.md", "~/.copilot/instructions/llm-wiki.instructions.md", ".llm-wiki.json.bak", "claude plugin uninstall"):
+            self.assertIn(f"{name}", leaving)
+        limits = read(ROOT / "README.md")
+        self.assertIn(f"審査は {load_config()['max_reviews']} 回、直しは {save.MAX_TRIES} 回で止まり", limits)
+
+    def test_the_page_repository_is_described_as_it_is(self) -> None:
+        text = read(PLUGIN / "page-repo" / "README.md")
+        places = re.findall(r"^\| `([^`]+)` \|", text, re.MULTILINE)
+        self.assertTrue(places)
+        for place in places:
+            self.assertTrue(place.startswith((".github/", "wiki/")), place)  # main に置いてよい場所(check_tree)
+        self.assertIn("履歴を書き直したりしないでください", text)
 
     def test_no_old_words(self) -> None:
         for path in TEXTS:

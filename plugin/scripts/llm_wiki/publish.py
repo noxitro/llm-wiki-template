@@ -20,7 +20,7 @@ from .apply import TEXT_OPS, Applier, Outcome, load, text_mark
 from .check import ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
 from .frontmatter import Doc, YamlError, strings_of
-from .repo import Busy, Repo, Tree, Unreadable, file_lock, is_page
+from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
 RETRY_SECONDS = 120
@@ -709,7 +709,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
     latest なら、少し前に取り込んだばかりでも、もう一度取り込む。できなければ、いつも知らせる。
     """
     repo.ensure_clone()
-    rest = ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest else []
+    rest = ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest and not repo.rewritten() else []
     if _offline(repo):
         return rest
     # つながるのに出せなかった直後は、出すのだけを休む。取り込みまで休むと、古い中身で答えたり、同じ話題のページを重ねて書いたりする
@@ -733,7 +733,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
                 if problem:  # 取り込めたときも、出すのを休んでいる間なら、その残りは変えない
                     repo.update_state(retry_after=time.time() + RETRY_SECONDS)
                 refresh_view(repo, config, now)
-            if problem:
+            if problem and problem != REWRITTEN:  # 書き直されていることは、答えの先頭に、いつも出る(report.with_heading)
                 notes.append(f"最新を取り込めないので、手元にある分で答える: {problem.splitlines()[-1]}")
     except Busy:
         notes += ["この PC で、ほかの AI が書いているので、最新を取り込まずに、手元にある分を読んだ"] if latest else []

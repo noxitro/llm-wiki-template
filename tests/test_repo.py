@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.server
 import os
 import re
 import shutil
@@ -13,7 +14,7 @@ from unittest import mock
 
 from helpers import WikiTest, evidence, git, page, repo_module, swapped
 from llm_wiki.common import WikiError, write_json
-from llm_wiki.repo import VIEW, Busy, Done, GitError, Repo, Tree, Unreadable, check_url, file_lock, run_git, ssh_env, wiki_key
+from llm_wiki.repo import EMPTIED, REWRITTEN, VIEW, Busy, Done, GitError, Repo, Tree, Unreadable, check_url, file_lock, open_to_all, run_git, ssh_env, wiki_key
 
 ME = ("alice", "alice@example.com")
 
@@ -187,16 +188,13 @@ class RepoTest(WikiTest):
         self.assertIn("?" + tree.oids["wiki/raw/2026/12/22/e-1.md"], missing)
         self.assertEqual(tree.read_many(p for p in tree.paths() if "/raw/" in p), {"wiki/raw/2026/12/22/e-1.md": "根拠\n", "wiki/raw/2026/12/22/e-2.md": "2\n", "wiki/raw/2026/12/22/e-3.md": "3\n"})
 
-    def test_follows_a_renamed_branch_and_a_rewritten_history(self) -> None:
+    def test_follows_a_renamed_branch(self) -> None:
         repo = self.repo()
         git("branch", "-m", "main", "trunk", cwd=self.world.remote)
         self.assertIsNone(repo.sync())
         self.assertEqual(repo.branch, "trunk")
         self.assertIsNone(repo.push(self.put(repo, {"wiki/common/a.md": "a"}).commit))
         self.assertEqual(git("branch", "--format=%(refname:short)", cwd=self.world.remote), "trunk")
-        git("update-ref", "refs/heads/trunk", "trunk~1", cwd=self.world.remote)
-        self.assertIsNone(repo.sync())
-        self.assertEqual(repo.tip(), git("rev-parse", "trunk", cwd=self.world.remote))
 
     def test_a_rename_just_before_a_push_makes_no_old_branch(self) -> None:
         repo = self.repo()
@@ -218,8 +216,12 @@ class RepoTest(WikiTest):
         repo = self.repo()
         self.assertIsNone(repo.push(self.put(repo, {"wiki/common/old.md": "捨てる文"}).commit))
         self.world.make_remote()
+        self.assertEqual((repo.sync(), repo.rewritten()), (REWRITTEN, EMPTIED))
+        self.assertEqual(Tree(repo, repo.tip()).read("wiki/common/old.md"), "捨てる文", "合わせるまでは、前の分を読める")
+        self.assertIsNone(repo.follow(EMPTIED))
         self.assertIsNone(repo.sync())
         self.assertIsNone(repo.tip())
+        self.assertFalse(repo.unsure())
         self.assertIsNone(repo.push(self.put(repo, {"wiki/common/new.md": "n"}).commit))
         self.assertEqual((self.world.files(), self.world.commits()), (["wiki/common/new.md"], 1))
 
@@ -382,7 +384,7 @@ class RepoTest(WikiTest):
         repo, git_, clone, made = self.repo(), Repo.git, Repo._clone, []
         tree = self.put(repo, {"wiki/common/a.md": "a"})
         with (mock.patch.object(Repo, "git", lambda r, *args, **kwargs: Done(128, b"", b"fatal: bad object") if args[0] == "merge-base" and not made else git_(r, *args, **kwargs)),
-              mock.patch.object(Repo, "_clone", lambda r: made.append(clone(r)))):
+              mock.patch.object(Repo, "_clone", lambda r, agreed=None: made.append(clone(r, agreed)))):
             self.assertRegex(repo.push(tree.commit), r"\[rejected\]")
             self.assertIsNone(repo.push(self.put(repo, {"wiki/common/a.md": "a"}).commit))
         self.assertEqual(len(made), 1)
@@ -562,6 +564,236 @@ class RepoTest(WikiTest):
         repo = self.repo()
         with swapped(GIT_DIR=str(self.world.dir), GIT_INDEX_FILE=os.devnull):
             self.assertTrue(repo.tip())
+
+
+class RewrittenTest(WikiTest):
+    """main の履歴が書き直されていたら、取り込まずに止まり、人が認めた番号にだけ合わせる。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = self.on("a")
+        for name in ("one", "two"):
+            tree = Tree(self.repo, self.repo.tip())
+            tree.write(f"wiki/common/{name}.md", name)
+            tree.save("x", ME)
+            self.assertIsNone(self.repo.push(tree.commit))
+        self.old = self.repo.tip()
+
+    def on(self, name: str) -> Repo:
+        with swapped(LLM_WIKI_HOME=str(self.world.dir / f"repo-{name}")):
+            repo = Repo(self.world.url)
+        repo.ensure_clone()
+        return repo
+
+    def set_main(self, commit: str) -> None:
+        git("update-ref", "refs/heads/main", commit, cwd=self.world.remote)
+
+    def assertHalted(self, repo: Repo, there: str) -> None:
+        self.assertEqual(repo.sync(), REWRITTEN)
+        self.assertEqual((repo.rewritten(), repo.tip()), (there, self.old))
+        self.assertEqual(Tree(repo, repo.tip()).read("wiki/common/two.md"), "two")
+
+    def test_stops_and_is_released_when_it_is_put_back(self) -> None:
+        for what, make in (("前のコミットに戻された", lambda: self.set_main(f"{self.old}~1")), ("途中から書き直された", lambda: self.world.rewrite({"wiki/common/x.md": "x"}, back=f"{self.old}~1")),
+                           ("つながりの無い履歴に替わった", lambda: self.world.rewrite({"wiki/common/x.md": "x"}))):
+            with self.subTest(what):
+                make()
+                there = git("rev-parse", "main", cwd=self.world.remote)
+                self.assertHalted(self.repo, there)
+                with mock.patch.object(Repo, "_fetch", side_effect=AssertionError("同じものを、もう一度取り寄せた")):
+                    self.assertHalted(self.repo, there)
+                self.set_main(self.old)
+                self.assertIsNone(self.repo.sync())
+                self.assertEqual((self.repo.rewritten(), self.repo.tip()), ("", self.old))
+        self.assertIsNone(self.on("b").sync(), "初めて取り込む PC は、比べる相手が無いので止まらない")
+
+    def test_more_commits_do_not_stop_it(self) -> None:
+        self.world.seed({"wiki/common/three.md": "3"})
+        git("branch", "trunk", cwd=self.world.remote)
+        self.world.seed({"wiki/common/four.md": "4"})
+        self.assertIsNone(self.repo.sync())
+        git("update-ref", "refs/heads/trunk", "main", cwd=self.world.remote)
+        git("symbolic-ref", "HEAD", "refs/heads/trunk", cwd=self.world.remote)
+        self.assertIsNone(self.repo.sync(), "続きのあるブランチへの切り替えは、書き直しではない")
+        self.assertEqual((self.repo.branch, self.repo.rewritten()), ("trunk", ""))
+
+    def test_a_default_branch_with_no_connection(self) -> None:
+        """既定のブランチを、つながりの無いブランチに替えたときも同じ。出す先の名前は、合わせるまで前のまま。"""
+        there = self.world.rewrite({"wiki/common/x.md": "x"})
+        git("update-ref", "refs/heads/other", there, cwd=self.world.remote)
+        self.set_main(self.old)
+        git("symbolic-ref", "HEAD", "refs/heads/other", cwd=self.world.remote)
+        self.assertHalted(self.repo, there)
+        self.assertEqual(self.repo.branch, "main")
+        self.assertIsNone(self.repo.follow(there))
+        self.assertEqual((self.repo.branch, self.repo.tip()), ("other", there))
+
+    def test_a_copy_made_again_is_compared_too(self) -> None:
+        """写しが壊れていて作り直すときも、写しだけを消した後も、黙って新しい履歴にしない。"""
+        there = self.world.rewrite({"wiki/common/x.md": "x"})
+        with mock.patch.object(Repo, "torn", return_value=True):
+            self.assertEqual(self.repo.sync(), REWRITTEN)
+        self.assertHalted(self.repo, there)
+        shutil.rmtree(self.repo.git_dir, onerror=repo_module._force_remove)
+        for seen in ("", there):  # 初めて気づくときと、もう気づいているとき
+            self.repo.update_state(rewritten=seen)
+            with self.assertRaises(WikiError) as e:
+                self.repo.ensure_clone()
+            self.assertEqual((e.exception.state, self.repo.rewritten(), self.repo.exists()), ("rewritten", there, False))
+        self.assertIsNone(self.repo.follow(there), "写しが無くても、合わせられる")
+        self.assertEqual((self.repo.tip(), self.repo.rewritten()), (there, ""))
+
+    def test_the_mark_that_moved_ahead_is_noticed(self) -> None:
+        """先端の印だけが新しい履歴に進んでいても、最後に取り込んだ番号と比べる。"""
+        there = self.world.rewrite({"wiki/common/x.md": "x"})
+        self.repo.git("fetch", "--quiet", "origin", "+HEAD:refs/llm-wiki/main")
+        self.assertEqual((self.repo.sync(), self.repo.rewritten()), (REWRITTEN, there))
+
+    def test_the_rules_still_follow(self) -> None:
+        self.world.rules({"rules/common.md": "- 1\n"})
+        self.assertIsNone(self.repo.sync())
+        self.world.rewrite({"wiki/common/x.md": "x"})
+        new = self.world.rules({"rules/common.md": "- 2\n"}, afresh=True)
+        self.assertEqual((self.repo.sync(), self.repo.rules_tip()), (REWRITTEN, new))
+        self.set_main(self.old)
+        self.world.rules({"rules/common.md": "- 3\n"}, afresh=True)
+        self.assertIsNone(self.repo.sync(), "rules だけの書き直しでは止まらない")
+
+    def test_follows_only_what_was_shown(self) -> None:
+        first = self.world.rewrite({"wiki/common/x.md": "x"})
+        self.assertHalted(self.repo, first)
+        write_json(self.repo.dir / "search-9.sqlite", {})
+        second = self.world.rewrite({"wiki/common/y.md": "y"}, back=first)  # 見せた後に、書き足された
+        with self.assertRaises(WikiError) as e:
+            self.repo.follow(first)
+        self.assertEqual((e.exception.state, self.repo.rewritten(), self.repo.tip()), ("conflict", second, self.old))
+        with mock.patch.object(repo_module, "_continues", return_value=False), mock.patch.object(repo_module, "_rename", side_effect=OSError("使用中")):
+            self.assertIn("使用中", self.repo.follow(second))
+        self.assertEqual((self.repo.rewritten(), self.repo.tip()), (second, self.old), "途中で失敗しても、前の写しが残る")
+        self.assertIsNone(self.repo.follow(second))
+        self.assertEqual((self.repo.rewritten(), self.repo.tip(), self.repo.sync()), ("", second, None))
+        self.assertFalse((self.repo.dir / "search-9.sqlite").exists())
+        self.assertTrue(self.repo.git("cat-file", "-e", self.old, env={"GIT_NO_LAZY_FETCH": "1"}, check=False).code, "前の履歴は、この PC の写しにも残らない")
+
+    def test_nothing_changes_when_it_cannot_connect(self) -> None:
+        there = self.world.rewrite({"wiki/common/x.md": "x"})
+        self.assertHalted(self.repo, there)
+        away = self.world.remote.with_name("away.git")
+        os.rename(self.world.remote, away)
+        self.assertNotIn(self.repo.follow(there), (None, REWRITTEN))
+        self.assertEqual((self.repo.rewritten(), self.repo.tip()), (there, self.old))
+        os.rename(away, self.world.remote)
+        self.set_main(self.old)
+        self.assertIsNone(self.repo.follow(there), "元に戻っていれば、合わせずに解ける")
+        self.assertEqual((self.repo.rewritten(), self.repo.tip()), ("", self.old))
+
+
+class PermissionTest(WikiTest):
+    """下書きと審査に手間をかける前に、書く権限があるかを確かめる。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        with swapped(LLM_WIKI_HOME=str(self.world.dir / "repo-a")):
+            self.repo = Repo(self.world.url)
+        self.repo.ensure_clone()
+
+    @staticmethod
+    def said(code: int, text: str) -> object:
+        return mock.patch.object(Repo, "_send", return_value=Done(code, b"", text.encode()))
+
+    def test_only_a_clear_refusal_counts(self) -> None:
+        for text in ("remote: Permission to acme/team-wiki.git denied to mio.\nfatal: unable to access 'https://github.com/acme/team-wiki/': The requested URL returned error: 403",
+                     "ERROR: Permission to acme/team-wiki.git denied to mio.\nfatal: Could not read from remote repository.", "remote: Write access to repository not granted.\nfatal: unable to access 'x': The requested URL returned error: 403",
+                     "fatal: could not read Username for 'https://github.com': terminal prompts disabled", "remote: This repository was archived so it is read-only.\nfatal: unable to access 'x': The requested URL returned error: 403",
+                     "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."):
+            with self.subTest(text), self.said(128, text):
+                self.assertTrue(self.repo.unwritable())
+                with mock.patch.object(Repo, "reachable", return_value=False):
+                    self.assertEqual(self.repo.unwritable(), "", "つながらないだけかもしれない")
+        for text in ("fatal: unable to access 'x': Could not resolve host: github.com", "fatal: the remote end hung up unexpectedly", "fatal: unable to access 'x': The requested URL returned error: 503"):
+            with self.subTest(text), self.said(128, text):
+                self.assertEqual(self.repo.unwritable(), "")
+        with mock.patch.object(Repo, "_send", side_effect=GitError(("push",), -1, "30 秒待っても終わらなかった")):
+            self.assertEqual(self.repo.unwritable(), "")
+        self.assertNotIn("writable", self.repo.state(), "書けると分かったときだけ覚える")
+
+    def test_nothing_is_sent_and_the_answer_is_kept(self) -> None:
+        before = git("for-each-ref", cwd=self.world.remote)
+        self.assertEqual(self.repo.unwritable(), "")
+        self.assertEqual(git("for-each-ref", cwd=self.world.remote), before)
+        with mock.patch.object(Repo, "_send", side_effect=AssertionError("もう一度確かめた")):
+            self.assertEqual(self.repo.unwritable(), "")
+        self.repo.update_state(writable={**self.repo.state()["writable"], "at": time.time() - repo_module.WRITABLE_SECONDS - 1})
+        with self.said(128, "ERROR: Permission to a/b denied to mio."):
+            self.assertTrue(self.repo.unwritable(), "日がたてば、確かめ直す")
+
+    def test_a_tip_that_is_behind_is_not_a_refusal(self) -> None:
+        self.world.seed({"wiki/common/a.md": "a"})
+        self.assertEqual(self.repo.unwritable(), "")
+        self.assertIn("writable", self.repo.state())
+
+    def test_not_kept_while_someone_writes(self) -> None:
+        with file_lock(self.repo.dir / "lock", 1):
+            self.assertEqual(self.repo.unwritable(), "")
+        self.assertNotIn("writable", self.repo.state())
+
+    def test_a_push_tells_it_too(self) -> None:
+        tree = Tree(self.repo, self.repo.tip())
+        tree.write("wiki/common/a.md", "a")
+        tree.save("x", ME)
+        self.assertEqual(self.repo.push(tree.commit), None)
+        self.assertIn("writable", self.repo.state())
+        tree.write("wiki/common/a.md", "b")
+        tree.save("x", ME)
+        with self.said(128, "ERROR: Permission to a/b denied to mio."):
+            self.assertIn("denied", self.repo.push(tree.commit))
+        self.assertIsNone(self.repo.state()["writable"])
+
+    def test_the_real_refusal_of_a_server(self) -> None:
+        """受け取る側のプログラムが、始まる前に断ったとき(git の終わり方が、思っているとおりか)。"""
+        self.repo.git("config", "remote.origin.receivepack", "echo 'ERROR: Permission to a/b denied to mio.' >&2; false")
+        self.assertIn("denied to mio", self.repo.unwritable())
+
+
+class OpenTest(unittest.TestCase):
+    """ログインしなくても読めるリポジトリかを、この PC の中のサーバーで試す。"""
+
+    def setUp(self) -> None:
+        seen = self.seen = []
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                seen.append((self.path, dict(self.headers)))
+                code, kind = {"open": (200, "application/x-git-upload-pack-advertisement"), "page": (200, "text/html")}.get(name := self.path.split("/")[1], (int(name) if name.isdigit() else 500, "text/plain"))
+                self.send_response(code)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_: object) -> None:
+                pass
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Answer)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.at = f"http://127.0.0.1:{self.server.server_port}"
+
+    def test_the_answer_of_the_server(self) -> None:
+        for name, want in (("open", True), ("401", False), ("404", False), ("403", None), ("429", None), ("500", None), ("page", None)):
+            with self.subTest(name):
+                self.assertIs(open_to_all(f"{self.at}/{name}/wiki.git"), want)
+        self.assertEqual(self.seen[0][0], "/open/wiki.git/info/refs?service=git-upload-pack")
+        self.assertFalse([h for _, h in self.seen if "Authorization" in h])
+        self.server.shutdown()
+        self.server.server_close()
+        self.assertIsNone(open_to_all(f"{self.at}/open/wiki.git"))
+
+    def test_the_place_to_ask(self) -> None:
+        for url, want in (("https://h/a/b.git", "https://h/a/b.git"), ("https://h/a/b/", "https://h/a/b"), ("ssh://git@h:22/a/b", "https://h/a/b"), ("git@h:a/b.git", "https://h/a/b.git"), ("file:///x/y", ""), ("C:/x/y", ""), ("/x/y", "")):
+            with self.subTest(url):
+                self.assertEqual(repo_module._https(url), want)
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("つないだ")):
+            self.assertIsNone(open_to_all("file:///x/y"))
 
 
 class PushTest(WikiTest):

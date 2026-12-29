@@ -51,7 +51,7 @@ const load = async ($: EngineInterface): Promise<void> => {
 }
 
 /** 選んだら、その場で書く。ためてあった書き込みが公開されるときだけ、先に確かめる。 */
-async function change($: EngineInterface, set: WikiChange, sure = false): Promise<void> {
+async function change($: EngineInterface, set: WikiChange, sure = false, done = set.everywhere === undefined ? '保存しました。' : '保存しました。AI への案内は、次に始めるセッションから効きます。'): Promise<void> {
   const now = await read($, shown)
   if (!now) return
   const send = (yes: boolean) => call($, ['--file', '-', '--mark', now.mark, ...(yes ? ['--yes'] : [])], JSON.stringify(set))
@@ -65,7 +65,7 @@ async function change($: EngineInterface, set: WikiChange, sure = false): Promis
     }
     const after = await send(true)
     await update($, shown, () => after)
-    await update($, said, () => ['保存しました。次に始めるセッションから効きます。', ...(after.kept ?? []).map(line => `${line}。`)].join(''))
+    await update($, said, () => [done, ...(after.kept ?? []).map(line => `${line}。`)].join(''))
   } catch (error) {
     await load($)
     await update($, said, () => String((error as Error).message))
@@ -86,7 +86,7 @@ async function act($: EngineInterface, doing: string, work: () => Promise<string
   return done
 }
 
-const UNREAD = { started: false, unread: true, scopes: [], shut: [], rules: null, waiting: false }
+const UNREAD = { started: false, unread: true, scopes: [], shut: [], rules: null, waiting: false, rewritten: null, public: '' }
 
 const scopeName = (state: WikiState | undefined, name: string): string => state?.shut.includes(name) ? `${name}(使わない)` : name
 
@@ -96,7 +96,7 @@ async function check($: EngineInterface, wikis: string[]): Promise<void> {
   await update($, states, () => found)
   const folder = await $.session.cwd()
   const here = folder ? await ask<WikiProject>($, { do: 'project', folder }).catch(() => null) : null
-  await update($, project, () => here && (here.foreign ? { ...here, was: here.wiki, wiki: '', scope: '' } : { ...here, wiki: here.wiki || wikis[0] || '' }))
+  await update($, project, () => here && (here.foreign ? { ...here, was: here.wiki, wiki: '', scope: '' } : { ...here, old: true, wiki: here.wiki || wikis[0] || '' }))
 }
 
 const CONFIRM = 'ページが確定になる条件'
@@ -199,10 +199,10 @@ export const register: Register = on => {
       return <Select key={key} label={label} options={options} value={value} onSelect={onSelect} />
     }
     const named = (rows: string[][]) => rows.map(([value = '', label = '']) => ({ value, label }))
-    const choice = (name: 'write' | 'everywhere' | 'submit', title: string, value: string, set: (value: string) => WikiChange) => (
+    const choice = (name: 'write' | 'everywhere' | 'submit', title: string, value: string, set: (value: string) => WikiChange, rows = now.choices[name]) => (
       <Box flexDirection="column">
-        {Pick(name, title, named(now.choices[name]), value, picked => change($, set(picked)))}
-        <Text dimColor>{now.choices[name].find(([v]) => v === value)?.[2] ?? ''}</Text>
+        {Pick(name, title, named(rows).map(one => ({ ...one, value: one.value || '-' })), value || '-', picked => change($, set(picked === '-' ? '' : picked)))}
+        <Text dimColor>{rows.find(([v]) => v === value)?.[2] ?? ''}</Text>
       </Box>
     )
     const wikis = now.wikis.map(url => ({ value: url, label: now.names[url] ?? url }))
@@ -285,19 +285,24 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text>{now.names[one.wiki] ?? one.wiki}</Text>
         {one.problem !== '' && <Text color="warning">{one.unread ? one.problem : `最新を取り込めないので、手元の分で見せています(${one.problem})。`}</Text>}
+        {one.public !== '' && <Text color="warning">{one.public}</Text>}
+        {one.rewritten && <Box flexDirection="column">
+          <Text color="warning">リポジトリの main の履歴が、書き直されています。取り込まずに止めてあり、読めるのは、この PC にある前の分だけです。書くのも止めてあります。何が無くなるかを見て、新しい履歴に合わせるかを決めるのは、ブラウザで開いた設定の画面で行います。</Text>
+          <Box><Button key={`history ${one.wiki}`} onPress={() => wide($)}>ブラウザで確かめる</Button></Box>
+        </Box>}
         {one.waiting && <Text color="warning">最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。</Text>}
-        {one.unread ? null : one.started ? <Text dimColor>{`scope: ${one.scopes.map(name => scopeName(one, name)).join('、')}`}</Text> : <Box flexDirection="column">
+        {one.unread ? null : one.started ? <Text dimColor>{`scope: ${one.scopes.map(name => scopeName(one, name)).join('、')}`}</Text> : one.rewritten ? null : <Box flexDirection="column">
           <Text>このリポジトリは、まだ空です。確定の条件を選んで、最初の中身を入れると、書き始められます。</Text>
           {Pick(`init by ${one.wiki}`, CONFIRM, [...(words[`init ${one.wiki}`] ? [] : [{ value: '-', label: '選んでください' }]), ...named(now.choices.confirm_by)], words[`init ${one.wiki}`] || '-', by => type({ [`init ${one.wiki}`]: by === '-' ? '' : by }))}
           <Text dimColor>{hint(words[`init ${one.wiki}`] ?? '')}</Text>
           <Box><Button key={`init ${one.wiki}`} onPress={() => alter($, '入れています…', '最初の中身を入れました。', { do: 'init', wiki: one.wiki, confirm_by: words[`init ${one.wiki}`] ?? '' })}>最初の中身を入れる</Button></Box>
         </Box>}
-        {one.rules && confirm(one.wiki, one.rules)}
-        {one.rules && policy(one, one.rules)}
+        {one.rules && !one.rewritten && confirm(one.wiki, one.rules)}
+        {one.rules && !one.rewritten && policy(one, one.rules)}
       </Box>
     )
     const mine = found.find(one => one.wiki === plan?.wiki)
-    const set = (part: Partial<WikiProject>) => update($, project, now => now && { ...now, ...part, changed: [] })
+    const set = (part: Partial<WikiProject>) => update($, project, now => now && { ...now, ...part, changed: [], exposed: '' })
     return (
       <Box flexDirection="column" gap={1}>
         <Box><Button key="browse" onPress={() => browse($)}>wiki をブラウザで開く</Button></Box>
@@ -309,8 +314,12 @@ export const register: Register = on => {
             <Button key="no" onPress={() => update($, asking, () => null)}>やめる</Button>
           </Box>
         </Box>}
-        {choice('write', '新しいページの書き方', now.write, write => ({ write }))}
+        {choice('write', '新しいページの書き方', now.write, write => ({ write }), [...now.choices.mine, ...now.choices.write])}
         {choice('everywhere', 'AI が自分から使う所', now.everywhere ? 'on' : 'off', value => ({ everywhere: value === 'on' }))}
+        {now.old_guides.length > 0 && <Box flexDirection="column">
+          <Text color="warning">AI への案内が、前の版のままです。</Text>
+          <Box><Button key="guides" onPress={() => change($, { everywhere: true }, false, '案内を新しくしました。次に始めるセッションから効きます。')}>案内を新しくする</Button></Box>
+        </Box>}
         {choice('submit', 'いつ公開するか', now.submit, submit => ({ submit }))}
         {now.wikis.length > 1 && Pick('default', 'いつもの wiki', wikis, now.wikis[0] ?? '', url => change($, { wikis: [url, ...now.wikis.filter(u => u !== url)] }))}
         <Text bold>使う wiki と、このプロジェクトの設定</Text>
@@ -321,13 +330,16 @@ export const register: Register = on => {
           {plan.was && <Text color="warning">{`今の設定の wiki(${plan.was})は、この PC に登録していません。使ってよいリポジトリなら、先にブラウザの設定で足してください。ここで別の wiki を選ぶと、このプロジェクトを使う全員の設定が替わります。`}</Text>}
           {(now.wikis.length > 1 || plan.was) ? Pick('project wiki', 'wiki', plan.wiki ? wikis : [{ value: '-', label: '選んでください' }, ...wikis], plan.wiki || '-', wiki => set({ wiki: wiki === '-' ? '' : wiki, scope: '' })) : <Text>{`wiki: ${now.names[plan.wiki] ?? plan.wiki}`}</Text>}
           {mine?.started && Pick('project scope', 'scope', [{ value: '-', label: '決めない(common だけを使う)' }, ...new Set([...(mine?.scopes ?? []).filter(name => !mine?.shut.includes(name)), plan.scope].filter(name => name && name !== 'common'))].map(one => typeof one === 'string' ? { value: one, label: scopeName(mine, one) } : one), plan.scope || '-', scope => set({ scope: scope === '-' ? '' : scope }))}
-          {mine?.started && Pick('project write', '新しいページの書き方', [{ value: '-', label: 'それぞれの人の設定に従う' }, ...named(now.choices.write)], plan.write || '-', write => set({ write: write === '-' ? '' : write }))}
+          {mine?.started && Pick('project write', '新しいページの書き方', [{ value: '-', label: '決めない' }, ...named(now.choices.write)], plan.write || '-', write => set({ write: write === '-' ? '' : write }))}
+          {mine?.started && <Text dimColor>書き方は、自分で決めていない人にだけ、使われます。</Text>}
+          {plan.exposed !== '' && <Text color="warning">{plan.exposed}</Text>}
+          {plan.old && plan.changed.length > 0 && <Text color="warning">AI への案内か設定が、今の版で書くものと違います。前の版で作ったか、だれかが手で直したものです。書くと、今の版の文になります。</Text>}
           {plan.changed.map(line => <Text>{line}</Text>)}
           {mine?.started && <Box>{plan.changed.length ? <Button key="write files" onPress={() => place($, true)}>このとおりに書く</Button> : <Button key="preview" onPress={() => place($, false)}>書くファイルを見る</Button>}</Box>}
         </Box>}
         <Box gap={2} flexWrap="wrap">
           <Button key="check" onPress={() => act($, '確かめています…', () => check($, now.wikis).then(() => ''))}>{found.length ? 'もう一度確かめる' : '今の様子を見る'}</Button>
-          <Button key="wide" onPress={() => wide($)}>wiki や scope を足す(ブラウザで設定する)</Button>
+          <Button key="wide" onPress={() => wide($)}>wiki を足す・外す、scope を足す(ブラウザで設定する)</Button>
         </Box>
         <Text bold>フォルダごとの設定(その下にも効く)</Text>
         {now.folders.map(folder)}

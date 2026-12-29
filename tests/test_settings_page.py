@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 import unittest
 from unittest import mock
 
 from helpers import Pc, Reply, WikiTest, evidence, git, page, swapped
+import wiki_admin
 from llm_wiki import manage, setup
 from llm_wiki.browse import process
 from llm_wiki.repo import Repo
 
-class PageTest(WikiTest):
+class PageCase(WikiTest):
+    """設定の画面から頼むことを、同じ形で頼む。"""
+
     def ask(self, pc: Pc, yes: bool = False, **asked: object) -> dict:
         text = self.refused(pc, yes, **asked)
         self.assertTrue(text.startswith("{"), text)
@@ -30,6 +34,8 @@ class PageTest(WikiTest):
         git("init", "-q", "--bare", "-b", "main", str(path), cwd=self.world.dir)
         return path.as_uri()
 
+
+class PageTest(PageCase):
     def test_from_nothing_to_a_project(self) -> None:
         """AI を使わずに、最初の設定から、プロジェクトで使うところまで済む。"""
         pc, url = self.fresh(), self.empty()
@@ -70,7 +76,7 @@ class PageTest(WikiTest):
     def test_changes_need_a_press(self) -> None:
         pc = self.world.pc("mio")
         before = (self.world.commits(), (pc.home / ".llm-wiki.json").read_text(encoding="utf-8"))
-        for asked in ({"do": "register", "wiki": self.empty()}, {"do": "scope", "wiki": self.world.url, "name": "x", "description": "x"}, {"do": "init", "wiki": self.world.url, "confirm_by": "self"}, {"do": "confirm", "wiki": self.world.url, "confirm_by": "self"}, {"do": "policy", "wiki": self.world.url, "name": "common", "text": "x"}, {"do": "icon", "put": True}):
+        for asked in ({"do": "register", "wiki": self.empty()}, {"do": "scope", "wiki": self.world.url, "name": "x", "description": "x"}, {"do": "init", "wiki": self.world.url, "confirm_by": "self"}, {"do": "confirm", "wiki": self.world.url, "confirm_by": "self"}, {"do": "policy", "wiki": self.world.url, "name": "common", "text": "x"}, {"do": "icon", "put": True}, {"do": "history", "wiki": self.world.url, "mark": "x"}):
             with self.subTest(asked=asked):
                 self.assertIn("押したときだけ", self.refused(pc, **asked))
         self.assertEqual((self.world.commits(), (pc.home / ".llm-wiki.json").read_text(encoding="utf-8")), before)
@@ -188,12 +194,82 @@ class PageTest(WikiTest):
         self.ask(pc, do="project", folder=str(pc.project))
         self.assertEqual((self.world.commits(), len(pc.outbox())), (before, 1))
 
+
+class WarningTest(PageCase):
+    """人に知らせてから決めてもらうこと。"""
+
     def test_only_what_is_registered(self) -> None:
         pc = self.world.pc("mio")
-        for do in ("wiki", "init", "scope", "confirm", "policy"):
+        for do in ("wiki", "init", "scope", "confirm", "policy", "history"):
             with self.subTest(do=do):
                 self.assertIn("登録していない wiki", self.refused(pc, yes=True, do=do, wiki="https://example.com/other/wiki.git"))
         self.assertIn("分からない", self.refused(pc, yes=True, do="purge", wiki=self.world.url))
+        self.assertIn("外すものが無い", self.refused(pc, yes=True, do="remove", wiki="https://example.com/other/wiki.git"))
+
+    def test_a_wiki_anyone_can_read_is_told(self) -> None:
+        pc, url = self.world.pc("mio"), self.world.url
+        for answer, told in ((True, True), (False, False), (None, False)):
+            with self.subTest(answer), mock.patch.object(manage, "open_to_all", return_value=answer), mock.patch.object(wiki_admin, "open_to_all", return_value=answer):
+                self.assertEqual(bool(self.ask(pc, do="wiki", wiki=url)["public"]), told)
+                self.assertEqual("だれにでも見えます" in pc.admin("setup-user", "--user", "mio", "--email", "mio@users.noreply.github.com", "--wiki", url), told)
+        with mock.patch.object(manage, "open_to_all", side_effect=AssertionError("つながらないのに確かめた")), mock.patch.object(Repo, "sync", return_value="つながらない"):
+            self.assertEqual(self.ask(pc, do="wiki", wiki=url)["public"], "")
+
+    def test_a_project_anyone_can_read_is_told_before_writing(self) -> None:
+        pc, url, theirs = self.world.pc("mio", scope=None), self.world.url, "https://example.com/someone/tool.git"
+        asked = {"do": "project", "folder": str(pc.project), "wiki": url}
+
+        def told(project: bool | None, wiki: bool | None) -> bool:
+            with mock.patch.object(manage, "open_to_all", side_effect=lambda place: project if place == theirs else wiki):
+                shown = bool(self.ask(pc, **asked)["exposed"])
+                self.assertEqual("注意: このプロジェクトは" in pc.admin("setup-project"), shown)
+                return shown
+        shutil.rmtree(pc.project / ".git")
+        self.assertFalse(told(True, False), "git のフォルダでなければ、分からない")
+        git("init", "-q", str(pc.project), cwd=pc.project)
+        self.assertFalse(told(True, False), "origin が無い")
+        git("remote", "add", "origin", theirs, cwd=pc.project)
+        self.assertEqual([told(*both) for both in ((True, False), (True, True), (True, None), (False, False), (None, False))], [True, False, False, False, False])
+        with mock.patch.object(manage, "open_to_all", side_effect=AssertionError("書くときにも確かめた")):
+            self.assertEqual(json.loads(pc.screen(**asked))["exposed"], "")
+
+    def test_old_guides_are_put_again(self) -> None:
+        pc = self.world.pc("mio")
+        self.ask(pc, yes=True, everywhere=True)
+        guides, person = [pc.home / ".claude/rules/llm-wiki.md", pc.home / ".copilot/instructions/llm-wiki.instructions.md"], pc.home / ".llm-wiki.json"
+        new = [g.read_text(encoding="utf-8") for g in guides]
+        self.assertEqual(self.ask(pc)["old_guides"], [])
+        for guide in guides:
+            guide.write_text("前の版の文", encoding="utf-8")
+        person.write_text(json.dumps({**json.loads(person.read_text(encoding="utf-8")), "guides": {str(g): setup._hash("前の版の文") for g in guides}}), encoding="utf-8")
+        self.assertEqual(self.ask(pc)["old_guides"], list(map(str, guides)))
+        self.assertIn("前の版のまま", pc.admin("settings"))
+        guides[1].write_text("自分で直した文", encoding="utf-8")
+        self.assertEqual(self.ask(pc)["old_guides"], [str(guides[0])], "人が直したものは、古いと言わない")
+        self.assertEqual(self.ask(pc, yes=True, everywhere=True)["old_guides"], [])
+        self.assertEqual([g.read_text(encoding="utf-8") for g in guides], [new[0], "自分で直した文"])
+
+    def test_old_guides_of_a_project_are_shown_at_once(self) -> None:
+        pc = self.world.pc("mio", scope=None)
+        asked = {"do": "project", "folder": str(pc.project)}
+        self.ask(pc, yes=True, **asked, wiki=self.world.url, scope="render")
+        self.assertEqual(self.ask(pc, **asked)["changed"], [])
+        guide = pc.project / setup.CLAUDE_GUIDE
+        guide.write_text("前の版の文", encoding="utf-8")
+        with mock.patch.object(Repo, "sync", side_effect=AssertionError("通信した")):
+            changed = self.ask(pc, **asked)["changed"]
+        self.assertEqual(([c.split(":")[0] for c in changed], guide.read_text(encoding="utf-8")), ([setup.CLAUDE_GUIDE], "前の版の文"))
+
+    def test_the_same_wiki_written_another_way_is_left(self) -> None:
+        """https で登録した人と ssh で登録した人が、プロジェクトのファイルを書き換え合わない。"""
+        pc = self.world.pc("mio", scope=None)
+        other = self.world.url.removesuffix(".git")
+        file = pc.project / setup.PROJECT_FILE
+        file.write_text(json.dumps({"wiki": other}), encoding="utf-8")
+        asked = {"do": "project", "folder": str(pc.project)}
+        self.assertNotIn(setup.PROJECT_FILE, "".join(self.ask(pc, **asked)["changed"]))
+        self.ask(pc, yes=True, **asked, wiki=self.world.url, scope="render")
+        self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {"wiki": other, "scope": "render"})
 
     def test_strange_folders(self) -> None:
         pc = self.world.pc("mio")

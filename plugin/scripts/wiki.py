@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import quote
 
@@ -94,7 +95,12 @@ def settings_page(args: argparse.Namespace) -> str:
             raise WikiError(reason)
         return f"{reason}。設定は、`wiki_admin.py settings` でも変えられる"
     here = setup.project_root(Path(args.folder or Path.cwd()))
-    return process.panel(here) if args.panel else process.show(server.PANEL, browser=not args.no_open, project=here)
+    if args.panel:
+        return process.panel(here)
+    text = process.show(server.PANEL, browser=not args.no_open, project=here)
+    with suppress(OSError, WikiError):  # 画面からアイコンを置けるように、支度だけしておく。できなくても、画面は使える
+        launcher.prepare()
+    return text
 
 
 def run(session: Session, args: argparse.Namespace) -> str:
@@ -238,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         emit("\n".join([f"state: {e.state}", "", str(e), *(["", "人に頼まれた作業でなければ、何も言わずに元の作業を続ける"] if e.state == "git_error" else [])]),
              notes=session.notes if session else [])
         # 設定が無い・直して渡し直す・もう済んでいる、は失敗ではない
-        return 0 if not getattr(args, "clicked", False) and e.state in ("not_set_up", "errors", "conflict", "stopped", "outdated", "busy", "published", "pending", "queued", "off") else 1
+        return 0 if not getattr(args, "clicked", False) and e.state in ("not_set_up", "errors", "conflict", "stopped", "rewritten", "outdated", "busy", "published", "pending", "queued", "off") else 1
 
 
 if __name__ == "__main__":

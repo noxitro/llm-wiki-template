@@ -242,6 +242,18 @@ class CommandTest(_Mine, WikiTest):
         finally:
             pc.wiki("browse", "--stop")
 
+    def test_opening_the_settings_puts_the_opener(self) -> None:
+        """端末で開くためのファイルは、設定の画面を 1 回開くだけで使えるようになる。"""
+        pc = self.world.pc("mio")
+        opener = pc.home / ".llm-wiki" / "open.pyw"
+        self.assertFalse(opener.exists())
+        try:
+            self.assertIn("#ticket=", pc.wiki("settings", "--no-open"))
+            self.assertEqual(pc.code, 0)
+            self.assertTrue(opener.exists())
+        finally:
+            pc.wiki("browse", "--stop")
+
     def test_not_set_up(self) -> None:
         pc = self.world.pc("mio", scope=None)
         (pc.home / ".llm-wiki.json").unlink()

@@ -20,7 +20,7 @@ COPILOT_GUIDE = ".github/instructions/llm-wiki.instructions.md"
 SUBMITS = ("auto", "manual")
 # 新しいページを、いつ書くか。auto は書いてよいかを聞かずに書く、propose は選んでもらってから書く、ask は頼まれたときだけ書く
 WRITES = ("auto", "propose", "ask")
-WRITE_NAMES = {"auto": "自動(中身に迷った所だけ聞く)", "propose": "提案(新しいページは、選んでもらってから書く)", "ask": "頼んだときだけ"}
+WRITE_NAMES = {"": "決めない(プロジェクトに任せる)", "auto": "自動(中身に迷った所だけ聞く)", "propose": "提案(新しいページは、選んでもらってから書く)", "ask": "頼んだときだけ"}
 FOLDERS_MAX = 200
 URL_MAX = 300
 
@@ -116,7 +116,7 @@ def set_up_person(user: str, url: str, submit: str, email: str = "", default: bo
             wikis.insert(place, url)
         # 別の名前に変えるときに、前の人のアドレスを引き継がない
         kept = person.get("email") if (person.get("user") or "").lower() == user.lower() else ""
-        person.update({"write": person.get("write") or "auto", "user": user, "email": email or kept or f"{user}@users.noreply.github.com", "submit": submit or person.get("submit") or "auto", "wikis": wikis})
+        person.update({"user": user, "email": email or kept or f"{user}@users.noreply.github.com", "submit": submit or person.get("submit") or "auto", "wikis": wikis})
         lost = broken(person_file())
         there = {str(path): _hash(text) for path, text in person_guides().items() if _text(path) == text} if lost else {}
         if there:  # 設定を作り直しても、PC 全体の案内が残っていれば、AI は使い続ける。設定もそれに合わせる
@@ -209,7 +209,7 @@ def old_guides(person: dict) -> list[str]:
 
 def settings_of(person: dict) -> dict:
     """人が選ぶ設定(設定画面とコマンドの両方で使う形)。"""
-    return {"write": person.get("write") or "auto", "submit": person.get("submit") or "auto", "everywhere": bool(person.get("everywhere")), "wikis": list(person.get("wikis") or []),
+    return {"write": person.get("write") or "", "submit": person.get("submit") or "auto", "everywhere": bool(person.get("everywhere")), "wikis": list(person.get("wikis") or []),
             "folders": [{"path": r["path"], "wiki": r.get("wiki") or "", "write": r.get("write") or "", "off": r.get("off")} for r in person.get("folders") or []]}
 
 
@@ -224,8 +224,8 @@ def checked_settings(person: dict, wanted: dict) -> dict:
     if not isinstance(wanted, dict) or wanted.keys() - now.keys():
         raise WikiError(f"変えられる設定は {'・'.join(now)}", state="errors")
     new = {**now, **wanted}
-    if new["write"] not in WRITES or new["submit"] not in SUBMITS or not isinstance(new["everywhere"], bool):
-        raise WikiError(f"write は {'・'.join(WRITES)}、submit は {'・'.join(SUBMITS)}、everywhere は true か false", state="errors")
+    if new["write"] not in ("", *WRITES) or new["submit"] not in SUBMITS or not isinstance(new["everywhere"], bool):
+        raise WikiError(f"write は {'・'.join(WRITES)}(決めないなら空)、submit は {'・'.join(SUBMITS)}、everywhere は true か false", state="errors")
     if not isinstance(new["wikis"], list) or sorted(map(str, new["wikis"])) != sorted(now["wikis"]):
         raise WikiError("wiki を足すのは setup-user で行う(ここでは、並べ替えだけができる)", state="errors")
     if not isinstance(new["folders"], list) or len(new["folders"]) > FOLDERS_MAX:
@@ -257,15 +257,30 @@ def _aside(path: Path) -> Path:
     return next(p for n in range(1, 1000) if not (p := path.with_name(f"{path.name}.bak{n if n > 1 else ''}")).exists())
 
 
-def save_settings(wanted: dict, mark: str = "", dry_run: bool = False) -> tuple[dict, list[str], list[str]]:
-    """設定を書き、PC 全体の案内を置くか片付ける。返すのは、新しい設定と、何がどう変わるかと、人が書いた案内をどう扱うか。"""
+def _without(person: dict, url: str) -> dict:
+    """wiki を外した後の設定。その wiki を使うことになっていたフォルダは、いつもの wiki に書き始めないように、「使わない」にする。"""
+    def uses(rule: dict) -> bool:
+        return wiki_key(folder_rule(person, Path(rule["path"])).get("wiki") or "") == wiki_key(url)
+    folders = [{k: v for k, v in {**r, "off": True}.items() if k != "wiki" or wiki_key(v) != wiki_key(url)} if uses(r) else r for r in person.get("folders") or []]
+    return {**person, "wikis": [u for u in person.get("wikis") or [] if wiki_key(u) != wiki_key(url)], "folders": folders}
+
+
+def save_settings(wanted: dict, mark: str = "", dry_run: bool = False, without: str = "") -> tuple[dict, list[str], list[str]]:
+    """設定を書き、PC 全体の案内を置くか片付ける。返すのは、新しい設定と、何がどう変わるかと、人が書いた案内をどう扱うか。
+
+    without は、外す wiki。使う wiki が無くなるなら、案内だけを毎回読ませないように、PC 全体で使うのもやめる。
+    """
     with _alone(dry_run):
         person = load_person()
         if not person.get("user"):
             raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に setup-user を行う", state="not_set_up")
         if mark and mark != settings_mark(person):
             raise WikiError("見せたときから、設定がほかの所で変わっている。今の設定を読み直す", state="conflict")
-        old, new = settings_of(person), checked_settings(person, wanted)
+        old = settings_of(person)
+        if without:
+            person = _without(person, without)
+            wanted = wanted if person["wikis"] else {**wanted, "everywhere": False}
+        new = checked_settings(person, wanted)
         changed = [f"{k}: {json.dumps(old[k], ensure_ascii=False)} → {json.dumps(new[k], ensure_ascii=False)}" for k in new if old[k] != new[k]]
         placed = dict(person.get("guides") or {}) if isinstance(person.get("guides"), dict) else {}  # 置いた案内と、その中身。これと違えば、人が書いたもの
         put, away, kept = (_place if new["everywhere"] else _clear)(placed, old["everywhere"], changed)
@@ -275,6 +290,8 @@ def save_settings(wanted: dict, mark: str = "", dry_run: bool = False) -> tuple[
             remove_file(path)
         folders = [{k: v for k, v in rule.items() if v or v is False} for rule in new["folders"]]
         ready = {**{k: v for k, v in person.items() if k != "guides"}, **new, "folders": folders}
+        if not ready["write"]:  # 決めていないなら、項目ごと書かない
+            del ready["write"]
         if put:  # 置けたものだけを、置いたことにする(途中で止まっても、次に変えたときに置き直せる)
             write_json(person_file(), {**ready, "guides": person.get("guides") or {}})
         for path, text, aside in put:

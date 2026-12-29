@@ -1,19 +1,24 @@
 """wiki を使い始める・足す・プロジェクトで使う・管理する操作。コマンド(wiki_admin.py)と、設定の画面(settings.py の handle)が、同じものを使う。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
 import time
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from . import custom, pages, setup
 from .check import WHY_MAX, check_local, check_text
-from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version
-from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, layers_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
-from .repo import RULES_BRANCH, Busy, Repo, Tree, Unreadable, check_url, run_git, ssh_env, wiki_key
+from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
+from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
+from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, is_page, open_to_all, run_git, ssh_env, wiki_key
+from .save import waiting_drafts
 
 MAX_DESCRIPTION = 200
+# 画面に並べるページの数
+SHOWN = 10
 
 
 # ---------------------------------------------------------------------------
@@ -42,6 +47,10 @@ def open_latest(repo: Repo, person: dict, notes: list[str], send: bool = True) -
         waiting = not send and any(not c.get("held") for c in Outbox(repo).load())
         if waiting:  # 人に見せている間に、wiki.py のついでに、取り消すはずの書き込みを出してしまわない
             repo.update_state(retry_after=time.time() + RETRY_SECONDS)
+        if repo.rewritten():
+            if not send:  # 消すのは、取り込み直せるようになってから。途中まで取り消さない
+                raise WikiError(HALTED, state="rewritten")
+            notes.append(f"注意: {HALTED}")
         if repo.unsure() and not repo.tip():  # 公開済みかどうかが分からないまま、「無い」「公開していない」と答えない
             raise WikiError(NOT_FETCHED + ("\n\nまだ公開していない書き込みがある。それを消したいなら、先に `wiki.py` の `status` で番号を見て、`discard <番号>` で取り消す(`search` や `show` を使うと、公開されることがある)" if waiting else ""), state="git_error")
         return Tree(repo, repo.view())
@@ -99,6 +108,8 @@ def unsent(repo: Repo, path: str) -> str:
 def publish_own(repo: Repo, person: dict, notes: list[str], *ops: dict, done: str = "公開した") -> str:
     if not person.get("user") or setup.registered(person, repo.url) is None:
         raise WikiError("先に setup-user で、この wiki を登録する")
+    if repo.rewritten():
+        raise WikiError(HALTED, state="rewritten")
     moment = now()
     change = {"id": f"{moment:%Y%m%d%H%M%S}-admin{secrets.token_hex(3)}", "by": "llm-wiki/wiki_admin", "plugin": plugin_version(), "user": person["user"], "email": person["email"], "at": format_time(moment), "evidence": [], "ops": list(ops)}
     result = publish(repo, load_config(), moment, own=change)
@@ -238,6 +249,95 @@ def register(url: str, user: str = "") -> dict:
     return {"wiki": url, "empty": empty, "told": told}
 
 
+def unfinished(repo: Repo) -> tuple[list[dict], list[dict]]:
+    """この PC に残っている、まだ公開していない書き込みと、書きかけの下書き。"""
+    changes = Outbox(repo).load()
+    taken = {(c.get("draft") or {}).get("id") for c in changes}
+    return changes, [d for d in waiting_drafts(repo) if d.get("id") not in taken]
+
+
+def remove(person: dict, url: str, erase: bool = False, seen: str = "", yes: bool = False) -> dict:
+    """wiki を、この PC の登録から外す。リポジトリには触らない。通信もしない。
+
+    まだ公開していない分か書きかけが残っていれば、erase でない限り、手元に残す(もう一度足せば、続きから出せる)。残っていなければ、手元の写しも消す。
+    seen は、人に見せた、残っている分の印。その後に変わっていれば、何もせずに止まる。返すのは、残っている数(left)・印(seen)・外すとどうなるか(told)・消せなかったもの(stuck)。
+    """
+    mine = setup.registered(person, url)
+    repo = Repo(mine or check_url(url, trusted=True))
+    if mine is None and not repo.state_file.exists():  # 外した後に残した分を、後から消すときは、登録が無くてもよい
+        raise WikiError("登録していない wiki なので、外すものが無い", state="errors")
+    with ExitStack() as locks:
+        if yes and repo.dir.exists():
+            locks.enter_context(repo.lock(timeout=20))
+            locks.enter_context(drafts_lock(repo))
+        changes, drafts = unfinished(repo)
+        left = len(changes) + len(drafts)
+        mark = hashlib.sha256(json.dumps([c["id"] for c in changes] + [[d.get("id"), d.get("updated")] for d in drafts]).encode()).hexdigest()[:16]
+        if yes and seen and seen != mark:
+            raise WikiError("見せた後に、この PC に残っている書き込みが変わった。何も変えていない。もう一度、中身を見て決めてもらう", state="conflict")
+        told = [f"この PC に、{'、'.join([*([f'まだ公開していない書き込みが {len(changes)} 件({some_of(map(names_of, changes))})'] if changes else []), *([f'書きかけの下書きが {len(drafts)} 件'] if drafts else [])])}ある。"
+                + ("それも消す。公開はされない" if erase else "外すと公開されないが、手元には残る。もう一度足せば、続きから出せる")] if left else []
+        if mine:
+            before = setup.settings_of(person)
+            after, _, kept = setup.save_settings({}, dry_run=not yes, without=mine)
+            changed = [new["path"] for old, new in zip(before["folders"], after["folders"]) if {**old, "path": ""} != {**new, "path": ""}]
+            told += [*([f"いつもの wiki が、{after['wikis'][0]} に替わる"] if after["wikis"] and before["wikis"][0] == mine else []),
+                     *([f"この wiki を使うことにしていたフォルダを、「使わない」にする: {'、'.join(changed)}"] if changed else []),
+                     *(["使う wiki が無くなるので、「AI が自分から使う所」を元に戻し、PC 全体で使うための案内も消す"] if before["everywhere"] and not after["everywhere"] else []), *kept]
+        stuck = repo.erase() if yes and repo.dir.exists() and (erase or not left) else []
+    told += [*([] if left and not erase else ["この PC にある写しも消す"]), *([f"消せなかったものがある(ほかのプログラムが使っている): {'、'.join(stuck)}。害は無い。気になれば、後で人が `~/.llm-wiki/{repo.dir.name}/` を消す"] if stuck else []),
+             "リポジトリは、そのまま残る。プロジェクトの設定がこの wiki を指していれば、そこでは、読むだけになる"]
+    return {"wiki": repo.url, "left": left, "seen": mark, "told": told, "stuck": stuck}
+
+
+def rewritten_of(repo: Repo) -> dict | None:
+    """main の履歴が書き直されて止まっているなら、新しい履歴に合わせると、何が無くなるか。
+
+    mark は、見た新しい先端(合わせるときに渡してもらう)。lost は無くなるコミットの数、gone は消えるページ、changed は文章が変わるページ(名前は SHOWN 件まで)。手元の写しからは比べられなければ、lost は None。
+    """
+    mark = repo.rewritten()
+    if not mark:
+        return None
+    changes, drafts = unfinished(repo)
+    out: dict = {"mark": mark, "empty": mark == EMPTIED, "lost": None, "gone": [], "gone_count": 0, "changed": [], "changed_count": 0, "waiting": len(changes) + len(drafts)}
+    old = repo.tip()
+    if not old:
+        return out
+    try:
+        env = {"GIT_NO_LAZY_FETCH": "1"}
+        out["lost"] = int(repo.git("rev-list", "--count", old, *([] if mark == EMPTIED else [f"^{mark}"]), env=env).text())
+        before, after = ({p: oid for p, oid in (repo.list_tree(c) if c else {}).items() if is_page(p)} for c in (old, "" if mark == EMPTIED else mark))
+    except GitError:
+        return out
+    gone, changed = [p for p in before if p not in after], [p for p in before if p in after and after[p] != before[p]]
+    return {**out, **{k: v for name, paths in (("gone", gone), ("changed", changed)) for k, v in ((name, [short(p) for p in sorted(paths)[:SHOWN]]), (f"{name}_count", len(paths)))}}
+
+
+def follow(repo: Repo, mark: str) -> str:
+    """書き直された履歴に合わせる。人が、設定の画面で、何が無くなるかを見て押したときだけ使う(コマンドからは使えない)。mark は、見せた時のもの。"""
+    if not mark:
+        raise WikiError("何が無くなるかを、先に見てもらう", state="errors")
+    with repo.lock(timeout=60):
+        halted = bool(repo.rewritten())
+        problem = repo.follow(mark)
+        if problem:
+            raise WikiError(f"合わせられなかったので、何も変えていない: {problem}", state="git_error")
+        repo.update_state(retry_after=0)
+        refresh_view(repo, load_config(), now())
+    return "新しい履歴に合わせた" if halted else "合わせるものは無い"
+
+
+def exposed(folder: Path, url: str) -> str:
+    """ログインしなくても読めるプロジェクトに、そうでない wiki の場所を書こうとしているなら、その注意。どちらかを確かめられなければ、何も言わない。"""
+    origin = run_git(["-C", str(folder), "ls-remote", "--get-url", "origin"], check=False).text()
+    if not origin or origin == "origin" or not (open_to_all(origin) is True and open_to_all(url) is False):
+        return ""
+    return "このプロジェクトは、ログインしなくても読めます。コミットすると、wiki の URL と scope の名前が、だれにでも見えます(wiki の中身は見えません)。見せたくなければ、ここには書かずに、フォルダごとの設定で、この PC だけの設定にしてください(scope は使えません)。"
+
+
+OPEN = "このリポジトリは、ログインしなくても読めます。AI が書いたページと根拠(コマンドの出力など)は、だれにでも見えます。見せてよい wiki でなければ、リポジトリを非公開にするか、この wiki を外してください。"
+
+
 def known(person: dict, url: object) -> Repo:
     """画面から指された wiki。登録してあるものだけを扱う。"""
     mine = setup.registered(person, url) if isinstance(url, str) and url else None
@@ -247,16 +347,30 @@ def known(person: dict, url: object) -> Repo:
 
 
 def state_of(repo: Repo) -> dict:
-    """画面に見せる、1 つの wiki の様子。shut は、使わないことにした scope。waiting は、最初の中身か scope を、まだ公開できていないか。rules は、確定の条件と方針(読めなければ None)。"""
-    tree, problem = peek(repo)
+    """画面に見せる、1 つの wiki の様子。shut は、使わないことにした scope。waiting は、最初の中身か scope を、まだ公開できていないか。rules は、確定の条件と方針(読めなければ None)。
+
+    rewritten は、main の履歴が書き直されて止まっているときの、合わせると無くなるもの(ふだんは None)。public は、だれにでも読めるときの注意(ふだんは空)。
+    """
+    blank = {"wiki": repo.url, "started": False, "scopes": [], "shut": [], "waiting": False, "rules": None, "problem": "", "rewritten": None, "public": ""}
+    try:
+        tree, problem = peek(repo)
+    except WikiError:
+        if not repo.rewritten():
+            raise
+        return {**blank, "rewritten": rewritten_of(repo)}  # 手元の写しも無い。合わせれば、使い始められる
+    blank["rewritten"] = rewritten_of(repo)
+    if problem == REWRITTEN:
+        problem = ""
+    elif not problem and open_to_all(repo.url):
+        blank["public"] = OPEN
     if HOME_PAGE not in tree:
-        return {"wiki": repo.url, "started": False, "scopes": [], "shut": [], "waiting": False, "rules": None, "problem": problem}
+        return {**blank, "problem": problem}
     there, main = scopes(repo, tree), Tree(repo, repo.tip())
     try:
         rules = rules_state(repo, there)
     except Unreadable as e:
         rules, problem = None, problem or one_line(str(e))
-    return {"wiki": repo.url, "started": True, "scopes": there, "shut": [s for s in there if s in closed(tree)], "waiting": HOME_PAGE not in main or not set(there) <= set(main.scopes()), "rules": rules, "problem": problem}
+    return {**blank, "started": True, "scopes": there, "shut": [s for s in there if s in closed(tree)], "waiting": HOME_PAGE not in main or not set(there) <= set(main.scopes()), "rules": rules, "problem": problem}
 
 
 def rules_state(repo: Repo, scopes: list[str]) -> dict:
@@ -289,7 +403,7 @@ def change_rules(repo: Repo, person: dict, path: str, text: str, mark: str | Non
     with repo.lock():
         problem = repo.sync()
         if problem:
-            raise WikiError(f"最新を取り込めないので、何も変えていない: {problem}", state="git_error")
+            raise WikiError(f"最新を取り込めないので、何も変えていない: {problem}", state="rewritten" if repo.rewritten() else "git_error")
         main = Tree(repo, repo.tip())
         if HOME_PAGE not in main and HOME_PAGE in Tree(repo, repo.view()):
             raise WikiError("最初の中身を、まだ公開できていない(この PC に残してある)。確定の条件と方針は、公開できた後に決める", state="git_error")
@@ -329,11 +443,20 @@ def project(folder: object, person: dict, wanted: dict | None = None, yes: bool 
         raise WikiError(f"フォルダがありません: {path}", state="errors")
     path = path.resolve()
     now_there, problem = setup.project_in(path)
-    out = {"folder": str(path), "exists": bool(now_there), "problem": problem, "notes": setup.placement(path), "changed": [],
+    out = {"folder": str(path), "exists": bool(now_there), "problem": problem, "notes": setup.placement(path), "changed": [], "exposed": "",
            **{k: v if isinstance(v := now_there.get(k), str) else "" for k in ("wiki", "scope", "write")}}
     mine = setup.registered(person, out["wiki"]) if out["wiki"] else None
     out.update(wiki=mine or out["wiki"], foreign=bool(out["wiki"] and not mine))  # foreign なら、画面は、選び直すまで書かせない
+    # 書き方だけが違う URL(https と ssh など)は、書き換えない。人が替わるたびに、書き換え合ってしまう
+    def same(url: str) -> str:
+        there = now_there.get("wiki")
+        with suppress(WikiError):  # 使えない形なら、書き換える
+            if isinstance(there, str) and wiki_key(there) == wiki_key(url):
+                return check_url(there, trusted=True)
+        return url
     if wanted is None:
+        if out["exists"] and mine:  # 前の版の案内のままか、手で直してあれば、画面が、書くファイルとして出す
+            out["changed"] = setup.set_up_project(path, same(mine), out["scope"], [out["scope"]], dry_run=True)
         return out
     repo, scope, write = known(person, wanted.get("wiki")), wanted.get("scope") or "", wanted.get("write") or ""
     if not isinstance(scope, str) or write not in ("", *setup.WRITES):
@@ -343,5 +466,7 @@ def project(folder: object, person: dict, wanted: dict | None = None, yes: bool 
         tree = started(peek(repo)[0])
     refuse_closed(tree, scope, now_there, repo.url)
     there = scopes(repo, tree)
-    out["changed"] = setup.set_up_project(path, repo.url, "" if scope == COMMON else scope, there, write, dry_run=not yes)
+    if not yes:
+        out["exposed"] = exposed(path, repo.url)
+    out["changed"] = setup.set_up_project(path, same(repo.url), "" if scope == COMMON else scope, there, write, dry_run=not yes)
     return {**out, "exists": out["exists"] or yes, "foreign": out["foreign"] and not yes, "wiki": repo.url, "scope": scope, "write": write}

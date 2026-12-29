@@ -12,7 +12,8 @@ let asking = null;        // 確かめている変更 { set, told }
 let busy = '';            // いま動かしている操作の名前。終わるまで、ほかの操作は押せない
 const typed = {};         // 打っている途中の文字。画面を作り直しても残す
 const about = new Map();  // wiki ごとの様子 { state } か { failed }。無ければ、確かめている
-let place = null;         // 「プロジェクトで使う」の { folder, now, wiki, scope, write, changed }
+let place = null;         // 「プロジェクトで使う」の { folder, now, wiki, scope, write, changed, exposed }
+let leaving = null;       // 外すかを確かめている wiki { wiki, left, seen, told }
 
 async function call(path, options = {}) {
   let reply;
@@ -86,7 +87,7 @@ const picker = (name, title, rows, value, pick, hint) => h('div', { class: 'item
 const form = (act, ...inside) => h('form', { class: 'lines-form', on: { submit: event => { event.preventDefault(); act(); } } }, inside);
 
 /** 選んだ設定を書いて、結果を画面に出す。ほかの所で変わっていたら、書かずに今の設定を出し直す。 */
-async function change(set, back = null) {
+async function change(set, back = null, done = set.everywhere === undefined ? '保存しました。' : '保存しました。AI への案内は、次に始めるセッションから効きます。') {
   if (busy) return draw();  // 選んだ見た目だけが変わらないように、今の設定で描き直す
   try {
     if (set.submit && !asking) {
@@ -102,7 +103,7 @@ async function change(set, back = null) {
     now = await send(set, true);
     if (set.folder?.path === typed.rule) typed.rule = '';
     draw();
-    say(['保存しました。次に始めるセッションから効きます。', ...now.kept.map(line => `${line}。`)].join(''), back && (() => change(back)));
+    say([done, ...now.kept.map(line => `${line}。`)].join(''), back && (() => change(back)));
   } catch (error) {
     asking = null;
     if (error.status === 409) {
@@ -167,6 +168,45 @@ const urlForm = first => form(register,
   first ? field('user', 'GitHub のユーザー名', 'wiki の履歴に残る名前です。gh にログインしていれば、空のままで構いません。') : null,
   button('register', first ? 'つないで始める' : 'つないで足す', 'つないでいます…'), trouble('register'));
 
+/** 登録から外す。1 回目は、どうなるかを見せるだけ。 */
+const askLeave = url => run(`remove ${url}`, async () => { leaving = await ask({ do: 'remove', wiki: url }); }, '.leaving');
+const leave = ({ wiki, seen }, erase) => run(`${erase ? 'erase' : 'leave'} ${wiki}`, async () => {
+  const { stuck, ...done } = await ask({ do: 'remove', wiki, seen, erase, yes: true }).finally(() => { leaving = null; });  // できなくても、見せた分はもう古い
+  now = done;
+  about.delete(wiki);
+  if (place && [place.wiki, place.now.wiki].includes(wiki)) place = null;
+  say(['wiki を外しました。', stuck.length ? `この PC にある写しのうち、${stuck.join('、')} は、ほかのプログラムが使っていて消せませんでした。害はありません。` : ''].join(''));
+});
+
+const leaveForm = url => leaving?.wiki === url ? h('div', { class: 'band asking leaving', role: 'group', 'aria-label': 'この wiki を外す', tabindex: '-1' }, icon('caution'),
+  h('div', { class: 'says' }, h('p', null, 'この wiki を外すと、この PC では読み書きしなくなります。'), h('ul', { class: 'points' }, leaving.told.map(line => h('li', null, `${line}。`)))),
+  h('p', { class: 'choose' }, leaving.left
+    ? [button(`leave ${url}`, '外して、残しておく', '外しています…', () => leave(leaving, false), { class: 'small' }), button(`erase ${url}`, '外して、残っている分も消す', '消しています…', () => leave(leaving, true), { class: 'small' })]
+    : button(`leave ${url}`, '外す', '外しています…', () => leave(leaving, false), { class: 'small' }),
+  h('button', { type: 'button', class: 'small', on: { click: () => { leaving = null; draw(); main.querySelector(`[data-same="remove ${CSS.escape(url)}"]`)?.focus(); } } }, 'やめる')))
+  : h('p', null, button(`remove ${url}`, 'この wiki を外す', '確かめています…', () => askLeave(url), { class: 'small' }));
+
+const some = (names, count) => `${names.join('、')}${count > names.length ? ` ほか ${count - names.length} ページ` : ''}`;
+
+/** main の履歴が書き直されて、取り込みを止めている。何が無くなるかを見せて、人が決める。 */
+function rewrittenForm(url, { mark, empty, lost, gone, gone_count, changed, changed_count, waiting }) {
+  const name = `history ${url}`;
+  return [
+    h('div', { class: 'band' }, icon('caution'), h('div', { class: 'says' },
+      h('p', null, 'リポジトリの main の履歴が、書き直されています。取り込まずに止めてあり、読めるのは、この PC にある前の分だけです。書くのも止めてあります。'),
+      h('p', null, '管理する人がわざと書き直したのかを、確かめてください。心当たりが無ければ、合わせずに、管理する人に伝えてください。'))),
+    h('p', null, '新しい履歴に合わせると、この PC の写しは次のように変わります。'),
+    h('ul', { class: 'points' },
+      empty ? h('li', null, 'リポジトリは空になっています。最初の中身を入れるところから始めます') : null,
+      lost === null ? h('li', null, '何が無くなるかは、この PC の写しからは分かりません') : h('li', null, `無くなるコミット: ${lost} 件`),
+      gone_count ? h('li', null, `消えるページ: ${some(gone, gone_count)}`) : null,
+      changed_count ? h('li', null, `前の文章に戻るか、文章が変わるページ: ${some(changed, changed_count)}`) : null,
+      lost !== null && !gone_count && !changed_count ? h('li', null, 'ページの文章は、変わりません') : null,
+      waiting ? h('li', null, `この PC に残っている書き込みと書きかけ: ${waiting} 件。無くならず、合わせた後のページに当て直します(合わないものは、下書きに戻ります)`) : null),
+    h('p', null, button(name, '管理する人に確かめた。新しい履歴に合わせる', '合わせています…', () => act(name, url, { do: 'history', mark }, '新しい履歴に合わせました。'))),
+  ];
+}
+
 function oneWiki(url, i) {
   const { state, failed: why } = about.get(url) ?? {};
   const [init, scope] = ['init', 'scope'].map(name => `${name} ${url}`);
@@ -176,14 +216,16 @@ function oneWiki(url, i) {
     why ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, titled(why))) : null,
     state?.problem ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, `最新を取り込めないので、手元の分で見せています(${state.problem})。`)) : null,
     why || state?.problem ? h('p', null, h('button', { type: 'button', class: 'small', data: { same: `again ${url}` }, on: { click: () => { about.set(url, {}); draw(); look(url); } } }, 'もう一度確かめる')) : null,
-    state && !state.started ? [h('p', null, 'このリポジトリは、まだ空です。最初の中身(目次と、common のフォルダ)を入れると、書き始められます。'),
+    state?.public ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, state.public)) : null,
+    state?.rewritten ? rewrittenForm(url, state.rewritten) : null, trouble(`history ${url}`),
+    state && !state.started && !state.rewritten ? [h('p', null, 'このリポジトリは、まだ空です。最初の中身(目次と、common のフォルダ)を入れると、書き始められます。'),
       form(() => act(init, url, { do: 'init', confirm_by: typed[init] ?? '' }, '最初の中身を入れました。'),
         picker(init, CONFIRM, [...(typed[init] ? [] : [['', '選んでください']]), ...now.choices.confirm_by], typed[init] ?? '', value => { typed[init] = value; }, confirmHint(typed[init]) ?? '書いたばかりのページは「下書き」です。どうなったら「確定」にするかを決めます(後から変えられます)。'),
         button(init, '最初の中身を入れる', '入れています…'))] : null,
     trouble(init),
     state?.waiting ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, '最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。続くときは、このリポジトリに書き込む権限があるかを確かめてください。')) : null,
     state?.started ? h('p', { class: 'soft' }, `scope: ${state.scopes.map(s => scopeName(state, s)).join('、')}`) : null,
-    state?.started ? h('details', { open: opened.has(scope), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete'](scope); } } }, h('summary', { data: { same: `open ${scope}` } }, 'scope を足す'),
+    state?.started && !state.rewritten ? h('details', { open: opened.has(scope), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete'](scope); } } }, h('summary', { data: { same: `open ${scope}` } }, 'scope を足す'),
       h('p', { class: 'soft' }, 'scope は、知見が通じる範囲です。common は、だれにでも当てはまるもの。ほかは、プロジェクトごとに 1 つ足せます(足さずに、common だけでも使えます)。'),
       form(() => act(scope, url, { do: 'scope', name: typed[`name ${url}`] ?? '', description: typed[`what ${url}`] ?? '' }, 'scope を足しました。').then(done => {
         if (!done) return;
@@ -193,7 +235,8 @@ function oneWiki(url, i) {
       }),
       field(`name ${url}`, '足す scope の名前', '英小文字・数字・ハイフン。wiki を読める人全員に見えます。', { required: true }), field(`what ${url}`, '説明(1 行)', null, { required: true, maxlength: 200 }),
       button(scope, 'scope を足す', '足しています…'), trouble(scope))) : null,
-    state?.rules ? [confirmForm(url, state.rules), policyForm(url, state)] : null);
+    state?.rules && !state.rewritten ? [confirmForm(url, state.rules), policyForm(url, state)] : null,
+    leaveForm(url), ['remove', 'leave', 'erase'].map(name => trouble(`${name} ${url}`)));
 }
 
 // ---------------------------------------------------------------------------
@@ -268,16 +311,16 @@ const opened = new Set();  // 開いてある折り畳み
 const findProject = () => run('find', async () => {
   place = null;
   const found = await ask({ do: 'project', folder: typed.folder ?? '' });
-  place = { folder: found.folder, now: found, wiki: found.foreign ? '' : found.wiki || now.wikis[0], scope: found.foreign ? '' : found.scope, write: found.write, changed: null };
+  place = { folder: found.folder, now: found, wiki: found.foreign ? '' : found.wiki || now.wikis[0], scope: found.foreign ? '' : found.scope, write: found.write, changed: found.changed.length ? found.changed : null, old: true };
   say(found.exists ? 'もう設定があります。' : 'まだ設定がありません。');
 });
 const project = yes => run(yes ? 'write' : 'preview', async () => {
   const done = await ask({ do: 'project', folder: place.folder, wiki: place.wiki, scope: place.scope, write: place.write, yes });
   if (!yes) {
-    place.changed = done.changed;
+    place = { ...place, changed: done.changed, exposed: done.exposed, old: false };
     return;
   }
-  place = { ...place, now: done, changed: null, wrote: true };
+  place = { ...place, now: done, changed: null, exposed: '', wrote: true };
 }, yes ? '.wrote' : '[data-same="write"]');
 
 const scopeName = (state, name) => state?.shut?.includes(name) ? `${name}(使わない)` : name;
@@ -297,7 +340,9 @@ function projectForm() {
     now.wikis.length > 1 || place.now.foreign ? pick('wiki', 'wiki', [...(place.wiki ? [] : [['', '選んでください']]), ...now.wikis.map(u => [u, label(u)])]) : h('p', null, `wiki: ${label(place.wiki)}`),
     state?.started ? [
       pick('scope', 'scope', [['', '決めない(common だけを使う)'], ...scopes.map(s => [s, scopeName(state, s)])], 'このプロジェクトの中でだけ成り立つ知見を、分けて置く所。無ければ、上の「使う wiki」で足せます。'),
-      pick('write', '新しいページの書き方', [['', 'それぞれの人の設定に従う'], ...now.choices.write]),
+      pick('write', '新しいページの書き方', [['', '決めない'], ...now.choices.write], '書き方を自分で決めていない人にだけ、使われます。'),
+      place.changed && place.exposed ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, place.exposed)) : null,
+      place.changed?.length && place.old ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, 'AI への案内か設定が、今の版で書くものと違います。前の版で作ったか、だれかが手で直したものです。書くと、今の版の文になります。')) : null,
       place.changed ? h('div', { class: 'changes' }, place.changed.length ? [h('p', null, '次のファイルを書きます。'), h('ul', null, place.changed.map(line => h('li', lost(line) ? { class: 'band' } : null, lost(line) ? icon('caution') : null, h('span', { class: 'says' }, line))))] : h('p', null, '今の設定と同じなので、書くものはありません。')) : null,
       place.wrote ? h('p', { class: 'band quiet wrote', tabindex: '-1' }, '書きました。変わったファイルをコミットすると、ほかの人にも同じ設定が効きます。') : null,
       h('p', { class: 'buttons' }, place.changed?.length ? button('write', place.changed.some(lost) ? '上書きして書く' : 'このとおりに書く', '書いています…', () => project(true), { class: 'button main' }) : button('preview', '書くファイルを見る', '確かめています…', () => project(false)))]
@@ -309,8 +354,7 @@ function projectForm() {
 // 選ぶだけの設定
 // ---------------------------------------------------------------------------
 
-function choice(name, title, value, set) {
-  const rows = now.choices[name];
+function choice(name, title, value, set, rows = now.choices[name]) {
   const id = `set-${name}`;
   return h('div', { class: 'item' }, h('label', { for: id }, title),
     h('select', { id, 'aria-describedby': `${id}-what`, data: { same: id }, on: { change: event => change(set(event.target.value)) } }, options(rows, value)),
@@ -350,7 +394,7 @@ const begin = () => [
 
 const usual = () => [
   h('h1', { tabindex: '-1' }, 'LLM Wiki の設定'),
-  h('p', { class: 'soft' }, 'この PC の、あなたの設定です。選ぶとすぐに保存され、次に始めるセッションから効きます。'),
+  h('p', { class: 'soft' }, 'この PC の、あなたの設定です。選ぶと、すぐに保存されます。'),
   h('p', { class: 'read' }, framed ? button('read', [icon('out'), 'wiki をブラウザで開く'], '開いています…', read) : h('a', { class: 'button', href: '/', data: { same: 'read' } }, 'wiki を開く')), trouble('read'),
   asking ? h('div', { class: 'band asking', role: 'alert' }, icon('caution'), h('div', null, asking.told.map(line => h('p', null, `${line}。`)), h('p', null, '変えますか?')),
     h('button', { type: 'button', class: 'small', on: { click: () => change(asking.set) } }, '変える'), h('button', { type: 'button', class: 'small', on: { click: () => { asking = null; draw(); } } }, 'やめる')) : null,
@@ -361,8 +405,10 @@ const usual = () => [
     h('p', { class: 'soft' }, 'フォルダやプロジェクトに決めた wiki が無いときに使う')) : null,
   h('details', { open: opened.has('add'), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete']('add'); } } }, h('summary', null, 'wiki を足す'), urlForm(false)),
   h('h2', null, 'AI の動き方'),
-  choice('write', '新しいページの書き方', now.write, write => ({ write })),
+  choice('write', '新しいページの書き方', now.write, write => ({ write }), [...now.choices.mine, ...now.choices.write]),
   choice('everywhere', 'AI が自分から使う所', now.everywhere ? 'on' : 'off', value => ({ everywhere: value === 'on' })),
+  now.old_guides.length ? h('div', { class: 'band quiet' }, icon('caution'), h('p', { class: 'says' }, 'AI への案内が、前の版のままです。'),
+    h('button', { type: 'button', class: 'small', on: { click: () => change({ everywhere: true }, null, '案内を新しくしました。次に始めるセッションから効きます。') } }, '案内を新しくする')) : null,
   choice('submit', 'いつ公開するか', now.submit, submit => ({ submit })),
   h('h2', null, 'プロジェクトで使う'),
   h('p', { class: 'soft' }, 'プロジェクトのフォルダに、設定と AI への案内のファイルを 3 つ置きます。コミットすると、ほかの人にも同じ設定が効きます。', now.everywhere ? null : '今は、設定を置いたプロジェクトでだけ、AI が自分から wiki を使います。'),

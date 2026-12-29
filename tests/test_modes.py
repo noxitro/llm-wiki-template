@@ -289,10 +289,29 @@ class WriteTest(ProposeCase):
         self.assertState(self.a.save(evidence(), page(), args=("--asked",)), "review")
         self.assertNotIn("state: off", self.a.wiki("search", "zzz"))  # 探すのは止めない
 
-    def test_the_project_comes_before_the_person(self) -> None:
-        self.a.project.joinpath(".llm-wiki.json").write_text(json.dumps({"wiki": self.world.url, "write": "auto"}), encoding="utf-8")
+    def test_the_person_comes_before_the_project(self) -> None:
+        """書き方は、本人が決めていれば、それが先。フォルダの設定、いつもの書き方、プロジェクトの設定、自動の順。"""
+        person = self.a.home / ".llm-wiki.json"
+        plain_one = json.loads(person.read_text(encoding="utf-8"))
+        plain_one.pop("write", None)
+        person.write_text(json.dumps(plain_one), encoding="utf-8")
+        self.assertIn("新しいページの書き方: 自動(中身に迷った所だけ聞く)(だれも決めていない)", self.a.wiki("status"))
+        self.a.project.joinpath(".llm-wiki.json").write_text(json.dumps({"wiki": self.world.url, "write": "ask"}), encoding="utf-8")
+        self.assertState(self.a.save(evidence(), page()), "off")
+        self.assertIn("(プロジェクトの設定)", self.a.wiki("status"))
+        self.setting(write="auto")
         self.assertState(self.a.save(evidence(), page()), "review")
+        self.assertIn("(本人の設定)", self.a.wiki("status"))
         self.setting(folders=[{"path": str(self.a.project), "write": "ask"}])
+        self.assertState(self.a.save(evidence(), page()), "off")
+        self.assertIn("(このフォルダの設定)", self.a.wiki("status"))
+
+    def test_the_person_can_leave_it_to_the_project(self) -> None:
+        self.a.project.joinpath(".llm-wiki.json").write_text(json.dumps({"wiki": self.world.url, "write": "ask"}), encoding="utf-8")
+        self.assertIn("新しいページの書き方: 自動", self.a.admin("settings", "--write", "auto", "--yes"))
+        self.assertState(self.a.save(evidence(), page()), "review")
+        self.assertIn("新しいページの書き方: 決めない(プロジェクトに任せる)", self.a.admin("settings", "--write", "none", "--yes"))
+        self.assertNotIn("write", json.loads((self.a.home / ".llm-wiki.json").read_text(encoding="utf-8")))
         self.assertState(self.a.save(evidence(), page()), "off")
 
 
@@ -410,7 +429,7 @@ class FolderTest(WikiTest):
             with self.subTest(bad):
                 self.assertState(self.add("--file", str(path)), "errors")
         now = json.loads(self.a.admin("settings", "--json"))
-        self.assertEqual((now["write"], now["everywhere"], now["wikis"]), ("auto", False, [self.world.url]))
+        self.assertEqual((now["write"], now["everywhere"], now["wikis"]), ("", False, [self.world.url]))
         self.assertIn("変わる所", self.add("--write", "propose", "--mark", now["mark"]))
         self.assertState(self.add("--write", "ask", "--mark", now["mark"]), "conflict")  # 見せたときから変わっている
         self.assertIn("まだ何も変えていない", self.a.admin("settings", "--write", "ask"))
@@ -431,8 +450,8 @@ class FolderTest(WikiTest):
                 settings.change({"write": "ask"}, now["mark"])
             self.assertEqual(caught.exception.state, "conflict")
             self.assertEqual(len(settings.change({"forget": here})["folders"]), 1)
-            self.assertEqual(settings.change({"write": "propose"}, yes=False)["changed"], ['write: "auto" → "propose"'])
-            self.assertEqual(settings.show()["write"], "auto")
+            self.assertEqual(settings.change({"write": "propose"}, yes=False)["changed"], ['write: "" → "propose"'])
+            self.assertEqual(settings.show()["write"], "")
 
     def test_changes_at_the_same_time(self) -> None:
         """同じ印で同時に届いたら、1 つだけが通る。"""

@@ -356,7 +356,7 @@ def _changing(cut: threading.Event) -> Callable[[dict], dict]:
     """設定の画面から頼まれたことを行う。wiki につながらなかったら cut を立てる(環境を直して開き直したとき、古い環境のサーバーを使い続けないように)。"""
     def change(asked: dict) -> dict:
         try:
-            got = settings.handle(asked)
+            got = settings.handle(asked, by_hand=True)
         except manage.Unreachable:
             cut.set()
             raise

@@ -23,8 +23,8 @@ sys.path.insert(0, str(SCRIPTS))
 
 import wiki  # noqa: E402
 import wiki_admin  # noqa: E402
-from llm_wiki import repo as repo_module  # noqa: E402
-from llm_wiki.common import load_config, parse_time  # noqa: E402
+from llm_wiki import repo as repo_module, settings  # noqa: E402
+from llm_wiki.common import WikiError, load_config, parse_time  # noqa: E402
 from llm_wiki.frontmatter import Doc  # noqa: E402
 from llm_wiki.repo import GitError, Repo, Tree  # noqa: E402
 
@@ -140,6 +140,17 @@ class Pc:
     def admin(self, *args: str, stdin: str | None = None) -> Reply:
         return self._run(wiki_admin.main, args, stdin)
 
+    def screen(self, **asked: object) -> Reply:
+        """ブラウザで開いた設定の画面で、人が押したとき。"""
+        def main(_: list[str]) -> int:
+            try:
+                print(json.dumps(settings.handle({"yes": True, **asked}, by_hand=True), ensure_ascii=False))
+                return 0
+            except WikiError as e:
+                print(f"state: {e.state}\n\n{e}")
+                return 1
+        return self._run(main, (), None)
+
     def set_up(self, scope: str | None = "render", submit: str = "auto") -> "Pc":
         self.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": self.user, "email": f"{self.user}@users.noreply.github.com", "submit": submit, "wikis": [self.world.url]}), encoding="utf-8")
         if scope:
@@ -242,11 +253,29 @@ class World:
 
     def make_remote(self) -> None:
         """空のリポジトリを作る。もうあれば、消して、同じ URL に作り直す。"""
-        if self.remote.exists():
-            shutil.rmtree(self.remote, onerror=repo_module._force_remove)
+        self._drop()
         git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.dir)
         git("config", "uploadpack.allowFilter", "true", cwd=self.remote)
         git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=self.remote)
+
+    def _drop(self) -> None:
+        """リモートと、seed が使う写しを消す(残すと、seed の側が、履歴が書き直されたと見て止まる)。"""
+        for path in (self.remote, self.dir / "home-seed"):
+            if path.exists():
+                shutil.rmtree(path, onerror=repo_module._force_remove)
+
+    def rewrite(self, *files: dict[str, str | None], back: str = "") -> str:
+        """main の履歴を書き直す。back のコミット(空なら、つながりの無い履歴)の上に、files を 1 つずつ積み直す。返すのは、新しい先端。"""
+        with swapped(LLM_WIKI_HOME=str(self.dir / f"home-rewrite-{len(list(self.dir.glob('home-rewrite-*')))}")):
+            repo = Repo(self.url)
+            repo.ensure_clone()
+            tree = Tree(repo, back or None)
+            for some in files:
+                for path, text in some.items():
+                    tree.remove(path) if text is None else tree.write(path, text)
+                tree.save("rewrite\n", ("someone", "someone@example.com"))
+            repo.git("push", "--quiet", "--force", "origin", f"{tree.commit}:refs/heads/main")
+            return tree.commit
 
     def pc(self, user: str, **kwargs) -> Pc:
         pc = Pc(self, user)
@@ -272,7 +301,7 @@ class World:
     def start(self) -> None:
         """最初の中身と、scope を 2 つ置く。"""
         if World._seeded:
-            shutil.rmtree(self.remote, onerror=repo_module._force_remove)
+            self._drop()
             shutil.copytree(World._seeded, self.remote)
             return
         template = PLUGIN / "page-repo"

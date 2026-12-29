@@ -185,6 +185,8 @@ class Wiki:
     def _read(self) -> None:
         session = Session(local=True, url=self.place.url)
         if not session.repo.exists():
+            if all(p.id != self.place.id for p in places()):
+                raise WikiError("この wiki は、登録を外してあります")  # 消した写しを、作り直さない
             self.step = "clone"
             session.repo.ensure_clone()
         if not session.repo.tip() and session.repo.unsure():  # 写しが壊れているなど。読めないだけなのに、空の wiki だと見せない
