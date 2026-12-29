@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from contextlib import contextmanager
 from unittest import mock
 
@@ -12,7 +13,7 @@ from llm_wiki.browse import find, views
 from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library
 from llm_wiki.browse.related import Related
-from llm_wiki.common import X_CLOSED, X_QUESTION, X_SEEN, X_SEEN_BY_PERSON, WikiError
+from llm_wiki.common import X_CLOSED, X_QUESTION, X_SEEN, X_SEEN_BY_PERSON, X_UNUSED, WikiError
 from llm_wiki.repo import GitError, Repo, Tree
 from llm_wiki.session import QUIET_WAIT, Session
 from test_browse_wiki import OTHER, raw
@@ -692,6 +693,20 @@ class ReopenTest(Case):
                 self.assertIn(f"{name}: scope net ごと閉じてある", got)
         self.assertEqual(self.hits(self.b, "甲の話"), [])
 
+    def test_leaving_the_closed_scope(self) -> None:
+        """閉じた scope から、開いている scope へ移す・まとめるなら、検索に出ないとは言わない。"""
+        self.put(net__a=sound("甲の話", "甲。"), net__b=sound("乙の話", "乙。", status="draft", verified="[]"), common__c=sound("丙の話", "丙。"))
+        for name in ("net/a", "net/b"):
+            self.close(self.a, name)
+        self.a.admin("close-scope", "net", "--why", WHY, "--yes")
+        base = self.b.base("net/a")
+        got = self.assertState(self.b.save(section("reopen", "net/a", base=base), section("move", "net/a", base=base, to="render/a")), "published")
+        self.assertNotIn("ごと閉じてある", got)
+        self.assertIn("render/a", self.hits(self.a, "甲の話"))
+        base = self.b.base("net/b")
+        got = self.b.save(section("reopen", "net/b", base=base), section("retire", "net/b", base=base, to="common/c", to_base=self.b.base("common/c")))
+        self.assertNotIn("ごと閉じてある", self.assertState(self.b.approve(got), "published"))
+
     def test_a_reason_with_a_link(self) -> None:
         """閉じた理由に、これから足す scope へのリンクがあっても、一覧の行は足される。"""
         self.put(net__a=sound("甲の話", "甲。"))
@@ -726,6 +741,52 @@ class AnswerTest(Case):
         self.assertIn(f"- {FOO}:", got)
         self.assertEqual([self.world.doc(p).get("status") for p in (FOO, BAR)], ["stable", "stable"])
 
+    def test_a_later_no_takes_back_an_earlier_yes(self) -> None:
+        new = (evidence(), page("common/new", title="新しい話"))
+        for args in (("--answered",), ()):
+            with self.subTest(args=args):
+                asked = self.assertState(self.a.save(*new, self.shut(FOO)), "ask")
+                self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "review")
+                self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why="違う理由"), draft=asked.id), "ask")
+                self.assertState(self.a.save(f"===== {MARK} remove close {FOO}", draft=asked.id, args=args), "review")
+                self.assertIn(f"- {FOO}:", self.assertState(self.a.save(*new, self.shut(FOO), draft=asked.id), "ask"))
+                self.a.wiki("discard", asked.id)
+
+    def close_both(self, pc) -> str:
+        """もう「使わない」の foo と、まだ使っている bar を、一緒に「使わない」にする。聞かれるのは bar だけ。"""
+        asked = self.assertState(pc.save(*(section("close", n, base=pc.base(n), why="聞いていない理由" if n == FOO else WHY) for n in (FOO, BAR))), "ask")
+        self.assertNotIn(f"- {FOO}:", asked)
+        return pc.wiki("save", "--id", asked.id, "--answered", stdin="")
+
+    def test_what_was_already_closed_is_not_closed_again_later(self) -> None:
+        c = self.world.pc("carol", submit="manual")
+        self.close(self.b)
+        told = self.assertState(self.close_both(c), "queued")
+        self.assertState(self.b.save(section("reopen", FOO, base=self.b.base(FOO))), "published")
+        self.assertState(c.wiki("submit"), "published")
+        self.assertEqual([self.world.doc(p).get("status") for p in (FOO, BAR)], ["stable", "deprecated"])
+        self.assertIn("もう「使わない」になっている", told)
+
+    def test_the_same_while_out_of_reach(self) -> None:
+        self.close(self.b)
+        self.a.base(FOO), self.a.base(BAR)
+        self.offline(True)
+        told = self.assertState(self.close_both(self.a), "pending")
+        self.offline(False)
+        self.assertState(self.b.save(section("reopen", FOO, base=self.b.base(FOO))), "published")
+        self.a.wiki("search", "x")
+        self.assertEqual([self.world.doc(p).get("status") for p in (FOO, BAR)], ["stable", "deprecated"])
+        self.assertIn("もう「使わない」になっている", told)
+
+    def test_what_was_already_open_is_not_opened_again_later(self) -> None:
+        c = self.world.pc("carol", submit="manual")
+        self.close(self.b, BAR)
+        got = self.assertState(c.save(*(section("reopen", n, base=c.base(n)) for n in (FOO, BAR))), "queued")
+        self.assertIn("「使わない」にはなっていない", got)
+        self.close(self.b)
+        self.assertState(c.wiki("submit"), "published")
+        self.assertEqual([self.world.doc(p).get("status") for p in (FOO, BAR)], ["deprecated", "stable"])
+
 
 class LeftQuestionTest(Case):
     """残した質問と、自動の見直し。"""
@@ -751,6 +812,52 @@ class LeftQuestionTest(Case):
         got = self.a.save(section("move", "net/a", base=base, to="render/a"), section("seen", "render/a", base=base), maintain=True)
         self.assertState(self.a.approve(got) if got.state == "review" else got, "published")
         self.assertIsNone(self.world.doc("render/a").get(X_QUESTION))
+
+    def test_merging_and_answering_at_once(self) -> None:
+        """質問が、廃止する方にあれば一緒に消える。残す方にあれば、seen が要る。"""
+        told = "まとめるなら、質問が残す方のページにあるときだけ `seen` を入れる"
+        for text in (self.a.guide("query"), self.a.guide("maintain")):
+            self.assertIn(told, text)
+        for name, old, kept, more in (("old", self.ask(), "", ()), ("kept", "", self.ask(), ("seen",))):
+            with self.subTest(name=name):
+                one, two = f"common/{name}-a", f"common/{name}-b"
+                self.put(**{one.replace("/", "__").replace("-", "_"): sound("甲の話", "甲。", status="draft", verified="[]", **({"x_llm_wiki_question": old} if old else {})),
+                            two.replace("/", "__").replace("-", "_"): sound("乙の話", "乙。", **({"x_llm_wiki_question": kept} if kept else {}))})
+                self.assertIn(told, self.a.wiki("show", one if old else two))
+                base = self.a.base(two)
+                got = self.a.save(section("retire", one, base=self.a.base(one), to=two, to_base=base), *(section(kind, two, base=base) for kind in more), maintain=True)
+                self.assertState(self.a.approve(got) if got.state == "review" else got, "published")
+                self.assertEqual([self.world.doc(p).get(X_QUESTION) for p in (one, two)], [None, None])
+
+    def test_an_answer_in_passing_takes_away_only_the_question(self) -> None:
+        """ふだんの作業で質問に答えても、ページの全部を見直したことにはしない。"""
+        self.put(common__a=sound("甲の話", "甲。", x_llm_wiki_question=self.ask(), x_llm_wiki_unused='["/raw/2026/12/03/more-33333333.md"]'), common__b=sound("乙の話", "乙。"))
+        self.world.seed({"wiki/raw/2026/12/03/more-33333333.md": PROOF % "ほかの環境"})
+        self.assertState(self.a.save(section("seen", "common/a", base=self.a.base("common/a"))), "published")
+        doc = self.world.doc("common/a")
+        self.assertEqual((doc.get(X_QUESTION), doc.get(X_SEEN), doc.get(X_SEEN_BY_PERSON), doc.get(X_UNUSED)), (None, None, None, ["/raw/2026/12/03/more-33333333.md"]))
+        self.assertIn("使われていない根拠", self.a.wiki("maintain"))
+        # 移すのと一緒でも同じ
+        self.put(common__a=sound("甲の話", "甲。", x_llm_wiki_question=self.ask(), x_llm_wiki_unused='["/raw/2026/12/03/more-33333333.md"]'))
+        base = self.a.base("common/a")
+        self.assertState(self.a.save(section("move", "common/a", base=base, to="render/a"), section("seen", "render/a", base=base)), "published")
+        doc = self.world.doc("render/a")
+        self.assertEqual((doc.get(X_QUESTION), doc.get(X_SEEN), bool(doc.get(X_UNUSED))), (None, None, True))
+        # 質問が無ければ、変わるものは無い
+        count = self.world.commits()
+        self.assertIn("質問は付いていない", self.assertState(self.a.save(section("seen", "common/b", base=self.a.base("common/b"))), "published"))
+        self.assertEqual(self.world.commits(), count)
+        # 見直しなら、今までどおり、見終えた印になる
+        self.assertState(self.a.save(section("seen", "render/a", base=self.a.base("render/a")), maintain=True), "published")
+        doc = self.world.doc("render/a")
+        self.assertEqual((bool(doc.get(X_SEEN)), bool(doc.get(X_SEEN_BY_PERSON)), doc.get(X_UNUSED)), (True, True, None))
+
+    def test_leaving_a_question_is_not_having_looked(self) -> None:
+        self.put(common__a=sound("甲の話", "甲。"))
+        self.world.seed({OTHER: PROOF % f"token = {KEY}"})
+        self.assertState(self.a.save(section("question", "common/a", base=self.a.base("common/a"), text="どちらを使うか"), maintain=True), "published")
+        self.assertIsNone(self.world.doc("common/a").get(X_SEEN_BY_PERSON))
+        self.assertIn(LeakTest.REASON, self.a.wiki("maintain"))
 
     def test_a_key_is_not_hidden_by_an_automatic_look(self) -> None:
         self.put(common__a=sound("甲の話", "甲。"))
@@ -844,6 +951,38 @@ class FarTest(Case):
             shown = self.b.wiki("show", *self.names)
         self.assertEqual(waits, [QUIET_WAIT])
         self.assertRegex(shown, r"決着していない矛盾: .*common/x")
+
+    def test_when_only_sending_is_refused(self) -> None:
+        """出すのだけを断られているなら、つながっているので、取り寄せる。"""
+        git("config", "receive.maxInputSize", "1", cwd=self.world.remote)
+        self.assertState(self.b.save(section("question", "common/p1", base=self.b.base("common/p1"), text="残すか")), "pending")
+        git("config", "--unset", "receive.maxInputSize", cwd=self.world.remote)
+        self.put(common__v=sound("後の話", "v。\n\n> ⚠️ 矛盾: [題2](p2.md)とも書いてある。"))
+        git("config", "receive.maxInputSize", "1", cwd=self.world.remote)
+        self.b.repo.update_state(fetched=0)  # 取り込んでから、しばらくたった
+        with self.fetches() as waits:
+            shown = self.b.wiki("show", "common/p2")
+        state = self.b.repo.state()
+        self.assertEqual((bool(state.get("unsynced")), state["retry_after"] > time.time()), (False, True))
+        self.assertEqual(waits, [QUIET_WAIT])
+        self.assertRegex(shown, r"決着していない矛盾: .*common/v")
+
+    def test_a_short_fetch_does_not_start_the_upkeep(self) -> None:
+        calls, real = [], Repo.git
+
+        def watch(repo: Repo, *args: str, **kwargs):
+            if "fetch" in args:
+                calls.append(("--no-auto-maintenance" in args, kwargs.get("timeout") == QUIET_WAIT))
+            return real(repo, *args, **kwargs)
+        with mock.patch.object(Repo, "git", watch):
+            self.b.wiki("show", *self.names)
+            self.assertIn((True, True), calls)
+            self.put(common__z=sound("また別の話", "z。"), common__w=sound("さらに別の話", "w。"))
+            self.b.admin("scopes")
+            self.b.wiki("search", "題0")
+        self.assertIn((False, False), calls)
+        self.assertNotIn((True, False), calls)
+        self.assertNotIn((False, True), calls)
 
 
 class CountTest(Case):

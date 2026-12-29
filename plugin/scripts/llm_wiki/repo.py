@@ -810,8 +810,10 @@ class Repo:
             missing = sorted({ln[1:] for ln in listed.splitlines() if ln.startswith("?")} & wanted)
         if len(missing) < least:
             return True
+        # 短い時間切れが、取り寄せた後の自動の片付けの途中に来ると、片付けの鍵が残り、その後は片付けが動かなくなる
+        keep = [] if wait is None else ["--no-auto-maintenance"]
         try:
-            self.git("-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+            self.git("-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", *keep,
                      "--filter=blob:none", "--stdin", "origin", data=("\n".join(missing) + "\n").encode(), timeout=wait or 300, check=False)
         except GitError:
             self.stalled = self.stalled or wait is None

@@ -689,7 +689,7 @@ def is_published(repo: Repo, number: str) -> bool:
                 and repo.log("-n1", "--format=%H", "--extended-regexp", f"--grep=^Wiki-Change: ([0-9]+-)?{number}$", tip).strip())
 
 
-def resting(repo: Repo) -> bool:
+def _resting(repo: Repo) -> bool:
     """少し前に出せなかったので、休んでいる。
 
     時計が大きく戻った PC で、いつまでも待ち続けない。合わせ直されて少し戻っただけなら、休んだままにする(purge の下見の後に、消したい書き込みを出さない)。
@@ -697,9 +697,9 @@ def resting(repo: Repo) -> bool:
     return 0 < float(repo.state().get("retry_after") or 0) - time.time() <= RETRY_SECONDS * 2
 
 
-def _offline(repo: Repo) -> bool:
+def offline(repo: Repo) -> bool:
     """つながらなかった直後。取り込むのも休む。"""
-    return resting(repo) and bool(repo.state().get("unsynced"))
+    return _resting(repo) and bool(repo.state().get("unsynced"))
 
 
 def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = False) -> list[str]:
@@ -710,19 +710,19 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
     """
     repo.ensure_clone()
     rest = ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest else []
-    if _offline(repo):
+    if offline(repo):
         return rest
     # つながるのに出せなかった直後は、出すのだけを休む。取り込みまで休むと、古い中身で答えたり、同じ話題のページを重ねて書いたりする
-    waiting = send and not resting(repo) and any(not c.get("held") for c in Outbox(repo).load())
+    waiting = send and not _resting(repo) and any(not c.get("held") for c in Outbox(repo).load())
     # 先端が読めなければ、間を空けずに取り込む。写しが壊れているなら、そこで作り直される
     if not latest and not waiting and repo.fresh(config["fetch_interval_seconds"]) and (repo.tip() or not repo.unsure()):
         return []
     notes: list[str] = []
     try:
         with repo.lock(timeout=30 if repo.torn() else 3):  # 写しが壊れていれば、別のセッションが作り直すのを待つ
-            if _offline(repo):  # 待つ間に、別のセッションが、つながらないのを確かめた
+            if offline(repo):  # 待つ間に、別のセッションが、つながらないのを確かめた
                 return rest
-            if waiting and not resting(repo):  # ロックを待つ間に、purge の下見が、出すのを止めていることがある
+            if waiting and not _resting(repo):  # ロックを待つ間に、purge の下見が、出すのを止めていることがある
                 result = publish(repo, config if latest else {**config, "push_attempts": min(config["push_attempts"], QUICK_ATTEMPTS)}, now)
                 notes += result.notes()
                 problem = "" if result.synced else result.pending

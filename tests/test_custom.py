@@ -133,7 +133,7 @@ class RecheckTest(WikiTest):
         def check(now: str, name: str) -> str:
             b.now = now
             base = b.base("common/build/foo")
-            reply = b.save(evidence(name, body=f"> build\n{name}"), section("verify", "common/build/foo", base=base, evidence=name), section("seen", "common/build/foo", base=base))
+            reply = b.save(evidence(name, body=f"> build\n{name}"), section("verify", "common/build/foo", base=base, evidence=name), section("seen", "common/build/foo", base=base), maintain=True)
             return b.approve(reply) if reply.state == "review" else reply
         self.assertState(check("2026-12-22T11:00:00Z", "one"), "published")
         self.assertIn("足さない", check("2026-12-22T12:00:00Z", "two"))
