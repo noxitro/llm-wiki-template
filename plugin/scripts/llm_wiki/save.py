@@ -142,8 +142,10 @@ def waiting_drafts(repo: Repo, older_than: float = 0) -> list[dict]:
     return out
 
 
-# 人に選んでもらうのを待っている下書き
+# 新しいページを選んでもらうのを待っている下書き(日がたつと消す)
 CANDIDATE = ("ask", "later")
+# 書くことは決まっていて、迷った所の答えだけを待っている下書き。前の版は CANDIDATE の分を日数で消すので、別の名前にする
+DOUBT = "doubt"
 
 
 def _split(sections: list[Section], away: set[str]) -> tuple[list[Section], list[Section]]:
@@ -158,10 +160,13 @@ def _split(sections: list[Section], away: set[str]) -> tuple[list[Section], list
 
 
 def _expired(session: Session, data: dict) -> bool:
-    """選ばれないまま日がたった候補なら、消す。一緒に渡された、今あるページの直しは、書きかけとして残す。"""
-    if data.get("state") not in CANDIDATE or time.time() - float(data.get("updated") or 0) < session.config["candidate_days"] * 86400:
+    """選ばれないまま日がたった候補なら、消す。一緒に渡された、今あるページの直しは、書きかけとして残す。書くことが決まっていて、迷った所の答えを待っている分は、消さない。"""
+    updated = float(data.get("updated") or 0)  # 聞いている間に消さないように、触ってから 1 日は待つ
+    if data.get("state") not in CANDIDATE or not data.get("waiting") or time.time() - updated < 86400 or time.time() - float(data.get("since") or updated) < session.config["candidate_days"] * 86400:
         return False
-    rest, _ = _split([Section.from_dict(s) for s in data["sections"]], set(data.get("waiting") or [s["name"] for s in data["sections"]]))
+    rest, _ = _split([Section.from_dict(s) for s in data["sections"]], set(data["waiting"]))
+    if "unsure" in data and any(s.kind != "evidence" for s in rest):  # どのページのことで迷ったのかが、分からなくなる
+        return False
     with drafts_lock(session.repo):
         if not any(s.kind != "evidence" for s in rest):
             draft_file(session.repo, data["id"]).unlink(missing_ok=True)
@@ -185,10 +190,10 @@ def drafts_with(repo: Repo, path: str) -> list[str]:
 def left_behind(session: Session, older_than: float = FORGOTTEN_SECONDS) -> list[str]:
     """途中のまま置かれている下書きを、続け方と一緒に。0 なら、渡している途中のものと、あきらめたものも挙げる。"""
     waiting = [d for d in waiting_drafts(session.repo, older_than) if not _expired(session, d)]
-    asking = [d for d in waiting if d.get("state") in CANDIDATE]
+    asking = [d for d in waiting if d.get("state") in CANDIDATE or "unsure" in d]
     left = [d for d in waiting if d not in asking and (not older_than or d.get("state") in ("review", "conflict", "errors", "similar", "ready"))]
-    out = ["前に見つけて、まだ人に選んでもらっていない知見がある。人が答えられるときだけ、元の作業の区切りで、`save --id <番号>` を動かして、出てきたとおりに聞く(自動の実行なら、触れずに続ける):",
-           *(f"- {d['id']}: {_pages_in(d)}" for d in asking[:5]), *([f"- ほか {len(asking) - 5} 件"] if len(asking) > 5 else [])] if asking else []
+    out = ["前に見つけて、まだ人に選んでもらっていないか、迷った所を聞いていない知見がある。人が答えられるときだけ、元の作業の区切りで、`save --id <番号>` を動かして、出てきたとおりに聞く(自動の実行なら、触れずに続ける):",
+           *(f"- {d['id']}: {_pages_in(d)}" + (f" — 迷った所: {d['unsure']}" if d.get("unsure") else "") for d in asking[:5]), *([f"- ほか {len(asking) - 5} 件"] if len(asking) > 5 else [])] if asking else []
     if not left:
         return out
     names = {d["id"]: _pages_in(d) + (f"(scope が {d['scope']} のプロジェクトで書いたもの)" if d.get("scope") and d["scope"] != session.scope else "") for d in left}
@@ -441,17 +446,26 @@ class Builder:
 # 受け取る
 # ---------------------------------------------------------------------------
 
+# 候補に添える、迷った所の長さ
+UNSURE_MAX = 500
+CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。"
+LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
+NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `seen` にする"
 GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使う AI に、書きかけがあると知らせる)。"
 
 
 def receive(session: Session, text: str | None, draft_id: str | None, by: str, maintain: bool = False, review: str = "", reviewer: str = "",
-            asked: bool = False, pick: list[str] | None = None, later: bool = False) -> Reply:
-    """asked: 人に頼まれた。pick: 人が選んだ新しいページ(空なら、どれも選ばなかった)。later: 人が答えられないので、候補として残す。"""
+            asked: bool = False, pick: list[str] | None = None, later: str | None = None, answered: bool = False) -> Reply:
+    """asked: 人に頼まれた。pick: 人が選んだ新しいページ(空なら、どれも選ばなかった)。later: 人が答えられないので、答えをもらうまで残す(中身は、次に聞く、迷った所。無ければ空)。answered: 迷った所の答えをもらった。"""
     session.require_writable()
     if session.write == "ask" and not (asked or maintain or draft_id):
         raise WikiError(ONLY_ASKED, state="off")
-    if (pick is not None or later) and not draft_id:
-        raise WikiError("--pick と --later は、`save --id <番号>` と一緒に使う", state="errors")
+    if (pick is not None or answered) and not draft_id:
+        raise WikiError("--pick と --answered は、`save --id <番号>` と一緒に使う", state="errors")
+    if answered and later is not None:
+        raise WikiError("--answered と --later は、一緒に使えない", state="errors")
+    if later is not None and maintain:
+        raise WikiError(NOT_IN_REVIEW, state="errors")
     if not draft_id and (not ACTOR_RE.match(by or "")):
         raise WikiError("--by に、書いている AI を <ハーネス>/<モデル> の形で書く(例: claude-code/claude-opus-5-6)", state="errors")
     given = bool(text and text.strip())
@@ -459,15 +473,25 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     unread = ["", *(f"- {p}" for p in parsed.problems)] if parsed else []
     if parsed and parsed.problems and draft_id and Outbox(session.repo).of_draft(draft_id):  # 読めないものと引き換えに、下書きへ戻さない
         return Reply("errors", ["下書きを読めなかった。前に受け取った分は、そのまま公開を待っている。直すなら、もう一度渡す。", *unread, "", f"渡し方: `save --id {draft_id}`。{_next_mark()}"])
+    if parsed and parsed.more and (pick is not None or answered):  # まだ渡していないページを、選ばれなかったことにしない
+        raise WikiError(LAST_ONLY, state="errors")
+    waiting = Outbox(session.repo).of_draft(draft_id) if draft_id else None
+    if later is not None and waiting and waiting["draft"].get("maintain"):  # 断るだけなのに、公開待ちから外さない
+        raise WikiError(NOT_IN_REVIEW, state="errors")
     draft = Draft.load(session, draft_id, take_back=given or bool(review)) if draft_id else Draft.new(session, by, maintain)
     if by and ACTOR_RE.match(by):
         draft.data["by"] = by
+    if later is not None and draft.data["maintain"]:
+        raise WikiError(NOT_IN_REVIEW, state="errors")
     draft.reading = bool(draft_id) and not given and not review
     more = False
+    chosen = [page_path(p) for p in pick or []]
     if parsed:
         if parsed.problems:
             # 読めなかった下書きは入れない。前に受け取った分は残っている
-            return _again(draft, "errors", ["下書きを読めなかった。直して、もう一度渡す。", *unread], keep=bool(draft_id))
+            flags = [*([" ".join(["--pick", *map(short, chosen)])] if pick is not None else []), *(["--answered"] if answered else []), *([f'--later "{one_line(later)}"'.replace(' ""', "")] if later is not None else [])]
+            return _again(draft, "errors", ["下書きを読めなかった。直して、もう一度渡す。", *unread], keep=bool(draft_id), flags=flags)
+        decided = answered and "unsure" in draft.data and not _undecided(session, draft)  # 答えに合わせてページを分けたり移したりした分は、書くかを聞き直さない
         clashed = draft.data.setdefault("clashed", {})
         for s in draft.sections:  # ぶつかったと言われていなくても、番号だけを替えると、その間に入った相手の直しを消す
             if s.kind == "page" and read_base(s.head.get("base", "")):
@@ -480,19 +504,34 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
                 clashed.pop(name, None)
         draft.data["sections"] = [s.as_dict() for s in merge(draft.sections, parsed)]
         more = draft.data["more"] = parsed.more
+        if decided:
+            draft.data["chosen"] = [*(draft.data.get("chosen") or []), *_undecided(session, draft)]
     elif draft.data.get("more"):  # 半分だけを出すと、続きで別のページに移すはずだった事実が消える
+        if pick is not None or answered:
+            raise WikiError(LAST_ONLY, state="errors")
+        if later is not None:
+            draft.data["unsure"] = one_line(later)[:UNSURE_MAX] or draft.data.get("unsure", "")
+            draft.store("more")
         return Reply("more", ["まだ途中までしか受け取っていない。続きの区切りを渡し、最後の分を `end` で終える(もう残りが無ければ、区切りを 1 つ、そのまま渡して `end` で終える)。",
                               _next_mark(), *_written(draft)], draft)
     if pick is not None:
-        done = _pick(session, draft, [page_path(p) for p in pick])
+        given_now = {s.name for s in parsed.sections if s.kind == "page"} if parsed else set()
+        if left := [p for p in _undecided(session, draft) if p in given_now and p not in chosen]:  # 渡したばかりのページを、黙って捨てない
+            raise WikiError(f"いま渡した新しいページ {'、'.join(map(short, left))} が、`--pick` に無い。書くなら `--pick` に足し、書かないなら区切りから外して、もう一度渡す(いま渡した区切りは受け取っていない{'。公開を待っていた分は、下書きに戻した' if waiting else ''})", state="errors")
+        done = _pick(session, draft, chosen)
         if done:
             return done
-    if asked and not draft.data.get("propose"):  # 選んでもらうことになっている分は、頼まれて続きをするときも、選んでもらう
-        draft.data["asked"] = True
-    if session.write == "propose" and not (draft.data.get("asked") or draft.data["maintain"]):  # 途中で止まっても、続きをする所の書き方で決めない
-        draft.data["propose"] = True
-    if pick is not None:
+    # 新しいページを選んでもらうかは、書き始めた所の書き方で決める。続きをする所の書き方や、頼まれた印では変えない
+    draft.data.setdefault("propose", session.write == "propose" and not (asked or draft.data.get("asked") or draft.data["maintain"]))
+    if answered:
+        draft.data.pop("unsure", None)
+    # 選んでもらうのを待つだけで、迷った所が無ければ、今あるページの直しは待たせない(_wait)
+    if later is not None and (later.strip() or "unsure" in draft.data or not (draft.data["propose"] and _undecided(session, draft))):
+        draft.data["unsure"] = one_line(later)[:UNSURE_MAX] or draft.data.get("unsure", "")
+    if pick is not None or answered:
         draft.reading = False
+        for key in ("since", "asking", "closed"):
+            draft.data.pop(key, None)
     if more:
         draft.store("more")
         return Reply("more", [f"受け取った({len(draft.sections)} 区切り)。続きを `save --id {draft.id}` で渡す。最後の分は `end` で終える。", _next_mark()], draft)
@@ -500,7 +539,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     reason = draft.data.get("reason", "") if draft.reading else ""
     draft.store("ready")  # ここから先で落ちても、渡された下書きは残る
     try:
-        return _go_on(session, draft, given, reason, review, reviewer, later)
+        return _go_on(session, draft, given, reason, review, reviewer, later is not None)
     except (Unreadable, GitError, Busy) as e:  # 渡された分のせいではないので、直した回数に数えない。同じ下書きをもう一度渡すと、2 つになる
         again = f"下書きは受け取ってあるので、少し待ってから、{'同じコマンドをもう一度' if review else f'`save --id {draft.id}` だけを'}動かす。"
         if isinstance(e, Busy):
@@ -529,28 +568,44 @@ def _new_pages(session: Session, draft: Draft) -> list[str]:
     return [s.name for s in draft.sections if s.kind == "page" and not s.head.get("base") and s.name not in session.open() and s.name not in moved]
 
 
+def _undecided(session: Session, draft: Draft) -> list[str]:
+    """新しいページのうち、書くかどうかを、まだ選んでもらっていないもの。"""
+    return [p for p in _new_pages(session, draft) if p not in (draft.data.get("chosen") or [])]
+
+
 def _pick(session: Session, draft: Draft, chosen: list[str]) -> Reply | None:
     """人が選ばなかった新しいページと、そこでだけ使う根拠を外す。何も残らなければ、下書きを消す。"""
     settled = draft.data.get("chosen") or []
-    new = [p for p in _new_pages(session, draft) if p not in settled]
+    new = _undecided(session, draft)
     unknown = [p for p in chosen if p not in new]
     if unknown:
         raise WikiError(f"{short(unknown[0])} は、この下書きの新しいページではない。選べるのは {'、'.join(map(short, new)) or 'もう無い'}", state="errors")
     draft.data["chosen"] = [*settled, *chosen]
+    draft.data.pop("unsure", None)
     kept, _ = _split(draft.sections, set(new) - set(chosen))
     if any(s.kind != "evidence" for s in kept):
         draft.data["sections"] = [s.as_dict() for s in kept]
+        if gone := [p for p in new if p not in chosen]:
+            session.notes.append(f"選ばれなかったので取り消した: {'、'.join(map(short, gone))}")
         return None
     with session.repo.lock():
         forget_draft(session.repo, {"draft": draft.data})
     return Reply("published", ["書かないことになったので、下書きを消した。これで終わり。"])
 
 
-def _propose(session: Session, draft: Draft, new: list[dict], later: bool) -> Reply:
-    """新しいページを書くかを、人に選んでもらう。"""
+def _doubt(draft: Draft) -> list[str]:
+    return [f"まだ人に聞いていない、迷った所: {draft.data['unsure'] or '(書いていない。下書きを読んで決める)'}"] if "unsure" in draft.data else []
+
+
+def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], later: bool) -> Reply:
+    """人の答えを待つ。new は、書くかどうかを選んでもらう新しいページ。迷った所(unsure)があれば、一緒に聞く。"""
     draft.data["waiting"] = [op["path"] for op in new]
+    if later:
+        draft.data.setdefault("since", time.time())
+        draft.data["closed"] = draft.data.get("closed", 0) + bool(draft.data.pop("asking", False))
+    unsure, days = "unsure" in draft.data, f"{session.config['candidate_days']} 日のうちに"
     rest, away = _split(draft.sections, set(draft.data["waiting"]))
-    if later and any(s.kind != "evidence" for s in rest):  # 今あるページの直しと、確かめた記録は、待たせずに進める
+    if later and not unsure and any(s.kind != "evidence" for s in rest):  # 今あるページの直しと、確かめた記録は、待たせずに進める
         apart = Draft(session, {**copy.deepcopy(draft.data), "id": secrets.token_hex(4), "sections": [s.as_dict() for s in away], "tries": 0, "packets": 0, "review": {}, "clashed": {}})
         apart.store("later")
         draft.data["sections"] = [s.as_dict() for s in rest]
@@ -559,17 +614,27 @@ def _propose(session: Session, draft: Draft, new: list[dict], later: bool) -> Re
         session.notes.append(f"新しいページ({'、'.join(short(op['path']) for op in new)})は、候補 {apart.id} に分けて、この PC に残した。下は、残りの直しの分")
         return _go_on(session, draft, True, "", "", "")
     if later:
-        draft.store("later")
-        return Reply("later", [f"候補として、この PC に残した。{session.config['candidate_days']} 日のうちに、人が答えられる作業があれば、そこで聞く。今はこれで終わり。"], draft)
-    draft.store("ask")
+        draft.store("later" if new else DOUBT)
+        return Reply("later", [f"人の答えを待つ分として、この PC に残した: {_pages_in(draft.data)}。{days if new else ''}人が答えられる作業があれば、そこで聞く。今はこれで終わり(迷っていないページも入っていたら、`remove` で外し、別の下書きで渡して進める)。"], draft)
+    draft.data["asking"] = True
+    draft.store("ask" if new else DOUBT)
+    cannot = f"- 質問を閉じられたら: 前にも {draft.data['closed']} 回、答えをもらえなかったので、要らないものとして `discard {draft.id}` で消し、消したことを 1 行で伝える" if draft.data.get("closed", 0) >= 2 else \
+        f"- 人が答えられないなら(自動の実行、選択肢を出すツールが無い、質問を閉じられた): `save --id {draft.id} --later \"<迷った所>\"`(中身に迷った所が無ければ、`--later` だけにする)"
+    doubt = [*_doubt(draft), "", *alike] if unsure else []
+    how = f"- 場所を変えるなら、`remove page <前のパス>` と、新しいパスの `page`(項目と本文の全部)を渡す。{_next_mark()}"
+    if not new:
+        return Reply("ask", [
+            f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}", "", *doubt,
+            f"- 答えをもらったら: 答えに合わせて直した区切りを、`save --id {draft.id} --answered` で渡す(直す所が無ければ、何も渡さずに動かす)",
+            f"- 要らないと言われたら: `discard {draft.id}`", cannot, how, *_written(draft)], draft)
     one = len(new) == 1
     return Reply("ask", [
-        "この人は、新しいページを書く前に選びたい設定にしている。選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user)で、1 回だけ聞く。文章で聞かない。",
+        f"この新しいページは、人に選んでもらってから書く。{CHOOSE}",
         f"質問: 「{'この知見' if one else 'これらの知見'}を wiki に新しく書きますか?」" + ("選択肢は「書く」と「書かない」。題名と説明を添える:" if one else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢の数に上限があれば、質問を分ける):"),
-        *(f"- {short(op['path'])}: {op['fields']['title']} — {op['fields']['description']}" for op in new), "",
+        *(f"- {short(op['path'])}: {op['fields']['title']} — {op['fields']['description']}" for op in new), "", *doubt,
+        "- 中身に迷う所があれば(決まりの「迷ったとき」)、別の質問として一緒に聞く。答えで変わる所は、下の `--pick` のコマンドに、直した区切りを付けて渡す(パスが変わるなら、新しいパスを選ぶ)",
         f"- 選ばれたら: `save --id {draft.id} --pick <選ばれたパス> ...`(選ばれなかった分は取り消される)",
-        f"- どれも選ばれなかったら: `save --id {draft.id} --pick`(パスは書かない。今あるページの直しがあれば、それだけを進める)",
-        f"- 人が答えられないなら(自動の実行、選択肢を出すツールが無い、答えが返らない): `save --id {draft.id} --later`"], draft)
+        f"- どれも選ばれなかったら: `save --id {draft.id} --pick`(パスは書かない。今あるページの直しがあれば、それだけを進める)", cannot, how, *(_written(draft) if unsure or draft.reading else [])], draft)
 
 
 def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str, reviewer: str, later: bool = False) -> Reply:
@@ -592,14 +657,17 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
             forget_draft(session.repo, change)
         return Reply("published", ["今のページから変わるものが無いので、何も出していない。これで終わり。", *(f"- {n}" for n in outcome.notes)])
     alike = _similar(session, draft, change, outcome)
-    if alike:
-        return _again(draft, "similar", [*alike, *kept])
+    if alike and later and not draft.data.get("unsure"):
+        draft.data["unsure"] = "似たページに足すか、別のページにするか"
+    unsure = "unsure" in draft.data
+    if alike and not unsure:  # 迷った所の答えを待っているなら、似たページのことも一緒に聞く
+        return _again(draft, "similar", [*alike, f"読み比べても決められず、人にも聞けないなら: `save --id {draft.id} --later \"<迷った所>\"`", *kept])
     if reason:  # 点検には通るので、このまま進めると、同じ中身を審査して、また断られる
         return _again(draft, "errors", [f"前に出せなかった理由: {reason}", "", "直した区切りだけを渡し直す(理由がもう当てはまらなければ、区切りを 1 つ、そのまま渡す)。", *kept])
     new = [op for op in change["ops"] if op["op"] == "page" and op["base"] is None and op["path"] in outcome.created]
-    new = [op for op in new if op["path"] not in (draft.data.get("chosen") or [])]
-    if new and draft.data.get("propose"):
-        return _propose(session, draft, new, later)
+    new = [op for op in new if draft.data["propose"] and op["path"] not in (draft.data.get("chosen") or [])]
+    if new or unsure:  # 答えをもらうまで、審査にも公開にも進めない
+        return _wait(session, draft, new, alike, later)
     if outcome.needs_review:
         digest = _digest(change, outcome)
         record = draft.data["review"]
@@ -615,6 +683,8 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         # 順番を待つ間に、別のコマンドが同じ下書きを出した・消した・直したなら、ここで止まる
         Draft.load(session, draft.id)
         draft.store("ready")
+        if "unsure" in draft.data:
+            raise WikiError(f"下書き {draft.id} は、この間に別のコマンドが、人の答えを待つ分にした", state="errors")
         # 見直しは頼まれた作業なので、ためずに出す。ただし、ためてある分があれば、それを重ねたページを読んで書いているので、一緒にためる
         if session.manual and (not draft.data["maintain"] or any(c.get("held") for c in Outbox(session.repo).load())):
             return _hold(session, draft, change, outcome)
@@ -636,8 +706,9 @@ def _next_mark() -> str:
     return f"次に渡す下書きの合い言葉: {new_mark()}"
 
 
-def _again(draft: Draft, state: str, lines: list[str], keep: bool = True) -> Reply:
-    """直して渡し直してもらう。同じ所で回り続けないように、数を数える。"""
+def _again(draft: Draft, state: str, lines: list[str], keep: bool = True, flags: list[str] | None = None) -> Reply:
+    """直して渡し直してもらう。同じ所で回り続けないように、数を数える。flags は、まだ受け取っていない、人の答えなどの引数。"""
+    lines = [*lines, *(["", *_doubt(draft)] if "unsure" in draft.data else [])]
     draft.data["tries"] += 0 if draft.reading else 1
     if draft.data["tries"] > MAX_TRIES:
         draft.store("stopped")
@@ -645,7 +716,7 @@ def _again(draft: Draft, state: str, lines: list[str], keep: bool = True) -> Rep
     if not keep:
         return Reply(state, [*lines, "", _next_mark()])
     draft.store(state)
-    return Reply(state, [*lines, "", f"渡し方: `save --id {draft.id}`。{_next_mark()}"], draft)
+    return Reply(state, [*lines, "", f"渡し方: `{' '.join([f'save --id {draft.id}', *(flags or [])])}`。{_next_mark()}"], draft)
 
 
 def _found(problems: dict[str, list]) -> list[str]:

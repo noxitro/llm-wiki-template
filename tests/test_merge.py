@@ -450,8 +450,8 @@ class PlaceTest(WikiTest):
         self.assertIn("「どこに置くか」の決まりと逆なら", b.wiki("guide", "maintain"))
         # 設定の無い所で見直しても、移せる scope が分かる
         n = self.world.pc("nora", scope=None)
-        self.assertIn("置ける所: `common/`、`net/`、`render/`(見直しの下書きでは", n.wiki("guide", "maintain") + n.wiki("guide", "maintain", "--part", "2"))
-        self.assertIn("置ける所: `common/`(このプロジェクトには scope の設定が無い)", n.wiki("guide", "ingest"))
+        self.assertIn("置ける所: `common/`、`net/`、`render/`(見直しの下書きでは", n.guide("maintain"))
+        self.assertIn("置ける所: `common/`(このプロジェクトには scope の設定が無い)", n.guide("ingest"))
 
 
 class LinkCase(WikiTest):

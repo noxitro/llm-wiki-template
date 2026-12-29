@@ -6,7 +6,7 @@
 | --- | --- |
 | `.claude-plugin/marketplace.json` | このリポジトリを marketplace として登録するためのマニフェスト |
 | `plugin/.claude-plugin/plugin.json`・`plugin/plugin.json` | プラグインの名前と版。前が Claude Code、後ろが Copilot(Agent Plugins v1 の書式)のもので、同じ中身にそろえる |
-| `plugin/rules/` | 決まり 5 つ。`schema.md`(ページの形と下書きの渡し方)・`query.md`(探す)・`ingest.md`(書いてよい条件と手順)・`review.md`(審査の観点)・`maintain.md`(見直し) |
+| `plugin/rules/` | 決まり 6 つ。`schema.md`(ページの形と下書きの渡し方)・`query.md`(探す)・`ingest.md`(書いてよい条件と手順)・`asked.md`(頼まれて書くとき。`guide ingest --asked` にだけ出る)・`review.md`(審査の観点)・`maintain.md`(見直し) |
 | `plugin/skills/` | スキル 5 本。`allowed-tools` は 1 行の文字列で書く(一覧で書くと、Copilot がスキルごと外す) |
 | `plugin/com.github.copilot/` | Copilot が読む場所。`agents/` は審査するサブエージェント(Claude Code からも、`plugin.json` の `agents` で同じファイルを指す)、`extensions/` は設定の画面を出す canvas |
 | `plugin/mod/`・`plugin/types/` | Claude Code の中に設定の画面を出す pane(`/wiki-settings`)と、その型 |
