@@ -396,6 +396,23 @@ def valid_days(doc: Doc, config: dict) -> int:
     return min(value, config["valid_days"]) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else config["valid_days"]
 
 
+def auto_until(doc: Doc, config: dict) -> str:
+    """自動の見直しの記録を、いつまで 1 人分として数えるか。無ければ空。
+
+    その間に同じ記録を重ねても、期限は延びない(自動の分は、いくつあっても 1 人分)。足さず、候補にも出さない(within で見る)。
+    """
+    times = [at for _, at, auto in _checks(doc, config) if auto]
+    try:
+        return format_time(max(times) + days(valid_days(doc, config))) if times else ""
+    except OverflowError:
+        return ""
+
+
+def within(until: str, now: datetime) -> bool:
+    """auto_until の期限内か。"""
+    return bool(until) and not is_stale(until, now)
+
+
 def expected_status(doc: Doc, config: dict) -> tuple[str, str | None]:
     """記録から決まる (status, stale_after)。"""
     if text_of(doc.get("status")) == "deprecated":

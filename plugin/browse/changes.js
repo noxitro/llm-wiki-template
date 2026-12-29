@@ -10,8 +10,8 @@ const last = path => path.split('/').at(-1);
 /** 変更の名前。場所で書いてある所は、いまもあるページなら、題名にする。 */
 const called = change => change.title.replace(/^wiki: /, '').split(/(?<= )|(?= )/).map(word => wiki.by.has(word) ? `「${bare(wiki.by.get(word).title)}」` : word).join('').replaceAll('」 ', '」');
 
-/** 審査の結果。確かめた記録を足しても、確定に変わらなければ、審査は要らない。 */
-const review = value => value.startsWith('verify-pass') ? h('span', { title: value.slice(12) }, '確かめた記録が、別の AI の審査を通りました') : value.startsWith('pass') ? h('span', { title: value.slice(5) }, '別の AI の審査を通りました') : value === 'none' ? h('span', { class: 'trouble' }, icon('caution'), '審査なし') : null;
+/** 審査の結果。確かめた記録を足しても、確定に変わらなければ、審査は要らない。unread は、1 ページの記録で、ほかのページの直しと一緒に、文章を変えずに触れただけか。 */
+const review = (value, unread) => unread ? h('span', null, '文章は変えていないので、文章の審査はしていません') : value.startsWith('verify-pass') ? h('span', { title: value.slice(12) }, '確かめた記録が、別の AI の審査を通りました') : value.startsWith('pass') ? h('span', { title: value.slice(5) }, '別の AI の審査を通りました') : value === 'none' ? h('span', { class: 'trouble' }, icon('caution'), '審査なし') : null;
 
 /** 日ごとに分けて並べる。path を渡すと、そのページの分だけを見せる。open は、いちばん新しい差分を開いておくか。 */
 export function changeList(found, { path = '', open = false } = {}) {
@@ -24,7 +24,7 @@ function entry(change, path, open) {
   const proofs = change.files.filter(f => f.evidence);
   return h('li', { class: 'change' },
     h('h3', null, h('a', { href: to('changes', { at: change.commit }) }, called(change))),
-    h('p', { class: 'facts' }, change.user ? h('span', null, person(change.user), ` の AI${change.by ? `(${change.by})` : ''}`) : null, h('time', { datetime: change.at }, new Date(change.at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })), review(change.review), change.pending ? h('span', { class: 'trouble pending' }, '未公開') : null),
+    h('p', { class: 'facts' }, change.user ? h('span', null, person(change.user), ` の AI${change.by ? `(${change.by})` : ''}`) : null, h('time', { datetime: change.at }, new Date(change.at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })), review(change.review, Boolean(path) && files.length > 0 && files.every(f => f.unread)), change.pending ? h('span', { class: 'trouble pending' }, '未公開') : null),
     change.files.length ? null : h('p', { class: 'soft' }, '別々に入った変更を合わせただけで、ここで変わったページはありません。'),
     // まとめて入れた変更では、1 つに何千ページもある
     paged(files, f => file(f, Boolean(path), open, files.length === 1), { name: `files ${change.commit}`, first: 20, step: 100, wrap: list => h('div', null, list) }),

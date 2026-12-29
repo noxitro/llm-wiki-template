@@ -485,11 +485,13 @@ class SendTest(WriteCase):
         self.assertIn("wiki/common/two.md", self.world.files())
 
 
-class WaitingTest(WriteCase):
+class WaitingCase(WriteCase):
     def tagged(self) -> None:
         """alice が、文章でない所だけを直す。bob の審査に通った文章は変わらないので、後でそのまま出せる。"""
         self.assertState(self.a.save(page(base=self.a.base("common/build/foo"), body=None, tags="msvc, alice")), "published")
 
+
+class WaitingTest(WaitingCase):
     def test_what_was_written_together_is_not_gone(self) -> None:
         """まだ公開していない書き込みの、1 ページだけを重ねられないとき、一緒に書いた新しいページを「無い」と言わない。"""
         base, stem = self.b.base("common/build/foo"), self.world.doc("common/build/foo").get("sources")[0]["id"]
@@ -642,6 +644,10 @@ class WaitingTest(WriteCase):
             for args in (("common/two",), ("common/new",), ("common/new", "--yes")):
                 self.assertIn(f"そのまま残る、このページの根拠: {entry['resource'][1:-3]}(", self.b.admin("purge", *args))
         self.assertEqual(self.b.outbox(), [])
+
+
+class WaitingLaterTest(WaitingCase):
+    """重ねられない書き込みがあるときの続き。根拠・消えたページ・番号と日時。"""
 
     def test_the_evidence_a_later_writing_added(self) -> None:
         """前の書き込みは重ねて読めて、その上に重ねた書き込みだけを読めないときも、後の方が足した公開済みの根拠を、黙っていない。"""

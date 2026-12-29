@@ -122,7 +122,7 @@ def run(session: Session, args: argparse.Namespace) -> str:
         args.again = f"save --id {reply.draft.id}" if reply.draft else ""
         return reply.render()
     if args.command == "packet":
-        return save.packet(session, args.id)
+        return save.packet(session, args.id, args.part)
     if args.command == "discard":
         return save.discard(session, args.id)
     if args.command == "submit":

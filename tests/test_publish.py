@@ -155,6 +155,10 @@ class TogetherTest(PublishCase):
         self.assertIn("A の文 2。", self.world.read(name))
         self.assertIn("B の文。", self.world.read(name))
 
+
+class TogetherPlaceTest(PublishCase):
+    """同時に、移す・同じ場所に作る・確かめる・まとめる。"""
+
     def test_items_rewritten_with_a_wrong_number(self) -> None:
         """期限は審査なしで公開されるので、ここで止めないと、だれも気づかない。"""
         a, b, name = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo"
@@ -349,7 +353,15 @@ class RaceTest(PublishCase):
                 self.assertIn(f"wiki/common/{n}a.md", self.world.files())
 
 
-class OfflineTest(PublishCase):
+class OfflineCase(PublishCase):
+    def tear(self, pc) -> None:
+        """写しの pack を全部、途中で切れた形にする。"""
+        for file in (pc.repo.git_dir / "objects/pack").glob("*.pack"):
+            file.chmod(0o600)
+            file.write_bytes(file.read_bytes()[:20])
+
+
+class OfflineTest(OfflineCase):
     def test_it_is_sent_at_the_next_search(self) -> None:
         a = self.world.pc("alice")
         reply = a.save(evidence(), page())
@@ -516,6 +528,10 @@ class OfflineTest(PublishCase):
                 self.assertState(a.wiki("submit"), "published")
                 self.assertIn(f"wiki/common/{submit}.md", self.world.files())
 
+
+class BrokenCopyTest(OfflineCase):
+    """手元の写しが壊れたとき・読めないとき。"""
+
     def test_a_copy_broken_by_a_power_failure_is_made_again(self) -> None:
         """出せなかった直後の、つなぎに行かない間でも、「まだ空」と答えない。写しの設定が壊れると、待っていても直らない。"""
         for n, (name, left) in enumerate((("HEAD", b""), ("config", b"\0" * 300), ("config", b""), ("packed-refs", b"\0" * 300), (VIEW, b""), (VIEW, b"\0" * 41))):
@@ -587,12 +603,6 @@ class OfflineTest(PublishCase):
         self.retry_now(a)
         a.wiki("search", "x")
         self.assertIn("wiki/common/two.md", self.world.files())
-
-    def tear(self, pc) -> None:
-        """写しの pack を全部、途中で切れた形にする。"""
-        for file in (pc.repo.git_dir / "objects/pack").glob("*.pack"):
-            file.chmod(0o600)
-            file.write_bytes(file.read_bytes()[:20])
 
     def test_sessions_wait_for_the_one_that_mends_the_copy(self) -> None:
         """壊れた写しを、いくつものセッションが同時に使う。1 つが作り直す間、ほかは待ち、もう一度は作り直さない。"""

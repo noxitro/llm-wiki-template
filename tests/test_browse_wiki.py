@@ -471,6 +471,17 @@ class HistoryTest(_Seen):
         self.assertEqual(views.changes(library, only="0" * 40), [], "この wiki に無い変更")
         self.assertTrue(history.diff(library.repo, "0" * 40, file["new"])["missing"])
 
+    def test_touched_but_not_reviewed(self) -> None:
+        """ほかのページの直しと一緒に、文章を変えずに触れたページの記録に、審査を通ったと出さないための印。"""
+        pc = self.world.pc("hina")
+        pc.write(evidence("log"), evidence("n"), page("render/shader/crack", title="ひびが入る", keywords="crack", description="ひび。"), page("render/shader/seam", title="継ぎ目が出る", keywords="seam", body="**要点**: 継ぎ目。[^n]"))
+        pc.write(page("render/shader/crack", base=pc.base("render/shader/crack"), title="題を変えた", body=None), page("render/shader/seam", base=pc.base("render/shader/seam"), body=None, tags="gpu"))
+        library = self.read(self.library)
+        for name, expected in (("crack", [False, False]), ("seam", [True, False])):
+            found = views.changes(library, f"render/shader/{name}")
+            self.assertTrue(found[0]["review"].startswith("pass"))
+            self.assertEqual([c["files"][0]["unread"] for c in found], expected, name)
+
     def test_merge_by_hand(self) -> None:
         """人が手で合わせたときに直した中身も、記録に出る。"""
         with tempfile.TemporaryDirectory() as folder:

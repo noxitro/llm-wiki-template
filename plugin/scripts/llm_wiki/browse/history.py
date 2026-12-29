@@ -7,7 +7,7 @@ from typing import NamedTuple
 from ..common import BUNDLE, X_CLOSED, X_CONFIDENCE, X_KEYWORDS, X_QUESTION, X_USER, X_VALID_DAYS, WikiError, one_line
 from ..frontmatter import Doc, text_of
 from ..pages import clean_text
-from ..publish import LAYERS
+from ..publish import LAYERS, UNREVIEWED
 from ..repo import GitError, Repo, decode
 from .library import UNREADABLE, parse
 
@@ -32,13 +32,14 @@ class Change(NamedTuple):
     review: str
     pending: bool  # この PC にだけある、まだ公開していない分
     files: list[File]
+    unread: list[str]  # 触れただけで、文章は審査していないページ
 
 
-def _trailer(name: str) -> str:
-    return f"%(trailers:key={name},valueonly,separator=%x2C)"
+def _trailer(name: str, between: str = "%x2C") -> str:
+    return f"%(trailers:key={name},valueonly,separator={between})"
 
 
-_FORM = "%x01" + "%x02".join(["%H", "%an", "%cI", "%s", _trailer("Wiki-By"), _trailer("Wiki-Review"), _trailer(LAYERS)]) + "%x02"
+_FORM = "%x01" + "%x02".join(["%H", "%an", "%cI", "%s", _trailer("Wiki-By"), _trailer("Wiki-Review"), _trailer(LAYERS), _trailer(UNREVIEWED, "%x03")]) + "%x02"
 
 
 def changes(repo: Repo, commit: str | None, paths: list[str] | None = None, limit: int = 200, only: str = "") -> list[Change]:
@@ -56,8 +57,8 @@ def changes(repo: Repo, commit: str | None, paths: list[str] | None = None, limi
         raise WikiError(UNREADABLE) from e
     out = []
     for chunk in text.split("\x01")[1:]:
-        number, user, at, title, by, review, layers, files = (chunk.split("\x02", 7) + [""] * 8)[:8]
-        out.append(Change(number, one_line(user), at, one_line(title), one_line(by), one_line(review), bool(layers.strip()), _files(files)))
+        number, user, at, title, by, review, layers, unread, files = (chunk.split("\x02", 8) + [""] * 9)[:9]
+        out.append(Change(number, one_line(user), at, one_line(title), one_line(by), one_line(review), bool(layers.strip()), _files(files), unread.strip().split("\x03")))
     return out
 
 

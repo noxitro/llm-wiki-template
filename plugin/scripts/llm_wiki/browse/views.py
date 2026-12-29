@@ -170,6 +170,6 @@ def changes(library: Library, name: str = "", limit: int = 200, only: str = "") 
     paths += [p for p in library.moved.get(paths[0], [])] if paths else []  # 場所を移す前の履歴も
     out = []
     for c in history.changes(library.repo, library.tree.commit, paths, limit, only):
-        files = [_file(library, f) for f in c.files if f.path.endswith(".md") and f.path != f"{BUNDLE}/index.md"]
+        files = [{**_file(library, f), "unread": f.path in c.unread} for f in c.files if f.path.endswith(".md") and f.path != f"{BUNDLE}/index.md"]
         out.append({"commit": c.commit, "user": c.user, "at": c.at, "title": c.title, "by": c.by, "review": c.review, "pending": c.pending, "files": files})
     return out
