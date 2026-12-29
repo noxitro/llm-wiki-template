@@ -30,8 +30,12 @@ _HIRAGANA_RE = re.compile("[\u3041-\u309f\u30fc]+")
 # 語の後ろに 1 字だけ付いて、意味を変えないもの(証明書側、描画時、接続後、英語の複数形)
 _TAILS = {"K": set("時後前中用側等類内外上下毎別先元間"), "A": {"s"}, "O": set()}
 _TAIL_CHARS = _TAILS["K"] | _TAILS["A"]
-# ただの英単語か略語(cache、Proxy、TLS)。番号や記号の入った名前より、別の意味で出てくることが多い
+# ありふれた語の形。番号や記号の入った名前と違って、そのページと関係の無い所にも、よく出てくる
 _PLAIN_RE = re.compile("[A-Za-z]?[a-z]+|[A-Z]+")
+_KANJI_WORD_RE = re.compile(f"[{_KANJI}]{{1,4}}")
+_KATA_WORD_RE = re.compile(f"[{_KATA}]{{1,6}}")
+_AMOUNT_RE = re.compile(f"[約±+-]?\\d[\\d.,:/~-]*\\s*(?:[{_KANJI}{_KATA}%°]{{1,4}}|[nuμm]?s|[kmgt]?i?b|px|[kmg]?hz|fps|dpi|[kmc]?m|x)?", re.IGNORECASE)
+_ACTION_RE = re.compile(f"[{_KANJI}]{{1,4}}(?:[\u3041-\u309f]{{1,5}}|(?:(?![がをにでのはと])[\u3041-\u309f]){{1,2}}[{_KANJI}][\u3041-\u309f]{{0,4}})")
 
 # これより多くのページが持つ語は、どのページのことか分からないので、言及とみなさない(似た話題の語としては使う)
 MAX_OWNERS = 3
@@ -47,7 +51,7 @@ STRENGTH = {"moved": 1.0, "link": 0.9, "evidence": 0.7, "topic": 0.7, "mention":
 
 class Words(NamedTuple):
     said: str               # 言及を探す文章(norm の後)。行の数は、本文と同じ
-    names: dict[str, str]   # このページを指す語(題名と keywords)。norm の後 → 元の書き方
+    names: dict[str, str]   # このページを指す語(題名と keywords。ありふれた語は除く)。norm の後 → 元の書き方
     topic: frozenset[str]   # 話題の語
 
 
@@ -68,7 +72,7 @@ def words_of(page: Page) -> Words:
     if page.deprecated or not page.readable:  # 案内だけのページは、言及の相手にも、似た話題の相手にもしない
         return Words(norm("\n".join(lines)), {}, frozenset())
     for word in (page.meta["title"], *page.meta["keywords"]):
-        if usable(name := norm(word)):
+        if usable(name := norm(word)) and not plain(word):
             names.setdefault(name, word)
     return Words(norm("\n".join(lines)), names, frozenset(search.topic_tokens(page.meta["title"], page.meta["keywords"])))
 
@@ -97,8 +101,13 @@ def usable(name: str) -> bool:
 
 
 def plain(word: str) -> bool:
-    """ただの英単語・略語・短い熟語か(cache、TLS、設定、リンク)。word は元の書き方。"""
-    return bool(_PLAIN_RE.fullmatch(word)) or not word.isascii() and len(word) <= (3 if _KANJI_RE.search(word) else 4) and len(_RUN_RE.findall(norm(word))) == 1
+    """そのページのことを指しているとは限らない、ありふれた語か。word は元の書き方。
+
+    ただの英単語と略語(cache、TLS)、短い熟語(設定、強制終了)、短いカタカナ語(レビュー)、数と単位(30 秒)、動きや様子だけの語(上書き、見つからない)。
+    似た話題を見つけるときには、これも使う。
+    """
+    name = unicodedata.normalize("NFKC", word).strip()
+    return bool(_PLAIN_RE.fullmatch(name) or _KANJI_WORD_RE.fullmatch(name) or _KATA_WORD_RE.fullmatch(name) or _AMOUNT_RE.fullmatch(name) or _ACTION_RE.fullmatch(name))
 
 
 def _starts(text: str, at: int) -> bool:
@@ -220,9 +229,9 @@ class Related:
         """どこにでも出てくる語か。10% か 3 ページの多い方(多くて 8 ページ)を超え、全ページの 1% も超えて出る。"""
         return len(self._mentions[2].get(name, ())) > max(3, min(8, self.count // 10), self.count // 100)
 
-    def _tie(self, name: str, owner: str) -> float:
-        """言及の強さ。何ページもが持つ語と、ただの単語は、弱くする。"""
-        return STRENGTH["mention"] / len(self.owners[name]) * (0.4 if plain(self.words[owner].names[name]) else 1)
+    def _tie(self, name: str) -> float:
+        """言及の強さ。何ページもが持つ語は、弱くする。"""
+        return STRENGTH["mention"] / len(self.owners[name])
 
     def said_by(self, path: str) -> list[tuple[str, str, int]]:
         """path の語を、path へのリンクを張らずに使っているページ [(ページ, 語, 行)]。強い順。"""
@@ -232,7 +241,7 @@ class Related:
             if len(self.owners[name]) <= MAX_OWNERS and not self._too_common(name):
                 for other in sayers.get(name, ()):
                     if other != path and not self.library.links[other][path] and not self.library.pages[other].deprecated:
-                        out[other] = max(out.get(other, (0.0, "")), (self._tie(name, path), name))
+                        out[other] = max(out.get(other, (0.0, "")), (self._tie(name), name))
         return [(other, name, found[other][name]) for other, (_, name) in sorted(out.items(), key=lambda r: (-r[1][0], r[0]))]
 
     def says(self, path: str) -> list[tuple[str, str, int]]:
@@ -292,9 +301,9 @@ class Related:
         if page.deprecated and (to := library.successor(path)) != path:
             ties[to].append(("to", STRENGTH["moved"], ""))
         for other, name, _ in self.says(path):
-            ties[other].append(("says", self._tie(name, other), self.words[other].names[name]))
+            ties[other].append(("says", self._tie(name), self.words[other].names[name]))
         for other, name, _ in self.said_by(path):
-            ties[other].append(("said", self._tie(name, path), self.words[path].names[name]))
+            ties[other].append(("said", self._tie(name), self.words[path].names[name]))
         for resource, title in page.sources.values():
             who = library.used_by("wiki" + resource)
             for other in who if 2 <= len(who) <= MAX_SHARED["evidence"] else ():
@@ -327,7 +336,7 @@ class Related:
         if kind == "topic":
             return [(s, p) for s, p in self.near(path, each, 500) if s >= 0.2] if self.words[path].topic else []
         if kind == "mention":
-            return heapq.nlargest(each, {(self._tie(name, other), other) for other, name, _ in self.says(path)})
+            return heapq.nlargest(each, {(self._tie(name), other) for other, name, _ in self.says(path)})
         groups = [("evidence", self.library.used_by("wiki" + r)) for r, _ in self.library.pages[path].sources.values()] if kind == "evidence" else [("tag", self.tagged[t]) for t in self.library.pages[path].meta["tags"]]
         found = {(STRENGTH[k] / (len(who) - 1), other) for k, who in groups if 2 <= len(who) <= MAX_SHARED[k] for other in who if other != path}
         return heapq.nlargest(each, found)

@@ -3,7 +3,7 @@
 import { fold, keep } from './dom.js';
 
 /** 開いている wiki。load() が中身を入れ替える。 */
-export const wiki = { id: '', key: '', version: '', rows: [], by: new Map(), scopes: [], zones: new Map(), types: {}, user: '', registered: true, heading: '', needed: 1 };
+export const wiki = { id: '', key: '', version: '', rows: [], by: new Map(), scopes: [], many: false, zones: new Map(), types: {}, user: '', registered: true, heading: '', needed: 1 };
 /** どの wiki でも同じもの。呼び名は、検索の書き方と同じものを、サーバーから受け取る。 */
 export const site = { wikis: [], user: '', version: '', states: {}, kinds: {}, fields: {}, flags: {}, signs: {} };
 
@@ -50,6 +50,19 @@ export async function ask(path, params = {}, signal) {
 // 全ページの写し
 // ---------------------------------------------------------------------------
 
+const HUES = 8;  // 見分けられる色の数。これより後ろは、灰色
+
+/** ページの話題(scope の下の、初めのフォルダまで)。フォルダに入っていないページは、scope だけ。 */
+export const subject = path => path.split('/').slice(0, -1).slice(0, 2).join('/');
+/** 話題を、ページの多い順に。scope そのものは入れない。 */
+function busiest(rows) {
+  const count = new Map();
+  for (const { path, state } of rows) if (state !== 'deprecated') count.set(subject(path), (count.get(subject(path)) ?? 0) + 1);
+  return [...count].filter(([name]) => name.includes('/')).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([name]) => name);
+}
+/** フォルダの色の番号(0 は灰色)。scope が 2 つ以上あれば scope ごと、1 つだけなら話題ごと。 */
+export const zone = folder => wiki.zones.get(folder.split('/').slice(0, wiki.many ? 1 : 2).join('/')) ?? 0;
+
 /** 読み直して、変わったページを返す(消えたページは、前の行のまま)。待つ間に別の wiki へ移っていたら、何も入れ替えない。 */
 export async function load(id = wiki.id, signal) {
   const was = wiki.id;
@@ -58,12 +71,13 @@ export async function load(id = wiki.id, signal) {
   if (wiki.id !== was) throw new DOMException('', 'AbortError');
   const before = wiki.id === id ? wiki.by : null;
   Object.assign(wiki, found, { id });
-  wiki.zones = new Map(found.scopes.map((s, i) => [s.name, i < 8 ? i + 1 : 0]));
+  wiki.many = found.scopes.length > 1;
+  wiki.zones = new Map((wiki.many ? found.scopes.map(s => s.name) : busiest(found.rows)).slice(0, HUES).map((name, i) => [name, i + 1]));
   wiki.by = new Map();
   found.rows.forEach((row, i) => {
     row.i = i;
-    row.zone = wiki.zones.get(row.scope) ?? 0;
     row.folder = row.path.slice(0, row.path.lastIndexOf('/'));
+    row.zone = zone(row.folder);
     row.out = [];
     row.in = [];
     wiki.by.set(row.path, row);

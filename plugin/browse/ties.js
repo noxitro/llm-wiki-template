@@ -1,6 +1,6 @@
-// 右の柱のつながり: 近所の図と、リンク元・リンク先・リンクの無い言及・近い話題。どれにも、つながる理由を付ける。
+// 右の柱のつながり: まわりのグラフと、リンク元・リンク先・近い話題・リンクの無い言及。どれにも、つながる理由を付ける。
 
-import { fill, fold, h, number } from './dom.js';
+import { bare, fill, fold, h, number } from './dom.js';
 import { neighbours } from './local.js';
 import { inline, plain } from './markup.js';
 import { failed, newest, paged, part, shortRow } from './parts.js';
@@ -23,7 +23,7 @@ export function around(found, signal) {
       if (!signal.aborted) fill(ties, linked(now), failed(error, show));
     }
   };
-  return { el: [h('section', null, h('h2', null, '近所'), local), ties], ready: show(), again: fresh => { now = fresh; fill(local, neighbours(now.path, signal)); show(); } };
+  return { el: [h('section', null, h('h2', null, 'まわりのグラフ'), local), ties], ready: show(), again: fresh => { now = fresh; fill(local, neighbours(now.path, signal)); show(); } };
 }
 
 const context = (path, l) => h('p', { class: 'context' }, l.heading ? h('a', { class: 'context-at', href: pageUrl(path, l.at) }, l.heading) : null, l.code ? h('code', null, plain(l.line)) : inline(l.line));
@@ -35,22 +35,23 @@ function linked(found, got) {
   const out = found.out.filter(o => page(o.path));
   const there = new Set([...back, ...out].map(r => r.path));
   const fresh = list => (list ?? []).filter(m => page(m.path) && !there.has(m.path) && there.add(m.path));
+  const mentions = new Set([...got?.said ?? [], ...got?.says ?? []].map(m => m.path));  // 言及だけでつながるページは、下の節に、その行と一緒に出す
+  const close = fresh(got?.rows.filter(r => r.weight >= LEAST && (!mentions.has(r.path) || r.why.some(w => because(w))))).map(r => [page(r.path), r.why.map(because).filter(Boolean)]).filter(([, reasons]) => reasons.length);
   const said = fresh(got?.said);
   const says = fresh(got?.says);
-  const close = fresh(got?.rows.filter(r => r.weight >= LEAST)).map(r => [page(r.path), r.why.map(because).filter(Boolean)]).filter(([, reasons]) => reasons.length);
   const section = (title, name, rows, none) => rows.length || none ? part(title, rows.length ? listed(rows, name) : h('p', { class: 'soft' }, none), rows.length || null) : null;
   return [
     section('ここへのリンク', 'back', back.map(b => [page(b.path), [b.lines.map(l => context(b.path, l)), b.more ? why(`ほか ${number(b.more)} 行`) : null]]), unread() ? '本文を読めているページからは、リンクされていません。' : 'どのページからも、リンクされていません。'),
     section('ここからのリンク', 'out', out.map(o => [page(o.path), o.count > 1 ? h('span', { class: 'soft' }, ` ${o.count} か所`) : null])),
-    section('リンクの無い言及', 'said', [...said.map(m => [page(m.path), [why(`このページの「${m.word}」が出てきます`), m.lines.map(l => context(m.path, l))]]), ...says.map(m => [page(m.path), why(`このページに「${m.word}」が出てきます`)])]),
     section('近い話題', 'close', close.map(([r, reasons]) => [r, why(reasons.slice(0, 2).join('。'))])),
+    section('リンクの無い言及', 'said', [...said.map(m => [page(m.path), [why(`このページの「${m.word}」が出てきます`), m.lines.map(l => context(m.path, l))]]), ...says.map(m => [page(m.path), why(`このページに「${m.word}」が出てきます`)])]),
   ];
 }
 
 function because([kind, strength, text]) {
   switch (kind) {
     case 'topic': return `同じ語が多い: ${text}`;
-    case 'evidence': return `同じ根拠「${text}」を使っています`;
+    case 'evidence': return `同じ根拠「${bare(text)}」を使っています`;
     case 'together': return '一緒に書き換えられたことがあります';
     case 'tag': return strength >= 0.05 ? `同じタグ: ${text}` : '';
     case 'from': return 'ここへまとめられたページ';

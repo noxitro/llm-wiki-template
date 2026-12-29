@@ -1,6 +1,6 @@
 // 根拠: ページの下の一覧と、1 件だけの画面。根拠は、見たままの記録なので、飾らずに書かれたとおりに見せる。
 
-import { ago, copy, fill, h, icon, number, when } from './dom.js';
+import { ago, bare, copy, fill, h, icon, number, titled, when } from './dom.js';
 import { light } from './lit.js';
 import { blocks, recorded } from './markup.js';
 import { failed, joined, shortRow, waiting } from './parts.js';
@@ -51,7 +51,7 @@ export function proofs(found, signal) {
 function item(s) {
   const facts = h('span', { class: 'proof-facts' });
   const inside = h('div', { class: 'proof-body' }, waiting(3));
-  const el = h('li', null, h('details', null, h('summary', null, h('span', { class: 'proof-number' }, s.n || '–'), h('span', null, s.title || s.id), facts), inside));
+  const el = h('li', null, h('details', null, h('summary', null, h('span', { class: 'proof-number' }, s.n || '–'), h('span', null, titled(s.title || s.id)), facts), inside));
   return { el, inside, show(got) {
     fill(facts, kind(got), got.at ? ` ${ago(got.at)}` : null, s.used ? null : h('span', { class: 'trouble' }, '本文で使っていない'), got.there ? null : h('span', { class: 'trouble' }, icon('caution'), '見つからない'));
     fill(inside, got.from ? h('p', { class: 'soft' }, got.from) : null, urls(got), evidenceBody(got, 60), h('p', { class: 'soft' }, h('a', { href: pageUrl(got.path) }, 'この根拠だけを開く'), got.pages.length > 1 ? `(ほか ${got.pages.length - 1} ページも使っています)` : null));
@@ -65,7 +65,8 @@ export async function raw({ name }) {
   if (!found.there) throw new Problem('', 'not_found');
   const users = found.pages.map(p => wiki.by.get(p)).filter(Boolean);
   return {
-    title: found.title || path,
+    title: bare(found.title || path),
+    heading: titled(found.title || path),
     body: h('article', { class: 'page' }, evidenceFacts(found), h('p', { class: 'soft' }, '確かめたときの記録です。後から書き換えられることはありません。'), found.from ? h('p', null, `場所と版: ${found.from}`) : null, urls(found),
       found.text ? h('p', null, h('button', { type: 'button', class: 'small', on: { click: () => copy(found.text, '根拠をコピーしました') } }, icon('copy'), 'コピー')) : null, evidenceBody(found)),
     aside: h('section', null, h('h2', null, 'この根拠を使うページ', users.length || !unread() ? h('span', { class: 'count' }, number(users.length)) : null), users.length ? h('ul', { class: 'plain' }, users.map(r => shortRow(r))) : h('p', { class: 'soft' }, unread() ? '本文を読めているページでは、使われていません。' : '使っているページはありません。')),

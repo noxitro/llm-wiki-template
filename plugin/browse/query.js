@@ -1,11 +1,11 @@
-// 条件の欄: 検索・一覧・案内図の、どれでも同じ書き方と、同じ動き。入口の欄からも、ここへ来る。
+// 条件の欄: 検索・一覧・グラフの、どれでも同じ書き方と、同じ動き。入口の欄からも、ここへ来る。
 
 import { fill, h, icon, later, number, swap, typing } from './dom.js';
 import { marked, onMarks, toggleMark } from './mine.js';
-import { mark, ORDER, SURE, tally, typeName } from './parts.js';
-import { pasted, site, term, to } from './store.js';
+import { mark, ORDER, SURE, tally, topic, typeName } from './parts.js';
+import { pasted, site, subject, term, to, wiki } from './store.js';
 
-const VIEWS = [['search', 'search', '検索'], ['list', 'list', '一覧'], ['map', 'map', '案内図']];
+const VIEWS = [['search', 'search', '検索'], ['list', 'list', '一覧'], ['map', 'map', 'グラフ']];
 const tidy = text => text.trim().replace(/\s+/g, ' ');
 
 /**
@@ -71,11 +71,11 @@ export function queryBar({ verb, q = '', as = '', label, hint, change, signal })
       settled = Boolean(at.q);
       links();
     },
-    /** サーバーがどう読んで探したか。 */
-    tell(got, total) {
+    /** サーバーがどう読んで探したか。called は、数の前に付ける言葉。 */
+    tell(got, total, called = '') {
       const cut = p => tidy(at.q.slice(0, p.start) + at.q.slice(p.end));
       swap(chips, got?.parts.map(p => h('li', null, h('button', { type: 'button', class: 'chip', 'aria-label': `条件「${p.text}」を外す`, on: { click: () => set({ ...at, q: cut(p) }) } }, p.text, icon('close')))), input);
-      swap(told, [h('b', null, `${number(total)} ページ`),
+      swap(told, [h('b', null, `${called}${number(total)} ページ`),
         got?.parts.length ? h('span', null, got.explain) : null,
         at.as === 'text' ? h('span', null, '貼った文を、ただの文字として探しています。', h('button', { type: 'button', class: 'plain-button', on: { click: () => set({ q: at.q }) } }, '検索の書き方として読む')) : got?.plain ? h('span', null, '記号も、ただの文字として探しました。') : null,
         got?.others ? h('span', null, h('button', { type: 'button', class: 'plain-button', on: { click: () => set({ q: at.q, as: 'text' }) } }, `記号をただの文字として読むと ${number(got.others)} ページ`)) : null,
@@ -126,7 +126,7 @@ export function facets(rows, bar) {
   const states = new Map(tally(rows, r => r.state));
   return [
     part('状態', 'state', ORDER.filter(s => states.has(s)).map(s => [s, states.get(s)]), v => site.states[v]),
-    part('scope', 'scope', tally(rows, r => r.scope)),
+    wiki.many ? part('scope', 'scope', tally(rows, r => r.scope)) : part('話題', 'path', tally(rows, r => r.folder === r.scope ? '' : subject(r.path)), v => `${v}/`, topic),
     part('種類', 'type', tally(rows, r => r.type), typeName),
     part('タグ', 'tag', tally(rows, r => r.tag)),
     part('確度', 'confidence', tally(rows, r => r.confidence), v => v, v => SURE[v] ?? v),

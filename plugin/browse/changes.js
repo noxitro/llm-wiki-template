@@ -7,6 +7,8 @@ import { ask, pageUrl, to, wiki } from './store.js';
 
 const HOW = { A: ['plus', '書いた'], M: ['again', '変えた'], D: ['close', '消した'] };
 const last = path => path.split('/').at(-1);
+/** 変更の名前。場所で書いてある所は、いまもあるページなら、題名にする。 */
+const called = change => change.title.replace(/^wiki: /, '').split(/(?<= )|(?= )/).map(word => wiki.by.has(word) ? `「${bare(wiki.by.get(word).title)}」` : word).join('').replaceAll('」 ', '」');
 
 /** 審査の結果。確かめた記録を足すだけのときは、審査が要らない。 */
 const review = value => value.startsWith('pass') ? h('span', { title: value.slice(5) }, '別の AI の審査を通りました') : value === 'none' ? h('span', { class: 'trouble' }, icon('caution'), '審査なし') : null;
@@ -21,15 +23,16 @@ function entry(change, path, open) {
   const files = change.files.filter(f => !f.evidence && (!path || f.path === path || change.files.length === 1 || !wiki.by.has(f.path)));
   const proofs = change.files.filter(f => f.evidence);
   return h('li', { class: 'change' },
-    h('h3', null, h('a', { href: to('changes', { at: change.commit }) }, change.title.replace(/^wiki: /, ''))),
+    h('h3', null, h('a', { href: to('changes', { at: change.commit }) }, called(change))),
     h('p', { class: 'facts' }, change.user ? h('span', null, person(change.user), ` の AI${change.by ? `(${change.by})` : ''}`) : null, h('time', { datetime: change.at }, new Date(change.at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })), review(change.review), change.pending ? h('span', { class: 'trouble pending' }, '未公開') : null),
     change.files.length ? null : h('p', { class: 'soft' }, '別々に入った変更を合わせただけで、ここで変わったページはありません。'),
     // まとめて入れた変更では、1 つに何千ページもある
-    paged(files, f => file(f, Boolean(path), open), { name: `files ${change.commit}`, first: 20, step: 100, wrap: list => h('div', null, list) }),
+    paged(files, f => file(f, Boolean(path), open, files.length === 1), { name: `files ${change.commit}`, first: 20, step: 100, wrap: list => h('div', null, list) }),
     proofs.length ? h('div', { class: 'soft proof-files' }, '根拠: ', paged(proofs, f => h('li', null, f.there ? h('a', { href: pageUrl(f.path), data: { path: f.path } }, last(f.path)) : last(f.path), f.how === 'D' ? '(消した)' : null), { name: `proofs ${change.commit}`, first: 12, step: 100 })) : null);
 }
 
-function file(f, single, open) {
+/** single は、1 ページの記録の中か。alone は、見出しの題名と同じページなので、題名をくり返さなくてよいか。 */
+function file(f, single, open, alone) {
   const [sign, how] = HOW[f.how] ?? ['doc', '変えた'];
   const row = wiki.by.get(f.path);
   let asked = false;
@@ -37,7 +40,7 @@ function file(f, single, open) {
     if (!box.open || asked) return;
     asked = true;
     box.append(soon(() => ask('diff', { old: f.old, new: f.new }), difference, null, { class: 'diff', lines: 3 }));
-  } } }, h('summary', null, icon(sign), h('b', null, how), h('span', null, single ? '変わった所' : row ? bare(row.title) : f.path)), single || !row ? null : h('p', { class: 'file-link' }, pageLink(f.path, 'このページを開く')));
+  } } }, h('summary', null, icon(sign), h('b', null, how), h('span', null, single || alone && row ? '変わった所' : row ? bare(row.title) : f.path)), single || !row ? null : h('p', { class: 'file-link' }, pageLink(f.path, 'このページを開く')));
   box.open = open;
   return box;
 }
@@ -74,7 +77,7 @@ export async function changes({ params, signal }) {
   const all = h('p', null, h('a', { href: to('changes') }, '全部の記録を見る'));
   if (at) {
     const [found] = await ask('changes', { at }, signal);
-    return found ? { title: found.title.replace(/^wiki: /, ''), body: [all, h('div', { class: 'history one' }, changeList([found], { open: true }))] } : { title: '変更が見つかりません', body: [empty('この変更は、いまの wiki の履歴にはありません'), all] };
+    return found ? { title: called(found), body: [all, h('div', { class: 'history one' }, changeList([found], { open: true }))] } : { title: '変更が見つかりません', body: [empty('この変更は、いまの wiki の履歴にはありません'), all] };
   }
   let limit = Math.max(STEP, kept().more?.changes ?? 0);
   const box = h('div', { class: 'history' });
