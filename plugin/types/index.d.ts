@@ -1,4 +1,5 @@
-export type FolderRule = { path: string; wiki: string; write: string; off: boolean; above?: { wiki?: string; write?: string } }
+/** off は、決めていなければ null。used は、上のフォルダの設定も合わせて、wiki を使うか。 */
+export type FolderRule = { path: string; wiki: string; write: string; off: boolean | null; used: boolean; above?: { wiki?: string; write?: string } }
 export type WikiSettings = {
   write: string
   submit: string

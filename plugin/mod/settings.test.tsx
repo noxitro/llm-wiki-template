@@ -9,7 +9,7 @@ const NOW = {
   write: 'auto', submit: 'manual', everywhere: false, mark: 'm1', told: [] as string[],
   wikis: ['https://github.com/example/notes', 'https://github.com/example/second'],
   names: { 'https://github.com/example/notes': 'example/notes', 'https://github.com/example/second': 'example/second' },
-  folders: [{ path: '/work/tool', wiki: '', write: '', off: false }],
+  folders: [{ path: '/work/tool', wiki: '', write: '', off: null, used: true }],
   choices: {
     write: [['auto', '自動', '聞かずに書く'], ['propose', '提案', '聞いてから書く']],
     everywhere: [['off', 'プロジェクトだけ', ''], ['on', 'PC 全体', '']],

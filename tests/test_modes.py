@@ -4,13 +4,14 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import threading
 import time
 import unittest
 from unittest import mock
 
-from helpers import WikiTest, World, evidence, git, page, section
+from helpers import WikiTest, World, evidence, git, page, section, swapped
 from llm_wiki import common, settings
-from llm_wiki.repo import wiki_key
+from llm_wiki.repo import Busy, wiki_key
 
 TWO = (evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
 
@@ -80,6 +81,34 @@ class WriteTest(WikiTest):
         for write in ("auto", "ask"):
             self.setting(folders=[{"path": str(self.a.project), "write": write}])
             self.assertState(self.a.save_again(reply.id), "ask")
+        self.setting(folders=[{"path": str(self.a.project), "off": True}])
+        for _ in range(2):  # 頼まれた印は、選んでもらうのをやめる印ではない
+            self.assertState(self.a.wiki("save", "--id", reply.id, "--asked", stdin=""), "ask")
+        self.assertState(self.a.wiki("save", "--id", reply.id, "--asked", "--pick", "common/build/foo", stdin=""), "review")
+
+    def test_an_unfinished_page_is_asked_wherever_it_is_continued(self) -> None:
+        wrong = self.assertState(self.a.save(evidence(), page(confidence="?")), "errors")
+        half = self.assertState(self.a.save(evidence(), end="more"), "more")
+        self.setting(write="auto")
+        self.assertState(self.a.save(page(), draft=wrong.id), "ask")
+        self.assertState(self.a.save(page(), draft=half.id), "ask")
+
+    def test_what_is_waiting_stays_when_the_switch_cannot_finish(self) -> None:
+        """「頼んだとき」に変えるのは、印を付けられたときだけ。"""
+        self.setting(write="auto")
+        reply = self.a.save(evidence(), page())
+        token = self.a.review(reply)
+        gone = self.world.dir / "gone"
+        self.world.remote.rename(gone)
+        self.assertState(self.a.approve(reply, token), "pending")
+        gone.rename(self.world.remote)
+        with swapped(LLM_WIKI_HOME=str(self.a.home)):
+            with mock.patch("llm_wiki.repo.file_lock", side_effect=Busy()), self.assertRaises(Busy):
+                settings.change({"submit": "manual"})
+            self.assertEqual(settings.show()["submit"], "auto")
+            self.assertIn("頼まれるまで出さない", settings.change({"submit": "manual"})["told"][0])
+        self.a.wiki("search", "zzz")
+        self.assertNotIn("wiki/common/build/foo.md", self.world.files())
 
     def test_a_page_added_after_the_choice_is_asked(self) -> None:
         reply = self.a.save(evidence(), page())
@@ -160,6 +189,19 @@ class FolderTest(WikiTest):
         self.add("--folder", str(self.a.project), "--forget")
         self.assertState(self.a.wiki("search", "x"), "off")
 
+    def test_a_folder_under_one_that_is_off(self) -> None:
+        self.add("--folder", str(self.a.project.parent), "--off")
+        with mock.patch("llm_wiki.setup.home", lambda: self.a.home):
+            now = settings.change({"folder": {"path": str(self.a.project)}})  # 足しただけ
+        self.assertEqual([r["used"] for r in now["folders"]], [False, False])
+        self.assertState(self.a.wiki("search", "x"), "off")
+        self.add("--folder", str(self.a.project), "--write", "ask")
+        self.assertIn("当たり", self.a.wiki("search", "x"))
+        self.add("--folder", str(self.a.project), "--forget")
+        self.assertState(self.a.wiki("search", "x"), "off")
+        self.add("--folder", str(self.a.project), "--on")
+        self.assertIn("当たり", self.a.wiki("search", "x"))
+
     def register(self) -> None:
         self.a.admin("setup-user", "--user", "alice", "--email", "alice@users.noreply.github.com", "--wiki", self.other.url, "--yes")
 
@@ -239,9 +281,9 @@ class FolderTest(WikiTest):
         with mock.patch("llm_wiki.setup.home", lambda: self.a.home):
             here = str(self.a.project)
             now = settings.change({"folder": {"path": here, "write": "ask"}})
-            self.assertEqual([(r["write"], r["off"]) for r in now["folders"]], [("ask", False)])
+            self.assertEqual([(r["write"], r["off"], r["used"]) for r in now["folders"]], [("ask", None, True)])
             now = settings.change({"folder": {"path": here, "off": True}}, now["mark"])
-            self.assertEqual([(r["write"], r["off"]) for r in now["folders"]], [("ask", True)])  # 渡していない項目は残す
+            self.assertEqual([(r["write"], r["off"], r["used"]) for r in now["folders"]], [("ask", True, False)])  # 渡していない項目は残す
             sub = settings.change({"folder": {"path": str(self.a.project / "sub")}})["folders"][1]
             self.assertEqual(sub["above"], {"write": "ask"})
             with self.assertRaises(common.WikiError) as caught:
@@ -250,6 +292,23 @@ class FolderTest(WikiTest):
             self.assertEqual(len(settings.change({"forget": here})["folders"]), 1)
             self.assertEqual(settings.change({"write": "propose"}, yes=False)["changed"], ['write: "auto" → "propose"'])
             self.assertEqual(settings.show()["write"], "auto")
+
+    def test_changes_at_the_same_time(self) -> None:
+        """同じ印で同時に届いたら、1 つだけが通る。"""
+        with mock.patch("llm_wiki.setup.home", lambda: self.a.home):
+            mark, got = settings.show()["mark"], []
+
+            def send(wanted: dict) -> None:
+                try:
+                    got.append(settings.change(wanted, mark) and "ok")
+                except common.WikiError as e:
+                    got.append(e.state)
+            threads = [threading.Thread(target=send, args=(w,)) for w in ({"write": "ask"}, {"folder": {"path": str(self.a.project), "off": True}}, {"write": "propose"})]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(sorted(got), ["conflict", "conflict", "ok"])
 
 
 class EverywhereTest(WikiTest):
@@ -279,6 +338,19 @@ class EverywhereTest(WikiTest):
         claude.write_text("置いた後に直した\n", encoding="utf-8")
         self.assertIn("手で直してあるので残す", a.admin("settings", "--everywhere", "off", "--yes"))
         self.assertTrue(claude.exists())
+
+    def test_guides_placed_elsewhere_are_removed_too(self) -> None:
+        a = self.world.pc("alice")
+        one, other = a.home / "one.md", a.home / "other.md"
+        with mock.patch("llm_wiki.setup.home", lambda: a.home):
+            with mock.patch("llm_wiki.setup.person_guides", lambda: {one: "案内"}):
+                settings.change({"everywhere": True})
+            with mock.patch("llm_wiki.setup.person_guides", lambda: {other: "案内"}):
+                with mock.patch("llm_wiki.setup.remove_file", side_effect=PermissionError()), self.assertRaises(PermissionError):
+                    settings.change({"everywhere": False})
+                self.assertTrue(settings.show()["everywhere"])  # 消せなければ、設定も変えない
+                self.assertEqual(settings.change({"everywhere": False})["changed"], ["everywhere: true → false", f"{one}: 消す"])
+        self.assertFalse(one.exists())
 
     def test_a_project_without_a_scope(self) -> None:
         a = self.world.pc("alice")

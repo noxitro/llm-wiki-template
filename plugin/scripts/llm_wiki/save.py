@@ -487,8 +487,10 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         done = _pick(session, draft, [page_path(p) for p in pick])
         if done:
             return done
-    if asked:
+    if asked and not draft.data.get("propose"):  # 選んでもらうことになっている分は、頼まれて続きをするときも、選んでもらう
         draft.data["asked"] = True
+    if session.write == "propose" and not (draft.data.get("asked") or draft.data["maintain"]):  # 途中で止まっても、続きをする所の書き方で決めない
+        draft.data["propose"] = True
     if asked or pick is not None:
         draft.reading = False
     if more:
@@ -546,8 +548,7 @@ def _pick(session: Session, draft: Draft, chosen: list[str]) -> Reply | None:
 
 def _propose(session: Session, draft: Draft, new: list[dict], later: bool) -> Reply:
     """新しいページを書くかを、人に選んでもらう。"""
-    # 書き方が違うフォルダで続きをしても、選んでもらうまでは書かない
-    draft.data["propose"], draft.data["waiting"] = True, [op["path"] for op in new]
+    draft.data["waiting"] = [op["path"] for op in new]
     rest, away = _split(draft.sections, set(draft.data["waiting"]))
     if later and any(s.kind != "evidence" for s in rest):  # 今あるページの直しと、確かめた記録は、待たせずに進める
         apart = Draft(session, {**copy.deepcopy(draft.data), "id": secrets.token_hex(4), "sections": [s.as_dict() for s in away], "tries": 0, "packets": 0, "review": {}, "clashed": {}})
@@ -597,7 +598,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         return _again(draft, "errors", [f"前に出せなかった理由: {reason}", "", "直した区切りだけを渡し直す(理由がもう当てはまらなければ、区切りを 1 つ、そのまま渡す)。", *kept])
     new = [op for op in change["ops"] if op["op"] == "page" and op["base"] is None and op["path"] in outcome.created]
     new = [op for op in new if op["path"] not in (draft.data.get("chosen") or [])]
-    if new and (session.write == "propose" or draft.data.get("propose")) and not (draft.data.get("asked") or draft.data["maintain"]):
+    if new and draft.data.get("propose"):
         return _propose(session, draft, new, later)
     if outcome.needs_review:
         digest = _digest(change, outcome)

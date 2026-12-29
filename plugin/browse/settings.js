@@ -81,11 +81,11 @@ function folder(rule) {
   const { path } = rule;
   const { wiki, write } = rule.above;
   const usual = (name, above) => (above ? `上のフォルダと同じ(${above})` : `いつもの${name}`);
-  const pick = (key, name, rows) => h('label', null, name, h('select', { disabled: rule.off, data: { same: `${key} ${path}` }, on: { change: event => change({ folder: { path, [key]: event.target.value } }) } }, options(rows, rule[key])));
+  const pick = (key, name, rows) => h('label', null, name, h('select', { disabled: !rule.used, data: { same: `${key} ${path}` }, on: { change: event => change({ folder: { path, [key]: event.target.value } }) } }, options(rows, rule[key])));
   return h('li', null, h('span', { class: 'place' }, path), h('div', { class: 'set', role: 'group', 'aria-label': path },
     now.wikis.length > 1 || rule.wiki ? pick('wiki', 'wiki', [['', usual(' wiki', wiki && label(wiki))], ...now.wikis.map(u => [u, label(u)])]) : null,
     pick('write', '書き方', [['', usual('書き方', now.choices.write.find(([v]) => v === write)?.[1])], ...now.choices.write]),
-    h('label', null, h('input', { type: 'checkbox', checked: rule.off, data: { same: `off ${path}` }, on: { change: event => change({ folder: { path, off: event.target.checked } }) } }), '使わない'),
+    h('label', null, h('input', { type: 'checkbox', checked: !rule.used, data: { same: `off ${path}` }, on: { change: event => change({ folder: { path, off: event.target.checked } }) } }), '使わない'),
     h('button', { type: 'button', class: 'small', 'aria-label': `${path} の設定を消す`, on: { click: () => change({ forget: path }, { folder: rule }) } }, '消す')));
 }
 

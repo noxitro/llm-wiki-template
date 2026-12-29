@@ -6,11 +6,12 @@ import json
 import os
 import re
 import subprocess
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
+from typing import ContextManager
 
-from .common import COMMON, NO_WINDOW, RAW, SLUG_RE, USER_RE, WikiError, home, name_problem, patiently, read_json, write_json, write_text
-from .repo import check_url, wiki_key
+from .common import COMMON, NO_WINDOW, RAW, SLUG_RE, USER_RE, WikiError, home, name_problem, patiently, read_json, remove_file, write_json, write_text
+from .repo import check_url, file_lock, wiki_key
 
 PERSON_FILE = ".llm-wiki.json"
 PROJECT_FILE = ".llm-wiki.json"
@@ -78,6 +79,11 @@ def person_backup() -> Path:
     return home() / f"{PERSON_FILE}.bak"
 
 
+def _alone(dry_run: bool = False) -> ContextManager[None]:
+    """人ごとの設定を、読んで直して書く間、ほかの画面やコマンドを待たせる。重ねては取れない。"""
+    return nullcontext() if dry_run else file_lock(home() / ".llm-wiki" / "settings.lock", 20)
+
+
 def load_person(repair: bool = False) -> dict:
     """セットアップが済んでいなければ空。repair なら、壊れているときも空(作り直すとき)。"""
     problem = broken(person_file())
@@ -100,27 +106,29 @@ def set_up_person(user: str, url: str, submit: str, email: str = "", default: bo
         raise WikiError(f"出すときは {' か '.join(SUBMITS)}")
     if email and not re.match(r"^[^\s@<>]+@users\.noreply\.github\.com$", email):
         raise WikiError("メールアドレスは、GitHub の noreply の形(<番号>+<ユーザー名>@users.noreply.github.com)だけを使える")
-    person = load_person(repair=True)
-    wikis = person.get("wikis") or []
-    if url:
-        # 書き先が黙って替わらないように、既定を替えるのは、頼まれたときだけ
-        place = 0 if default else next((i for i, u in enumerate(wikis) if wiki_key(u) == wiki_key(url)), len(wikis))
-        wikis = [u for u in wikis if wiki_key(u) != wiki_key(url)]
-        wikis.insert(place, url)
-    # 別の名前に変えるときに、前の人のアドレスを引き継がない
-    kept = person.get("email") if (person.get("user") or "").lower() == user.lower() else ""
-    person.update({"write": person.get("write") or "auto", "user": user, "email": email or kept or f"{user}@users.noreply.github.com", "submit": submit, "wikis": wikis})
-    if not dry_run:
-        if broken(person_file()):
-            patiently(lambda: os.replace(person_file(), person_backup()))
-        write_json(person_file(), person)
-    return person
+    with _alone(dry_run):
+        person = load_person(repair=True)
+        wikis = person.get("wikis") or []
+        if url:
+            # 書き先が黙って替わらないように、既定を替えるのは、頼まれたときだけ
+            place = 0 if default else next((i for i, u in enumerate(wikis) if wiki_key(u) == wiki_key(url)), len(wikis))
+            wikis = [u for u in wikis if wiki_key(u) != wiki_key(url)]
+            wikis.insert(place, url)
+        # 別の名前に変えるときに、前の人のアドレスを引き継がない
+        kept = person.get("email") if (person.get("user") or "").lower() == user.lower() else ""
+        person.update({"write": person.get("write") or "auto", "user": user, "email": email or kept or f"{user}@users.noreply.github.com", "submit": submit, "wikis": wikis})
+        if not dry_run:
+            if broken(person_file()):
+                patiently(lambda: os.replace(person_file(), person_backup()))
+            write_json(person_file(), person)
+        return person
 
 
 def accept_words(url: str, mark: str) -> None:
     """この wiki だけの決まりのうち、この人が見て認めた版を残す。"""
-    person = load_person()
-    write_json(person_file(), {**person, "rules": {**(person.get("rules") or {}), wiki_key(url): mark}})
+    with _alone():
+        person = load_person()
+        write_json(person_file(), {**person, "rules": {**(person.get("rules") or {}), wiki_key(url): mark}})
 
 
 def named_wiki(person: dict, name: str) -> str:
@@ -160,7 +168,10 @@ def _main_folder(start: Path) -> tuple[str, str] | None:
 
 
 def folder_rule(person: dict, start: Path) -> dict:
-    """このフォルダに当てはまる、人ごとの設定。wiki と write は、それを決めてある、いちばん深いフォルダのもの。off は、いちばん深いフォルダのもの。無ければ空。"""
+    """このフォルダに当てはまる、人ごとの設定。どれも、それを決めてある、いちばん深いフォルダのもの。無ければ空。
+
+    off(使わない)は、その下のフォルダで wiki か書き方を決めるか、使うと決める(false)と、そこから下では効かない。
+    """
     def inside(place: str, folder: str) -> bool:
         return place == folder or place.startswith(folder.rstrip(os.sep) + os.sep)
     rules = sorted(((_same(r["path"]), r) for r in person.get("folders") or []), key=lambda it: -len(it[0]))
@@ -172,12 +183,13 @@ def folder_rule(person: dict, start: Path) -> dict:
         fits = [*own, *(it for it in rules if inside(there, it[0]) and it not in own), *(it for it in fits if it not in own)]
     if not fits:
         return {}
-    return {**{k: v for k in ("wiki", "write") if (v := next((r[k] for _, r in fits if r.get(k)), ""))}, "off": bool(fits[0][1].get("off")), "path": fits[0][1]["path"]}
+    off = next((bool(r.get("off")) for _, r in fits if isinstance(r.get("off"), bool) or r.get("wiki") or r.get("write")), False)
+    return {**{k: v for k in ("wiki", "write") if (v := next((r[k] for _, r in fits if r.get(k)), ""))}, "off": off, "path": fits[0][1]["path"]}
 
 
 def folders_shown(person: dict) -> list[dict]:
-    """見せるための、フォルダごとの設定。above は、書いていない項目に、上のフォルダから効くもの。"""
-    return [{**r, "above": {k: v for k, v in folder_rule({"folders": [f for f in person["folders"] if not same_folder(f["path"], r["path"])]}, Path(r["path"])).items() if k in ("wiki", "write")}}
+    """見せるための、フォルダごとの設定。above は、書いていない項目に、上のフォルダから効くもの。used は、上のフォルダの設定も合わせて、wiki を使うか。"""
+    return [{**r, "used": not folder_rule(person, Path(r["path"])).get("off"), "above": {k: v for k, v in folder_rule({"folders": [f for f in person["folders"] if not same_folder(f["path"], r["path"])]}, Path(r["path"])).items() if k in ("wiki", "write")}}
             for r in person["folders"]]
 
 
@@ -193,7 +205,7 @@ def person_guides() -> dict[Path, str]:
 def settings_of(person: dict) -> dict:
     """人が選ぶ設定(設定画面とコマンドの両方で使う形)。"""
     return {"write": person.get("write") or "auto", "submit": person.get("submit") or "auto", "everywhere": bool(person.get("everywhere")), "wikis": list(person.get("wikis") or []),
-            "folders": [{"path": r["path"], "wiki": r.get("wiki") or "", "write": r.get("write") or "", "off": bool(r.get("off"))} for r in person.get("folders") or []]}
+            "folders": [{"path": r["path"], "wiki": r.get("wiki") or "", "write": r.get("write") or "", "off": r.get("off")} for r in person.get("folders") or []]}
 
 
 def settings_mark(person: dict) -> str:
@@ -227,7 +239,7 @@ def checked_settings(person: dict, wanted: dict) -> dict:
         url = registered(person, rule["wiki"]) if rule.get("wiki") else ""
         if url is None:
             raise WikiError(f"登録していない wiki は選べない(先に setup-user で登録する): {rule['wiki'][:200]}", state="errors")
-        folders.append({"path": path, "wiki": url, "write": rule.get("write") or "", "off": bool(rule.get("off"))})
+        folders.append({"path": path, "wiki": url, "write": rule.get("write") or "", "off": rule.get("off")})
     return {**new, "folders": folders}
 
 
@@ -242,45 +254,63 @@ def _aside(path: Path) -> Path:
 
 def save_settings(wanted: dict, mark: str = "", dry_run: bool = False) -> tuple[dict, list[str], list[str]]:
     """設定を書き、PC 全体の案内を置くか片付ける。返すのは、新しい設定と、何がどう変わるかと、人が書いた案内をどう扱うか。"""
-    person = load_person()
-    if not person.get("user"):
-        raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に setup-user を行う", state="not_set_up")
-    if mark and mark != settings_mark(person):
-        raise WikiError("見せたときから、設定がほかの所で変わっている。今の設定を読み直す", state="conflict")
-    old, new = settings_of(person), checked_settings(person, wanted)
-    changed = [f"{k}: {json.dumps(old[k], ensure_ascii=False)} → {json.dumps(new[k], ensure_ascii=False)}" for k in new if old[k] != new[k]]
-    kept = []
-    placed = dict(person.get("guides") or {}) if isinstance(person.get("guides"), dict) else {}  # 置いた案内と、その中身。これと違えば、人が書いたもの
-    todo: list[tuple[Path, str | None, Path | None]] = []
+    with _alone(dry_run):
+        person = load_person()
+        if not person.get("user"):
+            raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に setup-user を行う", state="not_set_up")
+        if mark and mark != settings_mark(person):
+            raise WikiError("見せたときから、設定がほかの所で変わっている。今の設定を読み直す", state="conflict")
+        old, new = settings_of(person), checked_settings(person, wanted)
+        changed = [f"{k}: {json.dumps(old[k], ensure_ascii=False)} → {json.dumps(new[k], ensure_ascii=False)}" for k in new if old[k] != new[k]]
+        placed = dict(person.get("guides") or {}) if isinstance(person.get("guides"), dict) else {}  # 置いた案内と、その中身。これと違えば、人が書いたもの
+        put, away, kept = (_place if new["everywhere"] else _clear)(placed, old["everywhere"], changed)
+        if dry_run:
+            return new, changed, kept
+        for path in away:  # 消せなければ、設定も変えない(もう一度選べば、やり直せる)
+            remove_file(path)
+        folders = [{k: v for k, v in rule.items() if v or v is False} for rule in new["folders"]]
+        write_json(person_file(), {**{k: v for k, v in person.items() if k != "guides"}, **new, "folders": folders, **({"guides": placed} if placed else {})})
+        for path, text, aside in put:
+            if aside:
+                patiently(lambda path=path, aside=aside: os.replace(path, aside))
+            write_text(path, text)
+        return new, changed, kept
+
+
+Todo = tuple[list[tuple[Path, str, "Path | None"]], list[Path], list[str]]  # 置く案内(と、よける先)、消す案内、人が書いた案内の扱い
+
+
+def _place(placed: dict, already: bool, changed: list[str]) -> Todo:
+    put, kept = [], []
     for path, text in person_guides().items():
         there, name = _text(path), str(path)
         ours = not path.exists() or there is not None and (there == text or placed.get(name) == _hash(there))
-        if new["everywhere"] and (ours or not old["everywhere"]):
-            aside = None if ours else _aside(path)
-            todo.append((path, text, aside))
-            placed[name] = _hash(text)
-            if there != text:
-                changed.append(f"{path}: {'書き直す' if path.exists() else '新しく置く'}(どのフォルダでも、AI が自分から wiki を使うようになる)")
-            if aside:
-                kept.append(f"{path} には、ほかの中身があったので、{aside.name} に名前を変えて残す")
-        elif old["everywhere"] and not new["everywhere"]:
-            placed.pop(name, None)
-            if ours and path.exists():
-                todo.append((path, None, None))
-                changed.append(f"{path}: 消す")
-            elif not ours:
-                kept.append(f"{path} は、手で直してあるので残す。AI が wiki を使い続けるので、要らなければ人が消す")
-    if not dry_run:
-        folders = [{k: v for k, v in rule.items() if v} for rule in new["folders"]]
-        write_json(person_file(), {**{k: v for k, v in person.items() if k != "guides"}, **new, "folders": folders, **({"guides": placed} if placed else {})})
-        for path, text, aside in todo:
-            if aside:
-                patiently(lambda path=path, aside=aside: os.replace(path, aside))
-            if text is None:
-                path.unlink(missing_ok=True)
-            else:
-                write_text(path, text)
-    return new, changed, kept
+        if already and not ours:
+            continue
+        aside = None if ours else _aside(path)
+        put.append((path, text, aside))
+        placed[name] = _hash(text)
+        if there != text:
+            changed.append(f"{path}: {'書き直す' if path.exists() else '新しく置く'}(どのフォルダでも、AI が自分から wiki を使うようになる)")
+        if aside:
+            kept.append(f"{path} には、ほかの中身があったので、{aside.name} に名前を変えて残す")
+    return put, [], kept
+
+
+def _clear(placed: dict, before: bool, changed: list[str]) -> Todo:
+    """置いた案内を、全部片付ける。置き場所は環境変数で変わるので、今の置き場所だけでなく、覚えてある所も見る。"""
+    away, kept = [], []
+    now = {str(path): text for path, text in person_guides().items()} if before else {}
+    for name in dict.fromkeys([*now, *placed]):
+        path = Path(name)
+        there = _text(path)
+        if path.exists() and there is not None and (there == now.get(name) or placed.get(name) == _hash(there)):
+            away.append(path)
+            changed.append(f"{path}: 消す")
+        elif path.exists():
+            kept.append(f"{path} は、手で直してあるので残す。AI が wiki を使い続けるので、要らなければ人が消す")
+        placed.pop(name, None)
+    return [], away, kept
 
 
 def guess_user() -> dict:

@@ -42,10 +42,13 @@ def change(wanted: object, mark: str = "", yes: bool = True) -> dict:
             raise WikiError("フォルダの場所が無い", state="errors")
         path = os.path.expanduser(path.strip().strip('"'))
         # 並びを変えない。同じフォルダがあれば、書いてある項目だけを差し替える
-        at = next((i for i, r in enumerate(now["folders"]) if setup.same_folder(r["path"], path)), len(now["folders"]))
-        old = now["folders"][at:at + 1]
-        new = [] if rule is None else [{**(old[0] if old else {"wiki": "", "write": "", "off": False}), **rule, "path": old[0]["path"] if old else path}]
-        wanted["folders"] = [*now["folders"][:at], *new, *now["folders"][at + 1:]]
-    after, changed, kept = setup.save_settings(wanted, mark, dry_run=not yes)
-    told = switched(after["wikis"], [], after["submit"] == "manual", yes) if after["submit"] != now["submit"] else []
+        rules = [{k: v for k, v in r.items() if k in ("path", "wiki", "write", "off")} for r in now["folders"]]
+        at = next((i for i, r in enumerate(rules) if setup.same_folder(r["path"], path)), len(rules))
+        old = rules[at:at + 1]
+        wanted["folders"] = [*rules[:at], *([] if rule is None else [{**(old[0] if old else {}), **rule, "path": old[0]["path"] if old else path}]), *rules[at + 1:]]
+    after, changed, kept = setup.save_settings(wanted, mark, dry_run=True)
+    save = (lambda: setup.save_settings(wanted, mark)) if yes else None
+    told = switched(after["wikis"], [], after["submit"] == "manual", save) if after["submit"] != now["submit"] else []
+    if save and after["submit"] == now["submit"]:
+        save()
     return {**show(), **after, "folders": setup.folders_shown(after), "changed": changed, "told": told, "kept": kept}

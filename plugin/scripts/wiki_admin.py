@@ -220,7 +220,7 @@ def _settings(args: argparse.Namespace) -> str:
         return json.dumps(new, ensure_ascii=False)
     lines = [f"新しいページの書き方: {setup.WRITE_NAMES[new['write']]}", f"出すとき: {'頼んだとき' if new['submit'] == 'manual' else '書き終わるたび'}",
              f"自分から使う所: {'PC 全体' if new['everywhere'] else '設定を置いたプロジェクトだけ'}", f"既定の wiki: {next(iter(new['wikis']), 'まだ無い')}", *(f"ほかの wiki: {u}" for u in new["wikis"][1:]),
-             *(f"フォルダ {r['path']}: " + ("使わない" if r["off"] else "、".join(filter(None, [r["wiki"] or (f"{r['above']['wiki']}(上のフォルダの設定)" if r["above"].get("wiki") else "wiki はいつもの決まり"), setup.WRITE_NAMES.get(r["write"], "")]))) for r in new["folders"])]
+             *(f"フォルダ {r['path']}: " + ("使わない" if not r["used"] else "、".join(filter(None, [r["wiki"] or (f"{r['above']['wiki']}(上のフォルダの設定)" if r["above"].get("wiki") else "wiki はいつもの決まり"), setup.WRITE_NAMES.get(r["write"], "")]))) for r in new["folders"])]
     if not wanted:
         return "\n".join(lines)
     return "\n".join([*lines, "", "変わる所:", *(f"- {c}" for c in [*new["changed"], *new["told"], *new["kept"]] or ["(変わらない)"]), "", "変えた。次に始めるセッションから効く。" if args.yes else DRY])
@@ -311,7 +311,9 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
             raise WikiError((f"{problem}。作り直すので、" if problem else "") + "--wiki に、ページのリポジトリの URL を書く")
         url = check_url(args.wiki, trusted=True) if args.wiki else ""
         empty = _reach(url) if url else False
-        after = setup.set_up_person(user, url, args.submit or person.get("submit") or "auto", email, args.default, dry_run=not args.yes)
+        def write(dry_run: bool = False) -> dict:
+            return setup.set_up_person(user, url, args.submit or person.get("submit") or "auto", email, args.default, dry_run)
+        after = write(dry_run=True)
         first, *others = after["wikis"]
         lines = [f"書く場所: {setup.person_file()}", *([f"今の設定は読めない({problem})。元の中身を {setup.person_backup().name} に残して、作り直す。ほかの wiki も登録していたなら、後でもう一度登録する"] if problem else []),
                  f"wiki: {first}" + ("(既定。プロジェクトの設定が無い所では、これを使う)" if others else ""), *(f"wiki: {u}" for u in others),
@@ -324,7 +326,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
                          + ("" if args.default else "。プロジェクトの設定が無い所でもこちらを使うなら、`--default` を付ける"))
         elif url:
             lines.append("これから、この URL へ、作業で得た記録(コマンドの出力など)を送るようになる")
-        lines += switched(after["wikis"], [u for u in after["wikis"] if wiki_key(u) not in map(wiki_key, before)], after["submit"] == "manual", args.yes)
+        lines += switched(after["wikis"], [u for u in after["wikis"] if wiki_key(u) not in map(wiki_key, before)], after["submit"] == "manual", write if args.yes else None)
         if empty:
             lines.append(f"このリポジトリはまだ空。設定した後に `init-wiki --wiki {url}` で最初の中身を入れる")
         return "\n".join([*lines, "", "設定した。" if args.yes else DRY])

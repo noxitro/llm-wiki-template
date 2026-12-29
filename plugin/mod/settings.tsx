@@ -15,7 +15,7 @@ async function admin($: EngineInterface, args: string[], stdin = ''): Promise<st
   let last = 'Python 3.10 以上が見つかりません'
   for (const python of ['python', 'python3']) {
     try {
-      const { stdout, stderr } = await $.process.run([python, `${$.plugin.root}/scripts/${args[0]}`, ...args.slice(1)], { stdin, timeoutMs: 60_000, env: { PYTHONUTF8: '1' } })
+      const { stdout, stderr } = await $.process.run([python, `${$.plugin.root}/scripts/${args[0]}`, ...args.slice(1)], { stdin, timeoutMs: 120_000, env: { PYTHONUTF8: '1' } })
       if (stdout.trim()) return stdout.trim()
       last = stderr.trim().split('\n').pop() || last
     } catch {
@@ -94,11 +94,11 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text>{rule.path}</Text>
         <Box gap={2} flexWrap="wrap">
-          {!rule.off && now.wikis.length > 1 && <Select key={`wiki ${rule.path}`} label="wiki" options={[{ value: '-', label: rule.above?.wiki ? `上のフォルダと同じ(${now.names[rule.above.wiki] ?? rule.above.wiki})` : 'いつもの wiki' }, ...wikis]} value={rule.wiki || '-'}
+          {rule.used && now.wikis.length > 1 && <Select key={`wiki ${rule.path}`} label="wiki" options={[{ value: '-', label: rule.above?.wiki ? `上のフォルダと同じ(${now.names[rule.above.wiki] ?? rule.above.wiki})` : 'いつもの wiki' }, ...wikis]} value={rule.wiki || '-'}
             onSelect={wiki => change($, { folder: { path: rule.path, wiki: wiki === '-' ? '' : wiki } })} />}
-          {!rule.off && <Select key={`write ${rule.path}`} label="書き方" options={[{ value: '-', label: rule.above?.write ? `上のフォルダと同じ(${now.choices.write.find(([v]) => v === rule.above?.write)?.[1] ?? ''})` : 'いつもの書き方' }, ...named(now.choices.write)]} value={rule.write || '-'}
+          {rule.used && <Select key={`write ${rule.path}`} label="書き方" options={[{ value: '-', label: rule.above?.write ? `上のフォルダと同じ(${now.choices.write.find(([v]) => v === rule.above?.write)?.[1] ?? ''})` : 'いつもの書き方' }, ...named(now.choices.write)]} value={rule.write || '-'}
             onSelect={write => change($, { folder: { path: rule.path, write: write === '-' ? '' : write } })} />}
-          <Button key={`off ${rule.path}`} onPress={() => change($, { folder: { path: rule.path, off: !rule.off } })}>{rule.off ? '使わない(やめる)' : '使わないことにする'}</Button>
+          <Button key={`off ${rule.path}`} onPress={() => change($, { folder: { path: rule.path, off: rule.used } })}>{rule.used ? '使わないことにする' : '使うことにする'}</Button>
           <Button key={`forget ${rule.path}`} onPress={() => change($, { forget: rule.path })}>設定を消す</Button>
         </Box>
       </Box>
