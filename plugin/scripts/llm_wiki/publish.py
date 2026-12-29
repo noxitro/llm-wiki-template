@@ -19,6 +19,7 @@ from . import pages
 from .apply import TEXT_OPS, Applier, Outcome
 from .check import ERROR, IN_FUTURE, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
+from .custom import config_in
 from .frontmatter import Doc, YamlError
 from .repo import Busy, Repo, Tree, Unreadable, file_lock, is_page
 
@@ -253,6 +254,7 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
           times: dict[str, datetime] | None = None) -> tuple[Tree, Outcome, dict[str, list]]:
     """変更を tree に当てた、まだコミットしていない木を返す。deferred と loose と times は、Applier に渡す。"""
     give_up: frozenset[str] = frozenset()
+    config = config_in(tree, config)
     while True:
         trial = tree.fork()
         outcome = Applier(trial, change, config, now, deferred, give_up, lost, loose, times).run()
@@ -269,7 +271,7 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
         give_up = more
 
 
-VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "init": "始める", "purge": "消す"}
+VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "own": "設定を変える", "init": "始める", "purge": "消す"}
 
 
 def message(change: dict, outcome: Outcome) -> str:

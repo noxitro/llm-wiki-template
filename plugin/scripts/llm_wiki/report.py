@@ -4,15 +4,15 @@ from __future__ import annotations
 from functools import reduce
 from typing import Callable, Iterable
 
-from . import pages
-from .check import DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, TITLE_MAX, WARN, Finding, can_merge, check_page_path, check_tree, render as render_findings, which_stays
-from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
+from . import custom, pages
+from .check import DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, RECHECK_MAX, TITLE_MAX, WARN, Finding, can_merge, check_page_path, check_tree, render as render_findings, which_stays
+from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, WIKI_CONFIG, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
                      path_of_resource, scope_of, short, unmangle)
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import Outbox, base_of, names_of
-from .repo import Tree, is_page, wiki_key
+from .repo import Tree, Unreadable, is_page, wiki_key
 from .save import left_behind
 from .search import alike
 from .session import Session
@@ -80,12 +80,15 @@ def _show_page(session: Session, tree: Tree, path: str) -> list[str]:
     label = pages.label(status, pages.is_stale(stale_after, session.now))
     written, user = pages.generated_of(doc)
     head.append(f"状態: {label}" + (f"(期限 {stale_after[:10]})" if stale_after else "") + (f" / 書いた人: {_person(user)}({written:%Y-%m-%d})" if written and user else ""))
-    if label in ("下書き", "要再確認") and session.registered and session.user and session.user.lower() not in pages.authors_of(doc):
+    if label in ("下書き", "要再確認") and session.registered and session.user and (session.config["confirm_by"] == "self" or session.user.lower() not in pages.authors_of(doc)):
         head.append("この主張を自分の作業で確かめられたら、wiki-ingest スキルの verify で記録を足せる")
-    elif label == "未点検":
+    if when := one_line(text_of(doc.get(X_RECHECK_WHEN))):
+        head.append(f"下の recheck_when に当てはまることが、もう起きていれば、要再確認と同じに扱う({len(when)} 文字)")
+    if label == "未点検":
         head.append("だれが何を根拠に書いたかの記録が無い。正しいとみなさない")
     fields = {"type": text_of(doc.get("type")), "title": text_of(doc.get("title")), "description": text_of(doc.get("description")), "tags": ", ".join(strings_of(doc.get("tags"))),
-              "keywords": ", ".join(strings_of(doc.get(X_KEYWORDS))), "confidence": text_of(doc.get(X_CONFIDENCE)), "valid_days": str(doc.get(X_VALID_DAYS) or "")}
+              "keywords": ", ".join(strings_of(doc.get(X_KEYWORDS))), "confidence": text_of(doc.get(X_CONFIDENCE)), "valid_days": str(doc.get(X_VALID_DAYS) or ""),
+              "recheck_when": one_line(text_of(doc.get(X_RECHECK_WHEN)))}
     body = [*(f"{k}: {v}" for k, v in fields.items() if v), "---", pages.clean_text(doc.body, fields["title"])]
     sources = [f"[^{text_of(s.get('id'))}]: {text_of(s.get('title'))} — {text_of(s.get('resource')).lstrip('/')}" for s in dicts_of(doc.get("sources"))]
     out = [*head, "", fence(short(path), "\n".join(body))]
@@ -158,6 +161,10 @@ def lint_findings(session: Session, with_evidence: bool = True, page: Callable[[
         session.open()
         main = Tree(session.repo, session.repo.tip())
     found = check_tree(main, session.config, session.now, with_evidence, page)
+    try:
+        found += [Finding(ERROR, WIKI_CONFIG, f"この wiki の設定に使えない所があるので、プラグインの設定で動いている: {p}。管理者が wiki_admin.py wiki-config で直す") for p in custom.problems_in(main, session.config)]
+    except Unreadable:
+        found.append(Finding(WARN, WIKI_CONFIG, NOT_READ))
     for info, files in _commits(session, main.commit, "--diff-filter=MD", "-n", "2000"):
         for path in files:
             if is_evidence(path) and not info["change"]:
@@ -171,7 +178,7 @@ def lint(session: Session) -> str:
 
 # 審査と同じ目で見る
 JUDGE = "根拠と読み比べ、合わない文を直す。合っていれば seen。置き場所が逆なら move も"
-# 書いた本人の verify は数えないので、頼まない
+# 書いた本人の verify を数えない wiki では、頼まない
 OWN = "書いた本人なので verify はできない。根拠と読み比べ、合っていれば seen、違えば page で直す"
 # 1 ページに並べる、似たページの数(書くときに知らせるのと同じ)
 MAX_TWINS = 5
@@ -219,7 +226,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
         return sorted(found, key=lambda p: (live[p]["seen"] or live[p]["updated"], p))
 
     def check(path: str, otherwise: str) -> str:
-        return OWN if session.user.lower() in metas[path]["authors"] else otherwise
+        return OWN if config["confirm_by"] == "other" and session.user.lower() in metas[path]["authors"] else otherwise
 
     def fix(path: str, message: str) -> str:
         if "wiki_admin.py purge" in message:
@@ -274,6 +281,8 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     collect((p, alike_to(p), merge(p)) for p in oldest(earlier))
     waiting = [p for p in oldest(live) if live[p]["status"] == "draft" and (written := parse_time(live[p]["updated"])) and now - written > recheck]
     collect((p, "下書きのまま、だれも確かめていない", check(p, "確かめて verify。確かめられなければ seen")) for p in waiting)
+    collect((p, "確かめ直すきっかけが書いてある", "show で recheck_when を読み、もう起きたかを確かめる(版の一覧などを見る)。起きていれば、確かめ直して verify か page。まだなら seen")
+            for p in oldest(live) if live[p]["recheck_when"] and (written := parse_time(live[p]["updated"])) and now - written > recheck)
     # 「見た」印を付けられず、片付くまで挙がり続けるので、最後にする
     collect(((p, "ページの形になっていない(探しても出ない)", "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable if p not in reasons), skip_seen=False)
     # 最近入ったページから少しだけ抜き取り、審査が効いているかを見る。ほかの候補が多くても、枠を残す
@@ -337,14 +346,16 @@ def status(session: Session) -> str:
     return "\n".join([*lines, "", *left_behind(session, 0)]).rstrip()
 
 
+CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記録を付けたとき", "self": "書いたときとは別の作業で、確かめた記録を付けたとき(書いた本人でもよい)"}
 GUIDES = {"query": ("query",), "ingest": ("ingest", "schema"), "review": ("review",), "maintain": ("maintain", "ingest", "schema")}
 
 
 def guide(session: Session, name: str) -> str:
     """決まりの本文と、その時点の種類・タグ・scope・上限。"""
     text = "\n\n".join((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in GUIDES[name])
+    own = "\n".join(session.own_rules()).strip()
     if name in ("query", "review"):
-        return with_heading(session, text)
+        return with_heading(session, f"{text}\n\n{own}" if own else text)
     session.require_writable()
     config = session.config
     with session.index() as index:
@@ -367,14 +378,15 @@ def guide(session: Session, name: str) -> str:
         "# 今の wiki", "",
         f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
-        "- type: " + " / ".join(f"`{k}`({v})" for k, v in config["types"].items()),
+        *session.kinds(),
+        f"- 確定になるのは: {CONFIRMED[config['confirm_by']]}",
         f"- 使われているタグ: {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))[:60]) or 'まだ無い'}",
         f"- 上限: 1 回 {config['max_pages_per_save']} ページ、1 ページ {config['max_page_lines']} 行、title {TITLE_MAX} 文字、description {DESCRIPTION_MAX} 文字、タグ {config['max_tags']} 個、"
-        f"keywords {config['max_keywords']} 個(1 つ {KEYWORD_MAX} 文字)、決着していない矛盾 {config['max_contradictions']} 件、根拠 1 件 {config['max_evidence_chars']} 文字、パスは {DEPTH_MAX} 段まで、ページと根拠の名前は 1 つ {config['max_name_length']} 文字",
+        f"keywords {config['max_keywords']} 個(1 つ {KEYWORD_MAX} 文字)、recheck_when {RECHECK_MAX} 文字、決着していない矛盾 {config['max_contradictions']} 件、根拠 1 件 {config['max_evidence_chars']} 文字、パスは {DEPTH_MAX} 段まで、ページと根拠の名前は 1 つ {config['max_name_length']} 文字",
         f"- 下書きの合い言葉: `{mark}`(1 行目は `===== <合い言葉> draft {ENCODING_CHECK}`)",
     ]
     # 見本を写しても、だれも知らない合い言葉になるように、見本の中も替えて出す
-    return with_heading(session, text.replace(SAMPLE_MARK, mark) + "\n\n" + "\n".join(live))
+    return with_heading(session, text.replace(SAMPLE_MARK, mark) + "\n\n" + (f"{own}\n\n" if own else "") + "\n".join(live))
 
 
 def clean_words(words: list[str]) -> list[str]:

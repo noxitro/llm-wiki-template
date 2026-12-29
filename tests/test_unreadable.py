@@ -459,7 +459,7 @@ class SendTest(WriteCase):
         """形の番号を読めないまま、古い版のプラグインから、新しい形の wiki に書かない。"""
         reply = self.b.save(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
         token = self.b.review(reply)
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("x-llm-wiki-format: 1", "x-llm-wiki-format: 99")})
+        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("x-llm-wiki-format: 2", "x-llm-wiki-format: 99")})
         with self.world.out_of_reach("wiki/index.md"):
             self.assertIn(f"ページの形の番号を確かめられない。index の{LOST}", self.assertState(self.b.approve(reply, token), "pending"))
             self.assertIn("common/build/foo", self.b.wiki("search", "LNK2019"))

@@ -1,6 +1,6 @@
 ---
 name: wiki-ingest
-description: 作業の中で確かめた知見を、チームの LLM Wiki に書く・直す・確かめた記録を足す。プロジェクトに .llm-wiki.json があるときは、作業の区切りで、コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、頼まれなくても使う。「wiki に書いて」「wiki を直して」「wiki のページを 1 つにまとめて」「wiki の食い違いを決着させて」「格納する知見はある?」と頼まれたときも使う。.llm-wiki.json が無いプロジェクトで、頼まれてもいないときは使わない。
+description: 作業の中で確かめた知見を、LLM Wiki に書く・直す・確かめた記録を足す。プロジェクトに .llm-wiki.json があるときは、作業の区切りで、コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、頼まれなくても使う。「wiki に書いて」「wiki を直して」「wiki のページを 1 つにまとめて」「wiki の食い違いを決着させて」「格納する知見はある?」と頼まれたときも使う。.llm-wiki.json が無いプロジェクトで、頼まれてもいないときは使わない。
 allowed-tools:
   - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)

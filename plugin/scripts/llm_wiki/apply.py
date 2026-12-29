@@ -15,14 +15,14 @@ from typing import Iterable
 
 from . import pages
 from .check import Refusal, merge_problem
-from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_SEEN, X_UNUSED,
+from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED,
                      X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, parse_time, resource_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, Unreadable, run_git
 
 EVIDENCE_ORDER = ("type", "title", "generated", "sources", X_KIND, X_FROM)
 # 項目ごとに 3 方向で合わせるもの。文章とみなすのは TEXT_FIELDS(変えたら、前の確認は数えない)
-TEXT_FIELDS = {"type": "type", "title": "title", "description": "description", "confidence": X_CONFIDENCE}
+TEXT_FIELDS = {"type": "type", "title": "title", "description": "description", "confidence": X_CONFIDENCE, "recheck_when": X_RECHECK_WHEN}
 LIST_FIELDS = {"tags": "tags", "keywords": X_KEYWORDS}
 # 文章を書く・動かす操作
 TEXT_OPS = ("page", "move", "retire")
@@ -241,7 +241,9 @@ class Applier:
     def _signed(self, doc: Doc, at: datetime, others: set[str]) -> dict:
         old = doc.get("generated")
         info = {**(old if isinstance(old, dict) else {}), "by": self.change["by"], "at": format_time(at), X_USER: self.change["user"]}
-        info.pop(X_WITH, None)
+        for key, value in ((X_WITH, None), (X_SESSION, self.change.get("session"))):
+            info.pop(key, None)
+            info.update({key: value} if value else {})
         others = others - {self.change["user"].lower()}
         return {**info, X_WITH: sorted(others)} if others else info
 
@@ -359,6 +361,7 @@ class Applier:
         doc.set(X_CREATED, format_time(self.now)[:10])
         doc.set(X_CONFIDENCE, fields["confidence"])
         doc.set(X_VALID_DAYS, fields.get("valid_days"))
+        doc.set(X_RECHECK_WHEN, fields.get("recheck_when") or None)
         for name, key in LIST_FIELDS.items():
             doc.set(key, fields.get(name) or None)
         doc.body = pages.one_sentence_per_line(pages.rewrite_links(op["text"], op["path"], self.tree.__contains__, follow=self._live))
@@ -368,15 +371,18 @@ class Applier:
     def _verify(self, op: dict) -> None:
         path, doc = op["path"], self._open(op)
         written, _ = pages.generated_of(doc)
-        if self.change["user"].lower() in pages.authors_of(doc):
-            self.outcome.notes.append(f"{short(path)}: 今の文章を書いた本人なので、確かめた記録は足さない(見直しの作業なら、代わりに seen を渡す)")
+        at = max(self.saved_at, written) if written and written <= self.now + CLOCK_SKEW else self.saved_at
+        mark = self.change.get("session") or ""
+        if self.change["user"].lower() in pages.authors_of(doc) and not pages.own_check_counts(doc, at, mark, self.config):
+            why = "書いたのと同じ作業の中なので、確かめた記録は足さない。後の別の作業で確かめたときに足す" if self.config["confirm_by"] == "self" else \
+                "今の文章を書いた本人なので、確かめた記録は足さない(見直しの作業なら、代わりに seen を渡す)"
+            self.outcome.notes.append(f"{short(path)}: {why}")
             return
         status, stale_after = pages.expected_status(doc, self.config)
         if status == "stable" and not pages.is_stale(stale_after, self.now):
             self.outcome.notes.append(f"{short(path)}: すでに確定していて期限内なので、足さない")
             return
-        at = max(self.saved_at, written) if written and written <= self.now + CLOCK_SKEW else self.saved_at
-        event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"])}
+        event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {})}
         doc.set("verified", [*list_of(doc.get("verified")), event])
         self._finish(path, doc)
 
@@ -449,6 +455,16 @@ class Applier:
             doc.body = doc.body.rstrip("\n") + f"\n* [{name}]({name}/) - {op['description']}\n"
         self.tree.write(index, doc.render())
         self.outcome.touched += [op["path"], index]
+
+    def _own(self, op: dict) -> None:
+        """この wiki だけの設定か決まりを、まるごと書き換える(text が None なら消す)。見せたときから変わっていれば止まる。"""
+        path = op["path"]
+        if path in self.tree and self.tree.read(path) is None:
+            raise Unreadable([path])
+        if (self.tree.read(path) if path in self.tree else None) != op["before"]:
+            raise Conflict("text", path)
+        self.tree.remove(path) if op["text"] is None else self.tree.write(path, op["text"])
+        self.outcome.touched.append(path)
 
     def _init(self, op: dict) -> None:
         for path, text in op["files"].items():

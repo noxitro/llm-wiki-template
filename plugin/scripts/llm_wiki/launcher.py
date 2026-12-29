@@ -208,7 +208,7 @@ def _link(python: Path, script: Path, icon: Path) -> bytes:
     # 文字は Unicode / リンク先の詳細なし / 環境変数の形のパスあり / それを先に使う / 説明 / 作業フォルダ / 引数 / アイコン / 番号
     flags = 0x80 | 0x100 | 0x200 | 0x2000000 | 0x4 | 0x10 | 0x20 | 0x40 | (0x1 if ids else 0)
     header = struct.pack("<I16sII24xIiIHHII", 0x4C, uuid.UUID("00021401-0000-0000-C000-000000000046").bytes_le, flags, 0x20, 0, 0, 1, 0, 0, 0, 0)
-    texts = [counted("チームの wiki をブラウザで開く"), counted(str(script.parent)), counted(f'"{script}"'), counted(str(icon))]
+    texts = [counted("wiki をブラウザで開く"), counted(str(script.parent)), counted(f'"{script}"'), counted(str(icon))]
     block = struct.pack("<II", 0x314, 0xA0000001) + target.encode("mbcs", "replace")[:259].ljust(260, b"\0") + wide.ljust(520, b"\0")
     return b"".join([header, struct.pack("<H", len(ids)) + ids if ids else b"", *texts, block, bytes(4)])
 
@@ -237,7 +237,7 @@ def _exec(arg: str) -> str:
 
 
 def _desktop(python: Path, script: Path, icon: Path) -> str:
-    return (f"[Desktop Entry]\nType=Application\nVersion=1.0\nName={NAME}\nComment=Browse the team wiki\nComment[ja]=チームの wiki をブラウザで開く\n"
+    return (f"[Desktop Entry]\nType=Application\nVersion=1.0\nName={NAME}\nComment=Browse the wiki\nComment[ja]=wiki をブラウザで開く\n"
             f"Exec={_exec(str(python))} {_exec(str(script))}\nIcon={icon}\nTerminal=false\nCategories=Development;Documentation;\nStartupNotify=false\n")
 
 

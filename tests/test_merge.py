@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
-from helpers import MARK, WikiTest, evidence, page, section
+from helpers import MARK, WikiTest, evidence, page, plain, section
 from llm_wiki import pages, save as save_module
 from llm_wiki.check import can_merge, merge_problem, which_stays
 from llm_wiki.common import load_config
@@ -19,7 +19,7 @@ class StaysTest(unittest.TestCase):
     """どちらを残すかの順番。"""
 
     def setUp(self) -> None:
-        self.config, self.now = load_config(), datetime(2026, 12, 22, tzinfo=timezone.utc)
+        self.config, self.now = plain(load_config()), datetime(2026, 12, 22, tzinfo=timezone.utc)
 
     def stays(self, one: str, two: str, first: dict | None = None, second: dict | None = None) -> tuple[str, str]:
         meta = {"status": "draft", "stale_after": "", "checks": 0, "created": "2026-12-01"}
@@ -62,7 +62,7 @@ class RefusalTest(unittest.TestCase):
         meta = {"status": "draft", "stale_after": "", "checks": 0, "created": "2026-12-01"}
         settled = {"status": "stable", "stale_after": "2027-01-01T00:00:00Z", "checks": 1, "created": "2026-12-01"}
         paths = [f"wiki/{p}.md" for p in (path, target, origin)]
-        got = merge_problem(paths[0], paths[1], {paths[0]: settled, paths[1]: meta}, load_config(), datetime(2026, 12, 22, tzinfo=timezone.utc), paths[2])
+        got = merge_problem(paths[0], paths[1], {paths[0]: settled, paths[1]: meta}, plain(load_config()), datetime(2026, 12, 22, tzinfo=timezone.utc), paths[2])
         return got.why.split("、`")[1].split("`")[0], [kind for kind, _ in got.undo]
 
     def test_what_to_retire(self) -> None:
@@ -450,7 +450,7 @@ class PlaceTest(WikiTest):
         self.assertIn("「どこに置くか」の決まりと逆なら", b.wiki("guide", "maintain"))
         # 設定の無い所で見直しても、移せる scope が分かる
         n = self.world.pc("nora", scope=None)
-        self.assertIn("置ける所: `common/`、`net/`、`render/`(見直しの下書きでは", n.wiki("guide", "maintain"))
+        self.assertIn("置ける所: `common/`、`net/`、`render/`(見直しの下書きでは", n.wiki("guide", "maintain") + n.wiki("guide", "maintain", "--part", "2"))
         self.assertIn("置ける所: `common/`(このプロジェクトには scope の設定が無い)", n.wiki("guide", "ingest"))
 
 

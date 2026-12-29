@@ -4,13 +4,13 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import NOW, WikiTest, swapped
+from helpers import NOW, WikiTest, plain, swapped
 from llm_wiki import check, pages
 from llm_wiki.common import load_config, parse_time
 from llm_wiki.frontmatter import quote
 from llm_wiki.repo import Repo, Tree
 
-CONFIG = load_config()
+CONFIG = plain(load_config())
 # 鍵の形をしただけの、架空の値
 FAKE_KEY = "AKIAIOSFODNN7EXAMPLE"
 HEAD = {
@@ -405,7 +405,7 @@ class TreeTest(WikiTest):
         raw = {"wiki/raw/2026/12/22/log-1.md": "x", "wiki/raw/bad.md": "x"}
         self.world.seed({**raw, "wiki/common/a.md": text(tags="[builds]"), "wiki/common/b.md": text(), "wiki/common/A.md": text(), "why?.md": "x", "tool.py": "x", "wiki/common/x.txt": "x", "wiki/common/a\n# b.md": "x", "wiki/common/broken.md": "---\na: [\n---\n"})
         got = self.findings(with_evidence=True)
-        for expected in ("表示できない文字", "a\\n# b.md", "大文字と小文字だけが違う", "Windows で作れない名前", "README.md と wiki/ だけ", ".md でない", "frontmatter を読めない", "題名が", "表記がゆれている: build(2) / builds(1)", "根拠の置き場所"):
+        for expected in ("表示できない文字", "a\\n# b.md", "大文字と小文字だけが違う", "Windows で作れない名前", "README.md・wiki.config.json", ".md でない", "frontmatter を読めない", "題名が", "表記がゆれている: build(2) / builds(1)", "根拠の置き場所"):
             self.assertIn(expected, got)
 
 

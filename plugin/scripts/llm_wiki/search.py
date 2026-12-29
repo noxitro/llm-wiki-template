@@ -14,13 +14,13 @@ from pathlib import Path
 from typing import Callable, Iterable, TypeVar
 
 from . import pages
-from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, X_CONFIDENCE, X_KEYWORDS, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, scope_of, short
+from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, scope_of, short
 from .frontmatter import Doc, YamlError, strings_of, text_of
 from .repo import Repo, Tree
 
 T = TypeVar("T")
 # 語の分け方や表の形を変えたら上げる(古い索引は作り直す)
-INDEX_VERSION = "6"
+INDEX_VERSION = "7"
 # 列の重さ(題名 / keywords とタグ / description / 本文)
 WEIGHTS = {"title": 10.0, "terms": 8.0, "description": 4.0, "body": 1.0}
 COLUMNS = tuple(WEIGHTS)
@@ -145,6 +145,7 @@ def meta_of(path: str, text: str, config: dict) -> tuple[dict, Doc] | None:
             "updated": format_time(written) if written else "",
             "user": user,
             "authors": sorted(pages.authors_of(doc)),
+            "recheck_when": text_of(doc.get(X_RECHECK_WHEN)),
             "seen": text_of(doc.get(X_SEEN)),
             "unused": strings_of(doc.get(X_UNUSED)),
             "contradictions": len(pages.CONTRADICTION_RE.findall(pages.prose(doc.body))),
@@ -200,7 +201,7 @@ class Index:
 
     def _file(self) -> Path:
         # 状態の決め方が変わったら、別の索引にする
-        rule = f"{self.config['min_verifications']}-{self.config['valid_days']}"
+        rule = f"{self.config['confirm_by']}-{self.config['min_verifications']}-{self.config['valid_days']}"
         return self.repo.dir / f"search-{INDEX_VERSION}-{rule}-{'fts' if self.use_fts else 'scan'}.sqlite"
 
     def _open(self, remake: bool = False) -> sqlite3.Connection:

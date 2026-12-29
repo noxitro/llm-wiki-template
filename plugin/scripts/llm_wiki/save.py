@@ -16,8 +16,8 @@ from pathlib import Path
 from . import pages
 from .apply import TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
 from .check import Refusal, check_local, scope_problem
-from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, read_json,
-                     resource_of, scope_of, short, some_of, write_json)
+from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, read_json,
+                     resource_of, scope_of, short, some_of, work_mark, write_json)
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
@@ -220,7 +220,7 @@ class Builder:
         moment, lost = now, self.session.repo.state().get("lost") or {}
         while (number := f"{moment:%Y%m%d%H%M%S}-{self.draft.id}") in lost:  # 取り消した前の分と、同じ番号にしない
             moment += timedelta(seconds=1)
-        return {"id": number, "by": self.draft.data["by"], "user": person["user"], "email": person["email"], "at": format_time(now),
+        return {"id": number, "by": self.draft.data["by"], "user": person["user"], "email": person["email"], "at": format_time(now), "session": work_mark(),
                 "evidence": evidence, "ops": ops, "draft": self.draft.data}
 
     def _overlaps(self) -> list[str]:
@@ -293,6 +293,8 @@ class Builder:
         for key in ("tags", "keywords"):
             if key in s.head:
                 fields[key] = [t.lower() for t in s.list(key)] if key == "tags" else s.list(key)
+        if "recheck_when" in s.head:
+            fields["recheck_when"] = s.head["recheck_when"]
         if "valid_days" in s.head:
             if s.head["valid_days"] and not re.match(r"^\d{1,5}$", s.head["valid_days"]):
                 self.problems.append(f"{where}: valid_days は数字で書く(既定に戻すなら空にする)")
@@ -717,7 +719,7 @@ def _changed_fields(old: Doc, new: Doc) -> list[str]:
     def value(doc: Doc, key: str) -> str:
         found = doc.get(key)
         return ", ".join(strings_of(found)) if isinstance(found, list) else str(found) if isinstance(found, int) else text_of(found)
-    keys = {"type": "type", "title": "title", "description": "description", "confidence": X_CONFIDENCE, "valid_days": X_VALID_DAYS, "tags": "tags", "keywords": X_KEYWORDS}
+    keys = {"type": "type", "title": "title", "description": "description", "confidence": X_CONFIDENCE, "valid_days": X_VALID_DAYS, "recheck_when": X_RECHECK_WHEN, "tags": "tags", "keywords": X_KEYWORDS}
     return [f"{name}: {value(old, key) or '(無し)'} → {value(new, key) or '(無し)'}" for name, key in keys.items() if value(old, key) != value(new, key)]
 
 
@@ -739,7 +741,7 @@ def packet(session: Session, draft_id: str) -> str:
         draft.data["packets"] += 1
         draft.data["review"] = {"digest": digest, "token": secrets.token_hex(4)}
         draft.store("review")
-    out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", "# 審査する中身", "", FENCE_NOTE, ""]
+    out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.own_rules(), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
     cited: list[str] = []
     against: dict[str, str] = {}  # 食い違う相手の、今の場所 → この下書きを当てた後の場所
     # リンクを直しただけのページも見せる(審査の結果は 1 回の書き込みに 1 つなので、見せないページまで、審査に通ったことになる)

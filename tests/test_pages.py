@@ -5,12 +5,12 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
-from helpers import NOW
+from helpers import NOW, plain
 from llm_wiki import pages
 from llm_wiki.common import format_time, load_config, parse_time
 from llm_wiki.frontmatter import Doc
 
-CONFIG = load_config()
+CONFIG = plain(load_config())
 T0 = parse_time(NOW)
 
 

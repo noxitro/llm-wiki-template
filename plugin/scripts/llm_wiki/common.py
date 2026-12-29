@@ -1,6 +1,7 @@
 """どの部品からも使う、定数・設定・時刻・小さな道具。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,13 +21,16 @@ CONFIG_FILE = PLUGIN_ROOT / "wiki.config.json"
 PAGE_REPO_DIR = PLUGIN_ROOT / "page-repo"
 
 # ページの形の番号。形を変えて、古い版のプラグインが書くと壊れるようになったときだけ上げる
-FORMAT = 1
+FORMAT = 2
 
 # ページのリポジトリの中の場所。wiki/ が OKF のバンドルのルート
 BUNDLE = "wiki"
 RAW = "raw"
 COMMON = "common"
 INDEX = "index.md"
+# その wiki だけの設定と決まり。バンドルの外に置く(ページではないので)
+WIKI_CONFIG = "wiki.config.json"
+WIKI_RULES = "wiki.rules.md"
 RESERVED = ("index.md", "log.md")
 
 EVIDENCE_TYPE = "Evidence"
@@ -50,6 +54,8 @@ X_KIND = X + "kind"
 X_FROM = X + "from"
 X_FORMAT = X + "format"
 X_PURGED = X + "purged"
+X_RECHECK_WHEN = X + "recheck-when"
+X_SESSION = X + "session"
 
 # これより大きいページは、中身を読まない(点検と検索が 1 件のために止まらないように)
 MAX_PAGE_BYTES = 64 * 1024
@@ -93,19 +99,49 @@ _LEAST = {"min_verifications": 1, "valid_days": 1, "max_pages_per_save": 1, "max
           "maintain_recheck_days": 0}
 
 
-def load_config() -> dict:
-    """プラグインの設定(上限・日数・type の一覧)。使えない値は、使う所で落ちる前に、どれのことかを伝える。"""
-    config = read_json(CONFIG_FILE)
-    config = config if isinstance(config, dict) else {}
+# 確かめた記録を、だれの分から数えるか。other は書いた人とは別の人だけ、self は書いた人も(書いたときとは別の作業で確かめたときだけ)
+CONFIRM_BY = ("other", "self")
+_TYPE_RE = re.compile(r"[A-Z][A-Za-z0-9]{0,39}\Z")
+TYPE_ABOUT_MAX, HEADING_MAX, HEADINGS_MAX = 200, 40, 10
+
+
+def _type_problem(name: object, value: object) -> bool:
+    """ページの種類が、名前・説明・必ず書く見出しの形になっていないか。説明と見出しは決まりの本文に並ぶので、短い 1 行に限る。"""
+    if not isinstance(name, str) or not _TYPE_RE.match(name) or not isinstance(value, dict) or value.keys() != {"about", "headings"}:
+        return True
+    heads = value["headings"]
+    short_lines = isinstance(heads, list) and all(isinstance(h, str) and 0 < len(h) <= HEADING_MAX and h.isprintable() and h == h.strip() and not re.search(r"[#`*\[\]]", h) for h in heads)
+    about = value["about"]
+    return not short_lines or len(heads) > HEADINGS_MAX or len(set(heads)) != len(heads) or not (isinstance(about, str) and 0 < len(about) <= TYPE_ABOUT_MAX and about.isprintable())
+
+
+def config_problems(config: dict) -> list[str]:
+    """設定の、使えない値。"""
     wrong = [f"`{key}` は {least} 以上の整数" for key, least in _LEAST.items() if type(config.get(key)) is not int or config[key] < least]
     near, types = config.get("similar_threshold"), config.get("types")
     if type(near) not in (int, float) or not 0 <= near <= 1:
         wrong.append("`similar_threshold` は 0〜1 の数")
-    if not isinstance(types, dict) or not types or not all(isinstance(text, str) for text in types.values()):
-        wrong.append("`types` は、ページの種類の名前と説明の組")
+    if config.get("confirm_by") not in CONFIRM_BY:
+        wrong.append(f"`confirm_by` は {' か '.join(CONFIRM_BY)}")
+    if not isinstance(types, dict) or not types or any(_type_problem(k, v) for k, v in types.items()):
+        wrong.append(f"`types` は、種類の名前(英大文字で始まる英数字)と、説明 `about`({TYPE_ABOUT_MAX} 文字まで)・必ず書く見出し `headings`(1 つ {HEADING_MAX} 文字、{HEADINGS_MAX} 個まで)の組")
+    return wrong
+
+
+def load_config() -> dict:
+    """プラグインの設定(上限・日数・type の一覧)。使えない値は、使う所で落ちる前に、どれのことかを伝える。"""
+    config = read_json(CONFIG_FILE)
+    config = config if isinstance(config, dict) else {}
+    wrong = config_problems(config)
     if wrong:
         raise WikiError(f"プラグインの設定({CONFIG_FILE.name})に、使えない値がある: {'、'.join(wrong)}。人に伝える")
     return config
+
+
+def work_mark() -> str:
+    """いまの作業(AI のセッション)を見分ける印。番号そのものは残さない。分からないハーネスでは空。"""
+    number = next((v for k in ("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID") if (v := os.environ.get(k))), "")
+    return hashlib.sha256(number.encode("utf-8", "replace")).hexdigest()[:8] if number else ""
 
 
 def home() -> Path:

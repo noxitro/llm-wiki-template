@@ -39,7 +39,8 @@ def broken(path: Path) -> str:
         if isinstance(e.__cause__, OSError):  # 権限が無い、使用中など。中身が壊れているのではない
             raise
         return str(e)
-    fits = isinstance(data, dict) and all(isinstance(data.get(k) or "", str) for k in ("user", "email", "submit", "wiki")) and isinstance(data.get("wikis") or [], list)
+    fits = isinstance(data, dict) and all(isinstance(data.get(k) or "", str) for k in ("user", "email", "submit", "wiki")) and isinstance(data.get("wikis") or [], list) \
+        and isinstance(data.get("rules") or {}, dict)
     return "" if fits and all(isinstance(u, str) for u in data.get("wikis") or []) else f"{path} の形が違う"
 
 
@@ -92,6 +93,12 @@ def set_up_person(user: str, url: str, submit: str, email: str = "", default: bo
             patiently(lambda: os.replace(person_file(), person_backup()))
         write_json(person_file(), person)
     return person
+
+
+def accept_words(url: str, mark: str) -> None:
+    """この wiki だけの決まりのうち、この人が見て認めた版を残す。"""
+    person = load_person()
+    write_json(person_file(), {**person, "rules": {**(person.get("rules") or {}), wiki_key(url): mark}})
 
 
 def guess_user() -> dict:

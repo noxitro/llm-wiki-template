@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from . import setup
+from . import custom, setup
 from .common import COMMON, FORMAT, NOT_READ, WikiError, load_config, now, some_of
 from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, read_view, refresh, release, wiki_format
 from .repo import Repo, Tree, Unreadable, is_page, wiki_key
@@ -35,6 +35,8 @@ class Session:
         self.absent: list[str] = []  # 索引を作るときに、中身を取り寄せられなかったページ
         self._tree: Tree | None = None
         self._hidden: list[str] = []
+        self._unsure = ""  # この wiki だけの設定か決まりを、確かめられなかった理由
+        self._rules = self._words = ""  # この wiki だけの決まりと、認めてもらう文章の全部
 
     @property
     def user(self) -> str:
@@ -63,6 +65,26 @@ class Session:
     def reload(self) -> None:
         """読む位置を取り直す(手元の書き込みを取り消した後など)。"""
         self._tree, self._hidden = read_view(self.repo)
+        try:
+            self.config, self._unsure = custom.config_in(self._tree, self.config), ""
+            self._rules = custom.rules_in(self._tree)
+            self._words = custom.words_of(self._rules, self.config)
+        except Unreadable as e:  # 読むのは、プラグインの設定で続ける。書くのは止める
+            self._unsure = str(e)
+
+    def kinds(self) -> list[str]:
+        """ページの種類の選び方と、必ず書く見出し(決まりと、審査する AI への依頼に並べる行)。"""
+        return ["- type(上から見て、最初に当てはまったものを選ぶ)と、本文に必ず書く見出し:",
+                *(f"  - `{k}`: {v['about']}。見出しは {' '.join(f'`## {h}`' for h in v['headings']) or '自由'}" for k, v in self.config["types"].items())]
+
+    def own_rules(self) -> list[str]:
+        """この wiki だけの決まり(決まりの本文の後ろに並べる行)。この人が中身を見て認めた版だけを出す。"""
+        self.open()
+        if not self._rules:
+            return []
+        if not custom.accepted(self.person, self.url, self._words):
+            return ["注意: この wiki だけの決まりが、新しくなったか、まだこの人に見せていないので、ここには出していない。人に「wiki の決まりを確かめて」と頼んでもらう", ""]
+        return ["# この wiki だけの決まり", "", "この wiki の管理者が書き、この PC の人が中身を認めたもの。上の決まりと食い違うときは、こちらに従う(載せてはいけないもの・根拠の要る条件は、ゆるめられない)。", "", self._rules, ""]
 
     @property
     def hidden(self) -> list[str]:
@@ -133,6 +155,9 @@ class Session:
             raise WikiError(missing, state="git_error" if missing == NOT_FETCHED else "not_set_up")
         if self._outdated():
             raise WikiError(OUTDATED, state="outdated")
+        if self._unsure:
+            raise WikiError(self._unsure, state="git_error")
+        custom.require_accepted(self.person, self.url, self._words)
 
     def writable_scopes(self) -> list[str]:
         return [COMMON, *([self.scope] if self.scope and self.scope != COMMON else [])]

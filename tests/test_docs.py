@@ -153,7 +153,7 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(loaded(json.dumps(good)), good)
             self.assertEqual(loaded(json.dumps({**good, "maintain_samples": 0, "similar_threshold": 1}))["maintain_samples"], 0)
             wrong = [("min_verifications", v) for v in (0, -1, "2", 1.5, True, None)] + [("valid_days", 0), ("max_page_lines", "多め"), ("maintain_samples", -1), ("search_results", 0),
-                                                                                       ("similar_threshold", 2), ("similar_threshold", "0.5"), ("types", {}), ("types", ["Trap"]), ("types", {"Trap": 5})]
+                                                                                       ("similar_threshold", 2), ("similar_threshold", "0.5"), ("types", {}), ("types", ["Trap"]), ("types", {"Trap": 5}), ("types", {"Trap": "説明"}), ("types", {"trap": {"about": "x", "headings": []}}), ("types", {"Trap": {"about": "x\ny", "headings": []}}), ("types", {"Trap": {"about": "x", "headings": ["# a"]}}), ("confirm_by", "me")]
             for key, value in wrong:
                 with self.subTest(key=key, value=value), self.assertRaisesRegex(common.WikiError, f"`{key}` は"):
                     loaded(json.dumps({**good, key: value}))
