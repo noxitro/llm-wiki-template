@@ -1,13 +1,14 @@
 """読む: ページの表示・一覧・履歴・点検・見直しの候補・決まりの案内。"""
 from __future__ import annotations
 
-from functools import reduce
+from contextlib import suppress
+from functools import cache, reduce
 from typing import Callable, Iterable
 
 from . import custom, pages, setup
 from .check import (DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, QUESTION_MAX, RECHECK_MAX, TITLE_MAX, WARN, WHY_MAX, Finding, broad_tags, can_merge, check_page_path, check_text, check_tree, render as render_findings,
                     which_stays)
-from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
+from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_SEEN_BY_PERSON, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
                      WikiError, path_of_resource, read_json, resource_of, scope_of, short, unattended, unmangle, write_json)
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
@@ -37,16 +38,23 @@ def forgotten(session: Session) -> str:
 # 1 ページを見せる
 # ---------------------------------------------------------------------------
 
-def show(session: Session, names: list[str]) -> str:
+def show(session: Session, names: list[str], quiet: bool = False) -> str:
+    """quiet なら、人に聞くことが残っていても、知らせない(審査役は人に聞けない。知らせたと覚えると、書いた AI には、しばらく出なくなる)。"""
     tree = session.open()
     out = [FENCE_NOTE, ""]
+
+    @cache  # 索引を開くと、手元に無いほかのページを取り寄せるので、何ページ読んでも 1 度だけにする
+    def rivals() -> dict[str, list[str]]:
+        with session.index(quiet=True) as index:
+            return disagreeing(index.all())
+
     for name in names:
         path = page_path(name)
         if is_evidence(path):
             text = tree.read(path)
             out += [f"# 根拠 {short(path)}", "", fence(short(path), text) if text is not None else UNREADABLE if path in tree or path in session.hidden else "無い", ""]
             continue
-        out += [*_show_page(session, tree, path), ""]
+        out += [*_show_page(session, tree, path, rivals, quiet), ""]
     return with_heading(session, "\n".join(out))
 
 
@@ -59,15 +67,20 @@ def _remind(session: Session, path: str) -> None:
     if session.local or unattended() or not (session.registered and session.user) or any(ASK in n for n in session.notes):
         return
     file = session.repo.dir / "asked.json"
-    told = read_json(file)
+    try:
+        told = read_json(file)
+    except WikiError:  # 壊れていれば、作り直す。覚え書きのせいで、ページを読めなくしない
+        told = None
     told = {p: at for p, at in told.items() if (when := parse_time(at)) and session.now - when < ASK_AGAIN} if isinstance(told, dict) else {}
     if path in told:
         return
-    write_json(file, {**told, path: format_time(session.now)})
-    session.notes.append(f"{short(path)} には、{ASK}(下の question)。今の作業は止めずに、作業の区切りで 1 回だけ、選択肢を出して人に聞く。答えのとおりに wiki-ingest スキルで直す(変えないなら `seen` の区切りを渡す)。聞けなければ、何もしない")
+    with suppress(OSError):  # 覚えられなければ、次にもう一度知らせるだけ
+        write_json(file, {**told, path: format_time(session.now)})
+    session.notes.append(f"{short(path)} には、{ASK}(下の question)。今の作業は止めずに、作業の区切りで 1 回だけ、選択肢を出して人に聞く。答えのとおりに wiki-ingest スキルで直す(変えないなら `seen` の区切りを渡す。{ALSO_SEEN})。聞けなければ、何もしない")
 
 
 ASK = "人に聞くことが残っている"
+ALSO_SEEN = "移す・まとめる・確かめる・タグだけを直すときは、文章が変わらず、質問が残るので、同じ下書きに、このページの `seen` も入れる。移したなら、移した先のパスで"
 
 
 def _person(user: str) -> str:
@@ -75,7 +88,7 @@ def _person(user: str) -> str:
     return user if USER_RE.match(user) else "(名前として読めない)"
 
 
-def _show_page(session: Session, tree: Tree, path: str) -> list[str]:
+def _show_page(session: Session, tree: Tree, path: str, rivals: Callable[[], dict[str, list[str]]], quiet: bool) -> list[str]:
     def read(p: str) -> Doc | None:
         text = tree.read(p)
         try:
@@ -107,19 +120,19 @@ def _show_page(session: Session, tree: Tree, path: str) -> list[str]:
     gone = pages.closed_of(doc) if own else {**shut} if shut else {}
     head.append(f"状態: {label}" + (f"({gone['closed_at'][:10] or '日付なし'}、{_person(gone['closed_user'])} が決めた)" if closed else "") + (f"(期限 {stale_after[:10]})" if stale_after else "") + (f" / 書いた人: {_person(user)}({written:%Y-%m-%d})" if written and user else ""))
     if shut and not own:
-        head.append(f"scope {scope_of(path)} ごと、使わないことにしてある({gone['closed_at']}、{_person(gone['closed_user'])} が決めた)。検索にも見直しにも出ない。理由は下の closed_why。また使えるようにするのは、人(`wiki_admin.py open-scope`)")
+        head.append(f"scope {scope_of(path)} ごと、使わないことにしてある({gone['closed_at'][:10]}、{_person(gone['closed_user'])} が決めた)。検索にも見直しにも出ない。理由は下の closed_why。また使えるようにするのは、人(`wiki_admin.py open-scope`)")
     elif own:
         head.append("使わないことにしたページで、検索にも見直しにも出ない。理由は下の closed_why。また使うなら、人に聞いてから、`reopen` の区切りを渡す")
+        if shut:
+            head.append(f"scope {scope_of(path)} も、使わないことにしてある({shut['closed_at'][:10]}、{_person(shut['closed_user'])} が決めた)。`reopen` だけでは、検索に出ない。scope を開けるのは、人(`wiki_admin.py open-scope`)")
     if label in ("下書き", "要再確認") and session.registered and session.user and (session.config["confirm_by"] == "self" or session.user.lower() not in pages.authors_of(doc)):
         head.append("この主張を自分の作業で確かめられたら、wiki-ingest スキルの verify で記録を足せる")
     if when := one_line(text_of(doc.get(X_RECHECK_WHEN))):
         head.append(f"下の recheck_when に当てはまることが、もう起きていれば、要再確認と同じに扱う({len(when)} 文字)")
-    with session.index(quiet=True) as index:
-        against = disagreeing(index.all()).get(path)
-    if against:
+    if against := rivals().get(path):
         head.append(f"⚠️ 決着していない矛盾: {pointed_out(against)}")
     question = "" if closed or shut else one_line(text_of(pages.question_of(doc).get("text")))
-    if question:
+    if question and not quiet:
         _remind(session, path)
     if label == "未点検":
         head.append("だれが何を根拠に書いたかの記録が無い。正しいとみなさない")
@@ -306,15 +319,16 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     broken = [(page_path(f.where), f) for f in (lint_findings(session, with_evidence=False) if findings is None else findings) if f.level == ERROR]
     collect(((p, f"点検のエラー: {one_line(f.message)}", fix(p, f.message)) for p, f in broken if is_page(p)), skip_seen=False)
     if findings is None and not auto:  # 根拠を全部読むので、人が頼んだ見直しでだけ見る。自動の見直しでは、点検のエラーとして人に伝わる
-        collect(((p, f"根拠 {short(raw)} に、鍵か個人の情報らしいもの({kinds})がある", "根拠を show で読み、本物かを見る(値は、どこにも書かない)。本物なら、場所だけを人に伝える(消せるのは、wiki-manage スキルの purge。鍵なら、先に使えなくする)。違えば seen")
+        collect(((p, f"根拠 {short(raw)} に、鍵か個人の情報らしいもの({kinds})がある", "根拠を show で読み、本物かを見る(値は、どこにも書かない)。本物なら、場所だけを人に伝える(消せるのは、wiki-manage スキルの purge。鍵なら、先に使えなくする)。"
+                  + ("違えば、何もしない(引用しているページが無いので、seen は付けられない)" if p == raw else "違えば seen"))
                  for p, raw, kinds in _leaks(session, live)), skip_seen=False)
     # 人の答えで決まることは、人が見ていない見直しでは、何度見ても決まらない
     decided = {p: m for p, m in live.items() if not (auto and m["question"])}
     if not auto:
-        collect(((p, ASK, "show で question を読み、選択肢を出して人に聞く(多くて 3 問を、1 回にまとめる)。答えのとおりに直す。変えないなら seen") for p in oldest(live) if live[p]["question"]), skip_seen=False)
+        collect(((p, ASK, f"show で question を読み、選択肢を出して人に聞く(多くて 3 問を、1 回にまとめる)。答えのとおりに直す。変えないなら seen。{ALSO_SEEN}") for p in oldest(live) if live[p]["question"]), skip_seen=False)
     collect((p, "審査を通らずに入った", JUDGE)
             for p in oldest(p for p, at in unjudged.items() if p in live and live[p]["seen"] <= at))
-    collect(((p, "まだ文章に使われていない根拠がある", "根拠を読み、文章に足すか、要らなければ seen") for p in oldest(live) if live[p]["unused"]), skip_seen=False)
+    collect(((p, "まだ文章に使われていない根拠がある", "根拠を読み、文章に足すか、要らなければ seen") for p in oldest(decided) if live[p]["unused"]), skip_seen=False)
     collect((p, "⚠️ 矛盾 が残っている", "印に別のページへのリンクがあれば、そのページも読む。版や環境の違いなら、条件を付けて両方を残す。違うなら、確かめて決着させる。決められなければ question") for p in oldest(decided) if live[p]["contradictions"])
     # 期限の後に見たものは後ろへ。まだ見ていないものは、期限の古い順
     stale = [p for p, m in live.items() if m["status"] == "stable" and pages.is_stale(m["stale_after"], now)]
@@ -356,7 +370,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
 
 
 def _leaks(session: Session, live: dict[str, dict]) -> list[tuple[str, str, str]]:
-    """鍵か個人の情報らしいものがある根拠と、それを引用しているページの 1 つ(無ければ、根拠そのもの)と、見つけたものの種類。根拠が付いた後に見直したページは、もう確かめたとみなす。取り寄せられない根拠は、点検が知らせる。"""
+    """鍵か個人の情報らしいものがある根拠と、それを引用しているページの 1 つ(無ければ、根拠そのもの)と、見つけたものの種類。根拠が付いた後に、人が頼んだ見直しで見終えたページは、もう確かめたとみなす。取り寄せられない根拠は、点検が知らせる。"""
     tree = session.open()
     found = {}
     for path, text in tree.read_many([p for p in tree.paths() if is_evidence(p) and p.endswith(".md")]).items():
@@ -365,8 +379,11 @@ def _leaks(session: Session, live: dict[str, dict]) -> list[tuple[str, str, str]
     if not found:
         return []
     cites: dict[str, list[str]] = {}
+    seen: dict[str, str] = {}
     for path, text in tree.read_many(live).items():
-        for entry in dicts_of(Doc.parse(text).get("sources")):
+        doc = Doc.parse(text)
+        seen[path] = text_of(doc.get(X_SEEN_BY_PERSON))
+        for entry in dicts_of(doc.get("sources")):
             cites.setdefault(text_of(entry.get("resource")), []).append(path)
     out = []
     for raw, (kinds, text) in sorted(found.items()):
@@ -375,7 +392,7 @@ def _leaks(session: Session, live: dict[str, dict]) -> list[tuple[str, str, str]
         except YamlError:
             at = None
         page = min(cites.get(resource_of(raw), []), default="")
-        if not (page and at and live[page]["seen"] > format_time(at)):
+        if not (page and at and seen[page] > format_time(at)):
             out.append((page or raw, raw, kinds))
     return out
 
@@ -469,6 +486,8 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     if name == "maintain":  # 置き場所の間違いを直すために、どの scope へも移せる
         allowed, note = [s for s in dict.fromkeys([COMMON, *session.open().scopes()]) if s not in session.shut], "(見直しの下書きでは、どの scope にも置ける)"
     tags, count, policies = used_tags(metas), sum(1 for m in metas.values() if m["status"] != "deprecated"), "\n".join(session.policies(allowed)).strip()
+    counted = {p: m for p, m in metas.items() if m["status"] in ("draft", "stable")}  # 点検・見直しと同じ数え方
+    broad = broad_tags(used_tags(counted), len(counted))
     folders: dict[str, int] = {}
     for path in (p for p in metas if scope_of(p) not in session.shut):
         folder = short(path).rpartition("/")[0]
@@ -485,7 +504,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
         *session.kinds(),
         f"- 確定になるのは: {CONFIRMED[config['confirm_by']]}{many}",
         f"- 使われているタグ(表記をそろえるための一覧): {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))) or 'まだ無い'}",
-        *([f"- 広すぎるので、新しく付けないタグ: {'、'.join(f'`{t}`' for t in broad)}"] if (broad := broad_tags(tags, count)) else []),
+        *([f"- 広すぎるので、新しく付けないタグ: {'、'.join(f'`{t}`' for t in broad)}"] if broad else []),
         f"- 上限: 1 回 {config['max_pages_per_save']} ページ、1 ページ {config['max_page_lines']} 行、title {TITLE_MAX} 文字、description {DESCRIPTION_MAX} 文字、タグ 1〜{config['max_tags']} 個、"
         f"keywords {config['max_keywords']} 個(1 つ {KEYWORD_MAX} 文字)、recheck_when {RECHECK_MAX} 文字、why {WHY_MAX} 文字、question の text {QUESTION_MAX} 文字、決着していない矛盾 {config['max_contradictions']} 件、根拠 1 件 {config['max_evidence_chars']} 文字、パスは {DEPTH_MAX} 段まで、ページと根拠の名前は 1 つ {config['max_name_length']} 文字",
         f"- 下書きの合い言葉: `{mark}`(1 行目は `===== <合い言葉> draft {ENCODING_CHECK}`)",

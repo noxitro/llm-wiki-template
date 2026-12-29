@@ -45,16 +45,17 @@ function band(found) {
   return text ? h('p', { class: `band${name === 'pending' ? ' quiet' : ''}` }, icon(name === 'pending' ? 'help' : 'caution'), h('span', null, text)) : null;
 }
 
-/** 食い違いが、相手のページの側に書いてあるとき。 */
-const against = paths => paths.length ? h('p', { class: 'band' }, icon('caution'), h('span', null, joined(paths.slice(0, 3).map(path => pageLink(path))), paths.length > 3 ? ` ほか ${number(paths.length - 3)} ページ` : null, ' に、このページと食い違う記述があります。まだ決着していないので、両方の根拠を見てください。')) : null;
+/** 食い違いが、相手のページの側に書いてあるとき。ほかに帯があれば(banded)、帯を 2 つにせず、文で伝える。 */
+const against = (paths, banded) => paths.length ? h('p', { class: banded ? 'soft small-note' : 'band' }, banded ? null : icon('caution'), h('span', null, joined(paths.slice(0, 3).map(path => pageLink(path))), paths.length > 3 ? ` ほか ${number(paths.length - 3)} ページ` : null, ' に、このページと食い違う記述があります。まだ決着していないので、両方の根拠を見てください。')) : null;
 
 export function trust(found) {
   if (!found.fetched) return h('div', { class: 'trust-of' }, away());
-  const loud = ['deprecated', 'unchecked', 'stale'].includes(worst(found));
+  const heavy = worst(found);
+  const loud = ['deprecated', 'unchecked', 'stale'].includes(heavy);
   return h('div', { class: 'trust-of' },
     h('div', { class: `trust${loud ? ' loud' : ''} ${found.state}` }, state(found), h('div', null, h('p', null, line(found)), ['stable', 'draft', 'stale'].includes(found.state) ? basis(found) : null)),
     band(found),
-    against(found.against),
+    against(found.against, heavy && heavy !== 'pending'),
     found.question ? h('p', { class: 'soft small-note' }, `人に聞くことが残っています: ${found.question}(答えは、AI に伝えてください)`) : null,
     found.broken.length ? h('p', { class: 'soft small-note' }, `無いページへのリンクが ${number(found.broken.length)} つあります。`) : null);
 }

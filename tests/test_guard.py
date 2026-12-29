@@ -250,7 +250,7 @@ class SettleTest(GuardCase):
         self.assertEqual(self.world.doc(NAME).get("status"), "draft")
         packet = self.b.wiki("packet", reply.id)
         self.assertIn(f"## 確かめたページ {NAME}(この記録で確定になる)", packet)
-        for part in ("bar.lib が要る。", "もう一度", "show raw/2026/12/22/log-"):  # ページ・今回の根拠・前の根拠の読み方
+        for part in ("bar.lib が要る。", "もう一度", "show --quiet raw/2026/12/22/log-"):  # ページ・今回の根拠・前の根拠の読み方
             self.assertIn(part, packet)
         self.assertState(self.b.approve(reply), "published")
         self.assertEqual(self.world.doc(NAME).get("status"), "stable")

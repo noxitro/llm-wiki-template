@@ -255,8 +255,8 @@ class ReadTest(WikiTest):
             repo.sync()
             old, new, real, done = Tree(repo, f"{repo.tip()}~1"), Tree(repo, repo.tip()), Tree.read_many, []
 
-            def read(tree: Tree, paths) -> dict[str, str]:
-                found = real(tree, list(paths))
+            def read(tree: Tree, paths, wait=None) -> dict[str, str]:
+                found = real(tree, list(paths), wait)
                 if tree is new and not done:
                     done.append(True)
                     with Index(repo, Tree(repo, f"{repo.tip()}~2"), self.config):  # common/two も無かった頃の木で、索引を合わせ直す

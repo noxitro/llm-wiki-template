@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple
@@ -736,8 +737,11 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
     if repeated:
         names = " / ".join(f"{t}({n})" for t, n in sorted(repeated.items(), key=lambda i: (-i[1], i[0])))
         out.append(Finding(WARN, "タグ", f"ページのあるフォルダと同じ名前が付いている: {names}"))
-    if broad := broad_tags(plain := {t: n for group in tags.values() for t, n in group.items()}, len(live)):
-        out.append(Finding(WARN, "タグ", f"広すぎて、絞るのに役立たない: {' / '.join(f'{t}({plain[t]}/{len(live)} ページ)' for t in broad)}"))
+    # 直せるのは、下書きと確定のページのタグだけ(未点検のページは、書き直すときに付け直す)。割合も、その中で見る
+    counted = [doc for doc in live.values() if pages.state_of(doc, config)[0] in ("draft", "stable")]
+    plain = Counter(tag for doc in counted for tag in dict.fromkeys(strings_of(doc.get("tags"))))
+    if broad := broad_tags(plain, len(counted)):
+        out.append(Finding(WARN, "タグ", f"広すぎて、絞るのに役立たない: {' / '.join(f'{t}({plain[t]}/{len(counted)} ページ)' for t in broad)}"))
     if asked:
         out.append(Finding(WARN, "質問", f"人の答えを待っているページが {len(asked)} 件ある: {some_of(asked)}"))
     if COMMON not in tree.scopes():

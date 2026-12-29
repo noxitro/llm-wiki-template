@@ -6,7 +6,7 @@ from typing import Callable
 from urllib.parse import unquote
 
 from .. import pages
-from ..common import BUNDLE, INDEX, X_AUTO, X_EVIDENCE, X_FROM, X_KIND, X_PURGED, X_RECHECK_WHEN, X_USER, X_WITH, WikiError, format_time, is_evidence, one_line, page_path, parse_time, path_of_resource, reveal, scope_of, short
+from ..common import BUNDLE, HOME_PAGE, INDEX, X_AUTO, X_EVIDENCE, X_FROM, X_KIND, X_PURGED, X_RECHECK_WHEN, X_USER, X_WITH, WikiError, format_time, is_evidence, one_line, page_path, parse_time, path_of_resource, reveal, scope_of, short
 from ..frontmatter import dicts_of, text_of
 from . import history, markup
 from .library import Library, Page, closing_of, names, parse
@@ -171,5 +171,5 @@ def changes(library: Library, name: str = "", limit: int = 200, only: str = "") 
     out = []
     for c in history.changes(library.repo, library.tree.commit, paths, limit, only):
         files = [{**_file(library, f), "unread": f.path in c.unread} for f in c.files if f.path.endswith(".md") and f.path != f"{BUNDLE}/index.md"]
-        out.append({"commit": c.commit, "user": c.user, "at": c.at, "title": c.title, "by": c.by, "review": c.review, "pending": c.pending, "files": files})
+        out.append({"commit": c.commit, "user": c.user, "at": c.at, "title": c.title, "by": c.by, "review": c.review, "pending": c.pending, "files": files, "home": any(f.path == HOME_PAGE for f in c.files)})
     return out

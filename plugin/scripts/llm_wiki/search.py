@@ -10,7 +10,7 @@ import unicodedata
 from collections import Counter
 from datetime import datetime
 from functools import lru_cache
-from itertools import zip_longest
+from itertools import islice, zip_longest
 from pathlib import Path
 from typing import Callable, Iterable, TypeVar
 
@@ -178,9 +178,10 @@ def fts5_available() -> bool:
 class Index:
     """ある読む位置の、全ページの索引。"""
 
-    def __init__(self, repo: Repo, tree: Tree, config: dict, use_fts: bool | None = None, shut: dict[str, dict] | None = None) -> None:
-        """shut は、閉じた scope(pages.closed_scopes)。索引のファイルには書かず、読むときに当てる(開け閉めしても、ページの番号は変わらない)。"""
+    def __init__(self, repo: Repo, tree: Tree, config: dict, use_fts: bool | None = None, shut: dict[str, dict] | None = None, wait: float | None = None) -> None:
+        """shut は、閉じた scope(pages.closed_scopes)。索引のファイルには書かず、読むときに当てる(開け閉めしても、ページの番号は変わらない)。wait は、手元に無いページを待つ秒数(Tree.read_many)。"""
         self.repo = repo
+        self.wait = wait
         self.tree = tree
         self.config = config
         self.shut = shut or {}
@@ -250,7 +251,7 @@ class Index:
                 return
             # 通信は、索引を書く順番を取る前に済ませる
             wanted = [p for p in changed if p not in asked]
-            texts |= self.tree.read_many(wanted)
+            texts |= self.tree.read_many(wanted, self.wait)
             asked.update(wanted)
             self.db.execute("BEGIN IMMEDIATE")
             try:
@@ -384,7 +385,8 @@ def has_tag(path: str, meta: dict, tag: str) -> bool:
 
 def close_tags(index: Index, tags: Iterable[str]) -> list[str]:
     """使われているタグのうち、名前が似ているもの。"""
-    known = sorted(used_tags(index.all()))
+    asked = set(map(tag_key, tags := list(tags)))
+    known = sorted(t for t in used_tags(index.all()) if tag_key(t) not in asked)  # 探したタグそのもの(表記のゆれも)を、「似た名前」として返さない
     return list(dict.fromkeys(t for tag in tags for t in difflib.get_close_matches(tag, known, n=5)))[:5]
 
 
@@ -487,9 +489,9 @@ def similar(index: Index, title: str, keywords: list[str], config: dict, skip: I
     mine = topic_tokens(title, keywords)
     skipped = set(skip)
     out = []
-    for _, path, meta in index.query(sorted(mine), limit=30):
-        if path in skipped or meta["status"] == "deprecated":
-            continue
+    # 使わないページは、数を絞る前に外す(似た題名の使わないページが並ぶと、生きているページまで届かない)
+    alive = ((path, meta) for _, path, meta in index.query(sorted(mine)) if path not in skipped and meta["status"] != "deprecated")
+    for path, meta in islice(alive, 30):
         score = similarity(mine, topic_tokens(meta["title"], meta["keywords"]))
         if score >= config["similar_threshold"]:
             out.append((score, path, meta))

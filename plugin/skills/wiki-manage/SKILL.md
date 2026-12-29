@@ -1,6 +1,6 @@
 ---
 name: wiki-manage
-description: 「wiki を使えるようにして」「wiki をセットアップして」「wiki の設定を開いて」「wiki の設定を変えて」「このプロジェクトで wiki を使えるようにして」「このフォルダでは別の wiki を使って」「wiki のアイコンを置いて」「wiki の案内を置き直して」「scope を足して」「wiki の確定の条件を変えて」「wiki に書くこと・書かないことを決めて」「wiki の根拠を消して」「この scope はもう使わない」と頼まれたときだけ使う。LLM Wiki の設定の画面を開く。画面でできない管理の操作もする。
+description: 「wiki を使えるようにして」「wiki をセットアップして」「wiki の設定を開いて」「wiki の設定を変えて」「このプロジェクトで wiki を使えるようにして」「このフォルダでは別の wiki を使って」「wiki のアイコンを置いて」「wiki の案内を置き直して」「scope を足して」「wiki の確定の条件を変えて」「wiki に書くこと・書かないことを決めて」「wiki の根拠を消して」「この scope はもう使わない」「この scope をまた使えるようにして」と頼まれたときだけ使う。LLM Wiki の設定の画面を開く。画面でできない管理の操作もする。
 allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 

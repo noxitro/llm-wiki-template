@@ -248,8 +248,10 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
         home = path if path in before else sources.get(path, path)  # 移した先なら、移す前の場所
         if found and home in before:
             # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、時計のずれた PC が書いた、だれにも直せない日時だけ。
-            known = {f.message for f in errors(check_page(home, before.read(home) or "", before.__contains__, config, now)) if home == path or IN_FUTURE in f.message} if path not in outcome.rewritten else set()
-            old = load(before, home, soft=True)
+            # 「使わない」をやめたときは、やめた後の形で前と比べる(「使わない」ページには、点検しない所がある)
+            old, new = load(before, home, soft=True), load(after, path)
+            was = pages.reopened(old, config).render() if old and new and pages.closed(old) and not pages.closed(new) else before.read(home) or ""
+            known = {f.message for f in errors(check_page(home, was, before.__contains__, config, now)) if home == path or IN_FUTURE in f.message} if path not in outcome.rewritten else set()
             if old is not None and not strings_of(old.get("tags")):  # 前からタグの無いページは、何をするときも、それだけでは止めない
                 known.add(NO_TAGS)
             found = [f for f in found if f.message not in known]
@@ -687,7 +689,7 @@ def is_published(repo: Repo, number: str) -> bool:
                 and repo.log("-n1", "--format=%H", "--extended-regexp", f"--grep=^Wiki-Change: ([0-9]+-)?{number}$", tip).strip())
 
 
-def _resting(repo: Repo) -> bool:
+def resting(repo: Repo) -> bool:
     """少し前に出せなかったので、休んでいる。
 
     時計が大きく戻った PC で、いつまでも待ち続けない。合わせ直されて少し戻っただけなら、休んだままにする(purge の下見の後に、消したい書き込みを出さない)。
@@ -697,7 +699,7 @@ def _resting(repo: Repo) -> bool:
 
 def _offline(repo: Repo) -> bool:
     """つながらなかった直後。取り込むのも休む。"""
-    return _resting(repo) and bool(repo.state().get("unsynced"))
+    return resting(repo) and bool(repo.state().get("unsynced"))
 
 
 def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = False) -> list[str]:
@@ -711,7 +713,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
     if _offline(repo):
         return rest
     # つながるのに出せなかった直後は、出すのだけを休む。取り込みまで休むと、古い中身で答えたり、同じ話題のページを重ねて書いたりする
-    waiting = send and not _resting(repo) and any(not c.get("held") for c in Outbox(repo).load())
+    waiting = send and not resting(repo) and any(not c.get("held") for c in Outbox(repo).load())
     # 先端が読めなければ、間を空けずに取り込む。写しが壊れているなら、そこで作り直される
     if not latest and not waiting and repo.fresh(config["fetch_interval_seconds"]) and (repo.tip() or not repo.unsure()):
         return []
@@ -720,7 +722,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
         with repo.lock(timeout=30 if repo.torn() else 3):  # 写しが壊れていれば、別のセッションが作り直すのを待つ
             if _offline(repo):  # 待つ間に、別のセッションが、つながらないのを確かめた
                 return rest
-            if waiting and not _resting(repo):  # ロックを待つ間に、purge の下見が、出すのを止めていることがある
+            if waiting and not resting(repo):  # ロックを待つ間に、purge の下見が、出すのを止めていることがある
                 result = publish(repo, config if latest else {**config, "push_attempts": min(config["push_attempts"], QUICK_ATTEMPTS)}, now)
                 notes += result.notes()
                 problem = "" if result.synced else result.pending

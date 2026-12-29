@@ -20,8 +20,8 @@ const span = of => rows => {
 };
 const kinds = of => rows => `${number(tally(rows, of).length)} 種類`;
 const states = rows => {
-  const count = new Map(tally(rows, r => r.state));
-  return ORDER.filter(s => count.has(s)).map(s => `${site.states[s]} ${number(count.get(s))}`).join('、');
+  const count = new Map(tally(rows, called));
+  return [...ORDER.map(s => site.states[s]), '使わない'].filter(name => count.has(name)).map(name => `${name} ${number(count.get(name))}`).join('、');
 };
 
 // 列。[名前, 比べ方, 出し方, CSV とまとめに使う値, 終わりの行の計算]

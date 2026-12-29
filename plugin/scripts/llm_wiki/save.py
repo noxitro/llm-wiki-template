@@ -285,7 +285,7 @@ class Builder:
         """この下書きで廃止するページに、ほかの区切りが重なっている所。当ててしまうと、自分の操作どうしが「ほかの人が変えた」とぶつかる。"""
         gone = {s.name: self._kept(s) for s in self.sections if s.kind == "retire" and s.head.get("to")}
         closing = {s.name for s in self.sections if s.kind == "close"}
-        ends = {s.key: page_path(s.head["to"]) for s in self.sections if s.kind in ("move", "retire") and s.head.get("to")}
+        ends = {s.key: page_path(s.head["to"]) if s.kind == "move" else gone[s.name] for s in self.sections if s.kind in ("move", "retire") and s.head.get("to")}
         if closed := [s for s in self.sections if s.kind not in ("evidence", "close") and (s.name in closing or ends.get(s.key) in closing)]:
             return [f"{s.kind} {short(s.name)}: この下書きで「使わない」にするページ({short(s.name if s.name in closing else ends[s.key])})なので、一緒には渡せない。`remove {s.kind} {short(s.name)}` か `remove close …` で、どちらかを取り消す" for s in closed]
         selves = [name for name, kept in gone.items() if kept == name]
@@ -461,8 +461,9 @@ class Builder:
         """まとめてよい組で、残す方が合っているか。"""
         came = {page_path(s.head["to"]): s.name for s in self.sections if s.kind == "move" and s.head.get("to")}
         new = {s.name for s in self.sections if s.kind == "page" and not s.head.get("base")}
+        back = {s.name for s in self.sections if s.kind == "reopen"}
         try:
-            refused = merge_rule(self.view, path, target, came, new, self.session.config, self.session.now)
+            refused = merge_rule(self.view, path, target, came, new, back, self.session.config, self.session.now)
         except Unreadable:  # この後で当てるときに、同じ所で止まる
             return
         if refused:
@@ -539,8 +540,6 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     if later is not None and draft.data["maintain"]:
         raise WikiError(NOT_IN_REVIEW, state="errors")
     draft.reading = bool(draft_id) and not given and not review
-    if answered:  # 聞いた分だけ。答えと一緒に新しく足した分や、聞いた後に中身が変わった分は、もう一度聞く
-        draft.data["agreed"] = [*(draft.data.get("agreed") or []), *(draft.data.pop("closing", None) or [])]
     more = False
     chosen = [page_path(p) for p in pick or []]
     if parsed:
@@ -574,6 +573,11 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
                               _next_mark(), *_written(draft)], draft)
     else:
         draft.sign(False, pick is not None or answered, declared)
+    if answered:
+        # 聞いた分だけ。答えと一緒に新しく足した分や、聞いた後に中身が変わった分は、もう一度聞く。取り消した分と、人が見ていない実行の答えは、覚えない(後で同じものを渡したときに、聞かずに進んでしまう)
+        asked_of, left = draft.data.pop("closing", None) or [], {s.name for s in draft.sections if s.kind == "close"}
+        if not draft.unattended:
+            draft.data["agreed"] = [*(draft.data.get("agreed") or []), *(a for a in asked_of if a[0] in left)]
     if pick is not None:
         given_now = {s.name for s in parsed.sections if s.kind == "page"} if parsed else set()
         if left := [p for p in _undecided(session, draft) if p in given_now and p not in chosen]:  # 渡したばかりのページを、黙って捨てない
@@ -1100,7 +1104,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             out += [fence(resource[1:], trial.read(BUNDLE + resource) or ""), ""]
     older = [r[1:] for r in cited if r not in fresh]
     if older:
-        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページ・確かめたページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show {' '.join(older)}{session.picked}`", ""]
+        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページ・確かめたページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show --quiet {' '.join(older)}{session.picked}`", ""]
     # show で読めるのは、公開してある文章だけ。この下書きで書くページは、束の中の文章で見る
     here = [short(p) for p in against.values() if p in shown]
     there = {short(old): short(p) for old, p in against.items() if p not in shown and old in view}
@@ -1108,7 +1112,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
         moved = "、".join(f"{p} は、この下書きで {old} から移すページ" for old, p in there.items() if old != p)
         out += ["`⚠️ 矛盾` の行(消したものも)が指しているページ:",
                 *([f"- 上に出した文章で見る: {', '.join(here)}"] if here else []),
-                *([f"- 次のコマンドで読む: `{_entry()} show {' '.join(there)}{session.picked}`" + (f"({moved})" if moved else "")] if there else []), ""]
+                *([f"- 次のコマンドで読む: `{_entry()} show --quiet {' '.join(there)}{session.picked}`" + (f"({moved})" if moved else "")] if there else []), ""]
     harness = draft.data["by"].split("/")[0]  # サブエージェントは、自分がどのハーネスで動いているかを知らないことがある
     out += ["# 返し方", "", f"合格なら `合格 {draft.data['review']['token']}` と、`{harness}/<自分のモデルの名前>`(分からなければ `{harness}/unknown`)を返す。不合格なら `不合格` と、直す所(どの文が、なぜだめか)を返す。"]
     return "\n".join(out)

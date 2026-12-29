@@ -25,7 +25,7 @@ function entry(change, path, open) {
   return h('li', { class: 'change' },
     h('h3', null, h('a', { href: to('changes', { at: change.commit }) }, called(change))),
     h('p', { class: 'facts' }, change.user ? h('span', null, person(change.user), ` の AI${change.by ? `(${change.by})` : ''}`) : null, h('time', { datetime: change.at }, new Date(change.at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })), review(change.review, Boolean(path) && files.length > 0 && files.every(f => f.unread)), change.pending ? h('span', { class: 'trouble pending' }, '未公開') : null),
-    change.files.length ? null : h('p', { class: 'soft' }, '別々に入った変更を合わせただけで、ここで変わったページはありません。'),
+    change.files.length ? null : h('p', { class: 'soft' }, change.home ? 'scope の一覧(wiki/index.md)が変わりました。' : '別々に入った変更を合わせただけで、ここで変わったページはありません。'),
     // まとめて入れた変更では、1 つに何千ページもある
     paged(files, f => file(f, Boolean(path), open, files.length === 1), { name: `files ${change.commit}`, first: 20, step: 100, wrap: list => h('div', null, list) }),
     proofs.length ? h('div', { class: 'soft proof-files' }, '根拠: ', paged(proofs, f => h('li', null, f.there ? h('a', { href: pageUrl(f.path), data: { path: f.path } }, last(f.path)) : last(f.path), f.how === 'D' ? '(消した)' : null), { name: `proofs ${change.commit}`, first: 12, step: 100 })) : null);

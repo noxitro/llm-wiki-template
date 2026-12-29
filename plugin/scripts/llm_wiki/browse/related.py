@@ -291,6 +291,11 @@ class Related:
     def around(self, path: str, changed: dict[str, dict[str, float]] | None = None, top: int = 20) -> list[dict]:
         """path とつながるページを、強い順に。why は、つながりごとの (種類, 強さ, 見せる語) で、これも強い順。"""
         library, page = self.library, self.library.pages[path]
+
+        def closed(other: str) -> bool:
+            """使わないページは、書いてあるリンクでだけつなぐ。たまたま同じ物を使っているだけでは、勧めない。"""
+            return other in library.pages and bool(library.pages[other].closed)
+
         ties: dict[str, list[tuple[str, float, str]]] = defaultdict(list)
         for other in +library.links[path]:
             ties[other].append(("link", STRENGTH["link"], ""))
@@ -306,16 +311,18 @@ class Related:
             ties[other].append(("said", self._tie(name), self.words[path].names[name]))
         for resource, title in page.sources.values():
             who = library.used_by("wiki" + resource)
-            for other in who if 2 <= len(who) <= MAX_SHARED["evidence"] else ():
+            for other in (p for p in who if not closed(p)) if 2 <= len(who) <= MAX_SHARED["evidence"] else ():
                 ties[other].append(("evidence", STRENGTH["evidence"] / (len(who) - 1), title))
         for other, times in (changed or {}).get(path, {}).items():
+            if closed(other):
+                continue
             ties[other].append(("together", min(0.6, STRENGTH["together"] * times), ""))
         for score, other in self.near(path, top) if self.words[path].topic else ():
             if score >= 0.1 and (words := self.shared(path, other)):
                 ties[other].append(("topic", STRENGTH["topic"] * score, "、".join(words)))
         for tag in page.meta["tags"]:
             who = self.tagged[tag]
-            for other in who if 2 <= len(who) <= MAX_SHARED["tag"] else ():
+            for other in (p for p in who if not closed(p)) if 2 <= len(who) <= MAX_SHARED["tag"] else ():
                 ties[other].append(("tag", STRENGTH["tag"] * self._rare(len(who)), tag))
         ties.pop(path, None)
         out = [{"path": short(other), "weight": round(1 - math.prod(1 - w for _, w, _ in found), 3), "why": [[kind, round(w, 3), text] for kind, w, text in sorted(found, key=lambda r: -r[1])]} for other, found in ties.items() if other in library.pages]

@@ -394,11 +394,11 @@ class GateTest(WikiTest):
                 reply = self.assertState(a.save(change), "review")
                 command = f'`{name} "{(SCRIPTS / "wiki.py").as_posix()}"'
                 self.assertIn(f"{command} packet {reply.id}`", reply)
-                self.assertIn(f"{command} show raw/", a.wiki("packet", reply.id))
+                self.assertIn(f"{command} show --quiet raw/", a.wiki("packet", reply.id))
         with swapped(LLM_WIKI_COMMAND="llm-wiki"):  # 専用のコマンドだけを許して動かすとき(examples/ の Copilot 版)
             reply = self.assertState(a.save(change), "review")
             self.assertIn(f"`llm-wiki packet {reply.id}`", reply)
-            self.assertIn("`llm-wiki show raw/", a.wiki("packet", reply.id))
+            self.assertIn("`llm-wiki show --quiet raw/", a.wiki("packet", reply.id))
 
     def test_the_reviewer_is_told_the_harness(self) -> None:
         a = self.world.pc("alice")

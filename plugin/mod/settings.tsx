@@ -86,7 +86,9 @@ async function act($: EngineInterface, doing: string, work: () => Promise<string
   return done
 }
 
-const UNREAD = { started: false, unread: true, scopes: [], rules: null, waiting: false }
+const UNREAD = { started: false, unread: true, scopes: [], shut: [], rules: null, waiting: false }
+
+const scopeName = (state: WikiState | undefined, name: string): string => state?.shut.includes(name) ? `${name}(使わない)` : name
 
 /** wiki の様子と、いまのフォルダのプロジェクトの設定を確かめる。通信するので、開いたときには動かさない。 */
 async function check($: EngineInterface, wikis: string[]): Promise<void> {
@@ -284,7 +286,7 @@ export const register: Register = on => {
         <Text>{now.names[one.wiki] ?? one.wiki}</Text>
         {one.problem !== '' && <Text color="warning">{one.unread ? one.problem : `最新を取り込めないので、手元の分で見せています(${one.problem})。`}</Text>}
         {one.waiting && <Text color="warning">最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。</Text>}
-        {one.unread ? null : one.started ? <Text dimColor>{`scope: ${one.scopes.join('、')}`}</Text> : <Box flexDirection="column">
+        {one.unread ? null : one.started ? <Text dimColor>{`scope: ${one.scopes.map(name => scopeName(one, name)).join('、')}`}</Text> : <Box flexDirection="column">
           <Text>このリポジトリは、まだ空です。確定の条件を選んで、最初の中身を入れると、書き始められます。</Text>
           {Pick(`init by ${one.wiki}`, CONFIRM, [...(words[`init ${one.wiki}`] ? [] : [{ value: '-', label: '選んでください' }]), ...named(now.choices.confirm_by)], words[`init ${one.wiki}`] || '-', by => type({ [`init ${one.wiki}`]: by === '-' ? '' : by }))}
           <Text dimColor>{hint(words[`init ${one.wiki}`] ?? '')}</Text>
@@ -318,7 +320,7 @@ export const register: Register = on => {
           <Text dimColor>{[plan.exists ? 'もう設定があります。' : 'まだ設定がありません。', plan.problem && `今の設定は使えません(${plan.problem})。`, ...plan.notes.map(line => `${line}。`)].join('')}</Text>
           {plan.was && <Text color="warning">{`今の設定の wiki(${plan.was})は、この PC に登録していません。使ってよいリポジトリなら、先にブラウザの設定で足してください。ここで別の wiki を選ぶと、このプロジェクトを使う全員の設定が替わります。`}</Text>}
           {(now.wikis.length > 1 || plan.was) ? Pick('project wiki', 'wiki', plan.wiki ? wikis : [{ value: '-', label: '選んでください' }, ...wikis], plan.wiki || '-', wiki => set({ wiki: wiki === '-' ? '' : wiki, scope: '' })) : <Text>{`wiki: ${now.names[plan.wiki] ?? plan.wiki}`}</Text>}
-          {mine?.started && Pick('project scope', 'scope', [{ value: '-', label: '決めない(common だけを使う)' }, ...new Set([...(mine?.scopes ?? []), plan.scope].filter(name => name && name !== 'common'))].map(one => typeof one === 'string' ? { value: one, label: one } : one), plan.scope || '-', scope => set({ scope: scope === '-' ? '' : scope }))}
+          {mine?.started && Pick('project scope', 'scope', [{ value: '-', label: '決めない(common だけを使う)' }, ...new Set([...(mine?.scopes ?? []).filter(name => !mine?.shut.includes(name)), plan.scope].filter(name => name && name !== 'common'))].map(one => typeof one === 'string' ? { value: one, label: scopeName(mine, one) } : one), plan.scope || '-', scope => set({ scope: scope === '-' ? '' : scope }))}
           {mine?.started && Pick('project write', '新しいページの書き方', [{ value: '-', label: 'それぞれの人の設定に従う' }, ...named(now.choices.write)], plan.write || '-', write => set({ write: write === '-' ? '' : write }))}
           {plan.changed.map(line => <Text>{line}</Text>)}
           {mine?.started && <Box>{plan.changed.length ? <Button key="write files" onPress={() => place($, true)}>このとおりに書く</Button> : <Button key="preview" onPress={() => place($, false)}>書くファイルを見る</Button>}</Box>}

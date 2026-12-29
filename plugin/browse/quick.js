@@ -4,7 +4,7 @@ import { fill, fold, fresh, h, icon, number, titled, typing } from './dom.js';
 import { lit } from './lit.js';
 import { recent } from './mine.js';
 import { go } from './nav.js';
-import { mark, place, typeName } from './parts.js';
+import { called, mark, place, typeName } from './parts.js';
 import { choose, chosen, openPrefs } from './prefs.js';
 import { alive, guess, pageUrl, pasted, site, to, wiki } from './store.js';
 
@@ -44,7 +44,7 @@ function choices(text) {
 function line({ row, by, sign, name }, id, words) {
   return h('li', { role: 'option', id, 'aria-selected': false }, row
     ? [mark(row.state), h('span', { class: 'pick' }, titled(row.title, t => lit(t, words)), by ? h('span', { class: 'pick-by' }, '語: ', lit(by, words)) : null),
-      h('span', { class: 'pick-more' }, place(row, false), typeName(row.type), row.state === 'stable' ? '' : ` ${site.states[row.state]}`)]
+      h('span', { class: 'pick-more' }, place(row, false), typeName(row.type), row.state === 'stable' ? '' : ` ${called(row)}`)]
     : [icon(sign), h('span', { class: 'pick' }, name)]);
 }
 

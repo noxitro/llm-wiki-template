@@ -260,13 +260,14 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         folder, scopes = Path(args.dir).resolve(), manage.scopes(repo, manage.started(tree))
         if args.scope and args.scope not in scopes:
             raise WikiError(f"scope「{args.scope}」は無い。今あるのは: {', '.join(scopes) or 'なし'}")
+        manage.refuse_closed(tree, args.scope or "", setup.project_in(folder)[0], url)
         changed = setup.set_up_project(folder, url, args.scope, scopes, args.write or None, dry_run=not args.yes)
         return "\n".join([f"wiki: {url}", f"scope: {args.scope or '決めない(common だけを使う)'}", f"書く場所: {folder}", *setup.placement(folder), "書くファイル:", *(f"- {c}" for c in changed or ["(変わらない)"]), "",
                           "書いた。3 つともコミットして、プロジェクトの全員で共有する。" if args.yes else DRY])
     if args.command == "scopes":
         tree = manage.open_latest(repo, person, notes)
-        shut = pages.closed_scopes(manage.started(tree).read(manage.HOME_PAGE) or "")
-        return "\n".join([f"wiki: {url}", "", *(f"{s}(使わない: {shut[s]['closed_at']}、{shut[s]['closed_user']}。理由: {one_line(shut[s]['closed_why'])})" if s in shut else s for s in manage.scopes(repo, tree)), *([] if manage.scopes(repo, tree) else ["まだ無い"])])
+        shut = manage.closed(manage.started(tree))
+        return "\n".join([f"wiki: {url}", "", *(f"{s}(使わない: {shut[s]['closed_at'][:10]}、{shut[s]['closed_user']}。理由: {one_line(shut[s]['closed_why'])})" if s in shut else s for s in manage.scopes(repo, tree)), *([] if manage.scopes(repo, tree) else ["まだ無い"])])
     name = unmangle(args.path).replace("\\", "/") if args.command == "purge" else ""
     if name:  # 先に見る(この後で下書きに戻した分は、返事に出る)
         notes += drafts_with(repo, page_path(name))

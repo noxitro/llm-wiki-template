@@ -125,7 +125,7 @@ class Library:
         self.version = hashlib.sha256(json.dumps([self.tree.commit, sorted(self.states.items()), sorted(self.absent), self.heading, session.registered, session.user, [self.config[k] for k in KEYS]]).encode()).hexdigest()[:12]
 
     def _state(self, page: Page) -> str:
-        if page.source is None:
+        if page.source is None and not page.deprecated:  # 閉じた scope のページは、中身が無くても、使わないと分かる
             return "away"
         status = page.meta["status"]
         return "stale" if status == "stable" and pages.is_stale(page.meta["stale_after"], self.now) else status

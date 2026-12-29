@@ -16,7 +16,7 @@ from typing import Iterable
 from . import pages
 from .check import Refusal, merge_problem
 from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, FORMAT, HIDDEN_RE, HOME_PAGE, INDEX, X, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_READ,
-                     X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, parse_time, resource_of, scope_of, short)
+                     X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, parse_time, resource_of, scope_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, Unreadable, run_git
 
@@ -106,8 +106,8 @@ def snapshot(doc: Doc, path: str, tree: Tree) -> dict:
     }
 
 
-def merge_rule(tree: Tree, path: str, target: str, came: dict[str, str], new: set[str], config: dict, now: datetime) -> Refusal | None:
-    """path を target にまとめるのが、決まりに合わなければ、その理由と直し方。came は、同じ変更で移すページの、移した先 → 移す前の場所。new は、初めて書くページ。
+def merge_rule(tree: Tree, path: str, target: str, came: dict[str, str], new: set[str], back: set[str], config: dict, now: datetime) -> Refusal | None:
+    """path を target にまとめるのが、決まりに合わなければ、その理由と直し方。came は、同じ変更で移すページの、移した先 → 移す前の場所。new は、初めて書くページ。back は、同じ変更で「使わない」をやめるページ。
 
     比べるのは、変更を当てる前の記録(残す方に文章を足すと、それまでの確認は数えられなくなる)。
     無いページや、もう案内だけになったページは、ここでは何も言わない(当てるときに止まり、そこで正しい直し方が出る)。
@@ -115,6 +115,7 @@ def merge_rule(tree: Tree, path: str, target: str, came: dict[str, str], new: se
     if path == target:
         return None
     docs = {page: load(tree, came.get(page, page)) for page in (path, target)}
+    docs = {page: pages.reopened(doc, config) if doc and back & {page, came.get(page, page)} and pages.closed(doc) else doc for page, doc in docs.items()}
     if any(page not in new if doc is None else text_of(doc.get("status")) == "deprecated" for page, doc in docs.items()):
         return None
     metas = {page: pages.standing(doc or Doc({}), config) for page, doc in docs.items()}
@@ -158,9 +159,10 @@ class Applier:
         self.going = {op["path"]: self._live(op["to"]) for op in change["ops"] if op["op"] == "retire"}
         came = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}
         new = {op["path"] for op in change["ops"] if op["op"] == "page" and op.get("base") is None}
+        back = {op["path"] for op in change["ops"] if op["op"] == "reopen"}
         for op in change["ops"]:
             if op["op"] == "retire":
-                self.refused[op["path"]] = merge_rule(tree, op["path"], self.going[op["path"]], came, new, config, now)
+                self.refused[op["path"]] = merge_rule(tree, op["path"], self.going[op["path"]], came, new, back, config, now)
                 doc = load(tree, op["path"])
                 for entry in dicts_of(doc.get("sources")) if doc else []:
                     self.borrowed.setdefault(text_of(entry.get("id")), entry)
@@ -356,8 +358,8 @@ class Applier:
             doc.set("generated", self._signed(doc, self._written_after(doc), set() if settled else pages.authors_of(doc)))
             # 前の文章への確認は数えられなくなる。この wiki の記録は git に残るので外し、ほかの道具の記録は残す
             doc.set("verified", [e for e in list_of(doc.get("verified")) if not (isinstance(e, dict) and text_of(e.get(X_USER)))] or None)
-            doc.set(X_SEEN, None)
-            doc.set(X_QUESTION, None)
+            for key in (X_SEEN, X_SEEN_BY_PERSON, X_QUESTION):
+                doc.set(key, None)
             for name, key in TEXT_FIELDS.items():
                 doc.set(key, merged[name] or None)
             if not parse_time(text_of(doc.get(X_CREATED)), date_ok=True):
@@ -476,6 +478,9 @@ class Applier:
     def _look(self, path: str, doc: Doc) -> None:
         if path not in self.outcome.rewritten:  # 同じ変更で文章を直したなら、新しい文章は、まだ見直していない
             doc.set(X_SEEN, format_time(self.now))
+            # 根拠の鍵のように、人が頼んだ見直しにだけ挙がることがある。自動の見直しが付けた印で、それも見終えたことにしない
+            if not self.change.get("unattended") and (self.change.get("draft") or {}).get("maintain"):
+                doc.set(X_SEEN_BY_PERSON, format_time(self.now))
 
     def _seen(self, op: dict) -> None:
         doc = self._open(op)
@@ -507,24 +512,24 @@ class Applier:
         doc = self._open(op)
         doc.set("status", "deprecated")
         doc.set(X_CLOSED, {"by": self.change["by"], "at": format_time(self.saved_at), X_USER: self.change["user"], "why": op["why"]})
-        for key in ("stale_after", X_SEEN, X_QUESTION):
+        for key in ("stale_after", X_SEEN, X_SEEN_BY_PERSON, X_QUESTION):
             doc.set(key, None)
         self._write(path, doc)
 
     def _reopen(self, op: dict) -> None:
-        """「使わない」をやめる。状態は、残っている記録から決め直す。"""
+        """「使わない」をやめる。"""
         path = op["path"]
         doc = load(self.tree, path)
+        home = self.tree.read(HOME_PAGE) or ""
+        if shut := pages.closed_scopes(home).get(scope_of(path)):
+            self.outcome.notes.append(f"{short(path)}: scope {scope_of(path)} ごと閉じてある({shut['closed_at'][:10]}、{shut['closed_user']} が決めた)ので、このページだけを戻しても、検索には出ない。scope を開けるのは人(`wiki_admin.py open-scope`)")
         if doc is None or not pages.closed(doc):
             self._open(op)
             self.outcome.notes.append(f"{short(path)}: 「使わない」にはなっていない")
             return
         if op["read"] != text_mark(doc):
             raise Conflict("text", path)
-        doc.set(X_CLOSED, None)
-        doc.set("status", "draft")
-        pages.settle(doc, self.config)
-        self._write(path, doc)
+        self._write(path, pages.reopened(doc, self.config))
 
     # -- 使い始めと後始末(wiki_admin.py と設定の画面からだけ)
 
@@ -537,7 +542,7 @@ class Applier:
         if doc is None:
             raise Conflict("gone", index)
         self.tree.write(op["path"], "")
-        if f"]({name}/)" not in doc.body:
+        if name not in pages.scope_rows(doc.body):
             doc.body = doc.body.rstrip("\n") + f"\n* [{name}]({name}/) - {op['description']}\n"
         self.tree.write(index, doc.render())
         self.outcome.touched += [op["path"], index]

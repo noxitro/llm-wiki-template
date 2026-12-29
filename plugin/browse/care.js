@@ -95,7 +95,7 @@ function later(got) {
     groups.get(name).pages.push(page);
     groups.get(name).why.set(page, row.why);
   }
-  const others = got.findings.filter(f => !wiki.by.has(f.where));
+  const others = got.findings.filter(f => !wiki.by.has(f.where) && f.where !== '質問');  // 質問の残ったページは、上の節に 1 ページずつ出ている
   const why = text => {
     const like = twins(text);
     if (like.length) return h('p', { class: 'soft' }, '似ているページ: ', joined(like.map(path => h('a', { href: to(`page/${path}`), data: { path } }, titled(wiki.by.get(path).title)))));

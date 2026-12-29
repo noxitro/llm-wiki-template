@@ -108,7 +108,7 @@ def run(session: Session, args: argparse.Namespace) -> str:
             close = search.close_tags(index, tags) if tags and not hits else []
         return report.with_heading(session, search.render(hits, total, words, not (session.absent or session.hidden_pages), bool(tags), close) + report.forgotten(session), listed=bool(hits))
     if args.command == "show":
-        return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages)
+        return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages, args.quiet)
     if args.command == "guide":
         return report.guide(session, args.name, args.asked)
     if args.command == "status":
@@ -153,6 +153,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--top", type=int)
     p = add("show", "ページか根拠を読む")
     p.add_argument("pages", nargs="+", help="common/build/foo の形。`-` なら標準入力から読む")
+    p.add_argument("--quiet", action="store_true", help="人に聞くことが残っていても、知らせない(審査するとき)")
     p = add("guide", "決まりと、今の wiki の様子を読む")
     p.add_argument("name", choices=sorted(report.GUIDES))
     add("status", "設定と、出していない書き込みを見る")
