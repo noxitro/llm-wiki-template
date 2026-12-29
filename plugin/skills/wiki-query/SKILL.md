@@ -1,6 +1,6 @@
 ---
 name: wiki-query
-description: LLM Wiki(作業の中で確かめた知見)を探して読む。プロジェクトに .llm-wiki.json があるときは、調査・設計・不具合の対応・ビルドや環境の問題に取りかかる前に、頼まれなくても使う。「wiki に聞いて」「wiki を開いて」「wiki の一覧」「だれが書いたか」「wiki の設定と、出していない書き込みを見せて」と頼まれたときも使う。.llm-wiki.json が無いプロジェクトで、頼まれてもいないときは使わない。
+description: LLM Wiki(作業の中で確かめた知見)を探して読む。プロジェクトに .llm-wiki.json があるか、LLM Wiki の案内を読み込んでいるときは、調査・設計・不具合の対応・ビルドや環境の問題に取りかかる前に、頼まれなくても使う。「wiki に聞いて」「wiki を開いて」「wiki の一覧」「だれが書いたか」「wiki の設定と、出していない書き込みを見せて」と頼まれたときも使う。どちらも無く、頼まれてもいないときは使わない。
 allowed-tools:
   - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
@@ -14,6 +14,7 @@ LLM Wiki を探して読む。
 - wiki のファイルや `~/.llm-wiki/` を直接読み書きしない。いつも `<wiki>` を通す。
 - 出力の最後に `[1/2]` のように出たら、そこに書いてあるとおりに `--part 2` を付けて、続きを読む。
 - `state: not_set_up` が返ったら、人に頼まれていたときだけ `wiki-setup` スキルを案内する。自分から使ったときは、何も言わずに元の作業へ戻る。
+- 人に頼まれて使うときは、`<wiki>` のコマンドに `--asked` を付ける。自分から使って `state: off` が返ったら、何も言わずに元の作業へ戻る。
 - `python` が無ければ `python3` で試す。
 
 ## 手順

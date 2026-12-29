@@ -95,7 +95,7 @@ def plain_failures() -> Iterator[None]:
 
 # 数の設定と、いちばん小さい値
 _LEAST = {"min_verifications": 1, "valid_days": 1, "max_pages_per_save": 1, "max_page_lines": 1, "max_contradictions": 0, "max_evidence_chars": 1, "max_name_length": 1, "max_tags": 0,
-          "max_keywords": 0, "search_results": 1, "search_other_scopes": 0, "max_reviews": 1, "push_attempts": 1, "fetch_interval_seconds": 0, "maintain_items": 1, "maintain_samples": 0,
+          "max_keywords": 0, "search_results": 1, "search_other_scopes": 0, "max_reviews": 1, "candidate_days": 1, "push_attempts": 1, "fetch_interval_seconds": 0, "maintain_items": 1, "maintain_samples": 0,
           "maintain_recheck_days": 0}
 
 

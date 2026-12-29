@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import difflib
+import json
 import secrets
 import sys
 import time
@@ -31,11 +32,11 @@ DRY = "まだ何も変えていない。人に見せて、よければ同じコ�
 
 
 def _url(args: argparse.Namespace, person: dict) -> str:
-    """操作する wiki。--wiki、今いるプロジェクトの wiki、既定の順に決める。"""
+    """操作する wiki。--wiki、今いるフォルダに決めた wiki、プロジェクトの wiki、既定の順に決める。"""
     if args.wiki:
         return check_url(args.wiki, trusted=True)
-    _, project = setup.find_project(Path(getattr(args, "dir", ".")).resolve())
-    wanted = project.get("wiki") or ""
+    folder = Path(getattr(args, "dir", ".")).resolve()
+    wanted = setup.folder_rule(person, folder).get("wiki") or setup.find_project(folder)[1].get("wiki") or ""
     url = setup.registered(person, wanted) if wanted else next(iter(person.get("wikis") or []), "")
     if url is None:  # 既定に落とすと、読んでいるのとは別の wiki を変えてしまう
         raise WikiError(f"このプロジェクトの wiki({wiki_key(setup.foreign_url(wanted))})は、この人が登録していない。使ってよいかを人に確かめ、よければ先に `setup-user --wiki <URL>` で登録する。別の wiki のことなら、--wiki で渡す")
@@ -216,6 +217,41 @@ def _beside(found: list[str], what: str) -> str:
     return f"そのまま残る、{what}: {', '.join(map(short, found))}(消したい中身がそこにもあれば、続けて `purge` で消すか、ページなら wiki-ingest スキルで直す)" if found else ""
 
 
+def _settings(args: argparse.Namespace, person: dict) -> str:
+    """人ごとの設定を、見せる・変える。"""
+    if not person.get("user"):
+        raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に setup-user を行う", state="not_set_up")
+    now_set = setup.settings_of(person)
+    if args.json and not args.file:
+        return json.dumps({**now_set, "mark": setup.settings_mark(person)}, ensure_ascii=False)
+    if args.file:
+        try:
+            text = sys.stdin.buffer.read().decode("utf-8-sig") if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig")
+            wanted = json.loads(text)
+        except (OSError, ValueError, RecursionError) as e:
+            raise WikiError(f"設定を読めない: {e}", state="errors") from e
+    elif args.folder:
+        path = str(Path(args.folder).expanduser().resolve())
+        rest = [r for r in now_set["folders"] if not setup.same_folder(r["path"], path)]
+        old = next((r for r in now_set["folders"] if r not in rest), {"path": path, "wiki": "", "write": "", "off": False})
+        if not args.forget and not (args.wiki or args.write or args.off):
+            raise WikiError("--folder には、--wiki・--write・--off・--forget のどれかを付ける", state="errors")
+        rule = {**old, "wiki": args.wiki or old["wiki"], "write": args.write or old["write"], "off": args.off}
+        wanted = {"folders": rest if args.forget else [*rest, rule]}
+    else:
+        wanted = {**({"write": args.write} if args.write else {}), **({"submit": args.submit} if args.submit else {}), **({"everywhere": args.everywhere == "on"} if args.everywhere else {})}
+    new, changed = setup.save_settings(wanted, args.mark, dry_run=not args.yes)
+    held = _switched(new["wikis"], [], new["submit"] == "manual", args.yes) if new["submit"] != now_set["submit"] else []
+    if args.json:
+        return json.dumps({**new, "mark": setup.settings_mark(setup.load_person()), "told": held}, ensure_ascii=False)
+    lines = [f"新しいページの書き方: {setup.WRITE_NAMES[new['write']]}", f"出すとき: {'頼んだとき' if new['submit'] == 'manual' else '書き終わるたび'}",
+             f"自分から使う所: {'PC 全体' if new['everywhere'] else '設定を置いたプロジェクトだけ'}", f"既定の wiki: {next(iter(new['wikis']), 'まだ無い')}", *(f"ほかの wiki: {u}" for u in new["wikis"][1:]),
+             *(f"フォルダ {r['path']}: " + ("使わない" if r["off"] else "、".join(filter(None, [r["wiki"] or "wiki はいつもの決まり", setup.WRITE_NAMES.get(r["write"], "")]))) for r in new["folders"])]
+    if not wanted:
+        return "\n".join(lines)
+    return "\n".join([*lines, "", "変わる所:", *(f"- {c}" for c in [*changed, *held] or ["(変わらない)"]), "", "変えた。次に始めるセッションから効く。" if args.yes else DRY])
+
+
 def _own(args: argparse.Namespace, repo: Repo, tree: Tree, person: dict, notes: list[str]) -> str:
     """この wiki だけの設定(wiki-config)と決まり(wiki-rules)を、見せる・変える・認める。"""
     config, name = load_config(), WIKI_CONFIG if args.command == "wiki-config" else WIKI_RULES
@@ -302,6 +338,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         lines = [f"書く場所: {setup.person_file()}", *([f"今の設定は読めない({problem})。元の中身を {setup.person_backup().name} に残して、作り直す。ほかの wiki も登録していたなら、後でもう一度登録する"] if problem else []),
                  f"wiki: {first}" + ("(既定。プロジェクトの設定が無い所では、これを使う)" if others else ""), *(f"wiki: {u}" for u in others),
                  f"残す名前: {after['user']} <{after['email']}>", f"出すとき: {'頼んだとき' if after['submit'] == 'manual' else '書き終わるたび'}"]
+        lines.append(f"新しいページの書き方: {setup.WRITE_NAMES[after['write']]}")
         if before and wiki_key(before[0]) != wiki_key(first):
             lines.append(f"注意: プロジェクトの設定が無い所で使う wiki が、{before[0]} から {first} に替わる")
         if before and url and wiki_key(url) not in map(wiki_key, before):
@@ -313,15 +350,17 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         if empty:
             lines.append(f"このリポジトリはまだ空。設定した後に `init-wiki --wiki {url}` で最初の中身を入れる")
         return "\n".join([*lines, "", "設定した。" if args.yes else DRY])
+    if args.command == "settings":
+        return _settings(args, person)
     url = _url(args, person)
     repo = Repo(url)  # 1 つを使い回す(時間切れになったことを覚えている)
     if args.command == "setup-project":
         tree = _open(repo, person, notes)
         folder, scopes = Path(args.dir).resolve(), _scopes(repo, _started(repo, tree))
-        if args.scope not in scopes:
+        if args.scope and args.scope not in scopes:
             raise WikiError(f"scope「{args.scope}」は無い。今あるのは: {', '.join(scopes) or 'なし'}")
-        changed = setup.set_up_project(folder, url, args.scope, scopes, dry_run=not args.yes)
-        return "\n".join([f"wiki: {url}", f"scope: {args.scope}", f"書く場所: {folder}", *setup.placement(folder), "書くファイル:", *(f"- {c}" for c in changed or ["(変わらない)"]), "",
+        changed = setup.set_up_project(folder, url, args.scope, scopes, args.write, dry_run=not args.yes)
+        return "\n".join([f"wiki: {url}", f"scope: {args.scope or '決めない(common だけを使う)'}", f"書く場所: {folder}", *setup.placement(folder), "書くファイル:", *(f"- {c}" for c in changed or ["(変わらない)"]), "",
                           "書いた。3 つともコミットして、プロジェクトの全員で共有する。" if args.yes else DRY])
     if args.command == "scopes":
         tree = _open(repo, person, notes)
@@ -383,8 +422,19 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--email", default="", help="GitHub の noreply のアドレス")
     p.add_argument("--submit", default="", choices=["", *setup.SUBMITS], help="auto: 書き終わるたびに出す / manual: 頼んだときに出す")
     p.add_argument("--default", action="store_true", help="--wiki の wiki を、プロジェクトの設定が無い所で使う(既定にする)")
+    p = add("settings", "人ごとの設定を見る・変える(書き方、PC 全体で使うか、フォルダごとの wiki)")
+    p.add_argument("--write", default="", choices=["", *setup.WRITES], help="新しいページの書き方。auto: 聞かずに書く / propose: 選んでもらってから書く / ask: 頼んだときだけ書く")
+    p.add_argument("--submit", default="", choices=["", *setup.SUBMITS], help="auto: 書き終わるたびに出す / manual: 頼んだときに出す")
+    p.add_argument("--everywhere", default="", choices=["", "on", "off"], help="設定の無いフォルダでも、AI が自分から使うか")
+    p.add_argument("--folder", default="", help="このフォルダ(下も含む)だけの設定にする。--wiki・--write・--off と一緒に使う")
+    p.add_argument("--off", action="store_true", help="--folder のフォルダでは、AI が自分から使わない")
+    p.add_argument("--forget", action="store_true", help="--folder のフォルダの設定を消す")
+    p.add_argument("--file", default="", help="変えたい設定を書いた JSON(設定画面が使う。- なら標準入力)")
+    p.add_argument("--json", action="store_true", help="今の設定を JSON で出す")
+    p.add_argument("--mark", default="", help="見せたときの印。その後に変わっていれば、書かずに止まる")
     p = add("setup-project", "プロジェクトごとの設定(.llm-wiki.json と案内)")
-    p.add_argument("--scope", required=True)
+    p.add_argument("--scope", default="", help="省くと、だれにでも当てはまる知見(common)だけを使う")
+    p.add_argument("--write", default="", choices=["", *setup.WRITES], help="このプロジェクトでの、新しいページの書き方(省くと、人ごとの設定に従う)")
     p.add_argument("--dir", default=".")
     add("scopes", "今ある scope の一覧")
     add("init-wiki", "空のリポジトリに、最初の中身を入れる")
@@ -413,7 +463,10 @@ def main(argv: list[str] | None = None) -> int:
             text, code = run(args, notes), 0
     except WikiError as e:
         text, code = f"state: {e.state}\n\n{e}", 1
-    emit(text, notes=notes)
+    if getattr(args, "json", False) and not code:  # 画面の道具が読むので、分けずに出す
+        print(text)
+    else:
+        emit(text, notes=notes)
     return code
 
 

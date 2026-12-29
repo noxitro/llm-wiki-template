@@ -4,16 +4,16 @@ from __future__ import annotations
 from functools import reduce
 from typing import Callable, Iterable
 
-from . import custom, pages
+from . import custom, pages, setup
 from .check import DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, RECHECK_MAX, TITLE_MAX, WARN, Finding, can_merge, check_page_path, check_tree, render as render_findings, which_stays
 from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, WIKI_CONFIG, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
-                     path_of_resource, scope_of, short, unmangle)
+                     WikiError, path_of_resource, scope_of, short, unmangle)
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import Outbox, base_of, names_of
 from .repo import Tree, Unreadable, is_page, wiki_key
-from .save import left_behind
+from .save import ONLY_ASKED, left_behind
 from .search import alike
 from .session import Session
 
@@ -337,9 +337,11 @@ def maintain(session: Session, top: int | None = None) -> str:
 def status(session: Session) -> str:
     waiting = Outbox(session.repo).load()
     lines = [
-        f"wiki: {wiki_key(session.url)}", f"scope: {session.scope or '(未設定)'}", f"使う人: {session.user or '(未設定)'}",
+        f"wiki: {wiki_key(session.url)}", f"scope: {session.scope or '(決めていない。common だけを使う)'}", f"使う人: {session.user or '(未設定)'}",
         f"書けるか: {'はい' if session.registered and session.user else 'いいえ(この人は登録していない)'}",
+        f"新しいページの書き方: {setup.WRITE_NAMES[session.write]}",
         f"出すとき: {'頼んだとき(submit)' if session.manual else '書き終わるたび'}",
+        f"自分から使う所: {'PC 全体' if session.person.get('everywhere') else '設定を置いたプロジェクトだけ'}" + (f"(このフォルダの設定: {session.rule['path']}{' では使わない' if session.rule.get('off') else ''})" if session.rule else ""),
         f"まだ出していない書き込み: {len(waiting)} 件" + ("(登録していないので、出さずに残してある。要らなければ `discard <番号>` で消す)" if waiting and not session.registered else ""),
         *(f"- {(c.get('draft') or {}).get('id') or c['id']}: {names_of(c)}" for c in waiting),
     ]
@@ -350,13 +352,18 @@ CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記�
 GUIDES = {"query": ("query",), "ingest": ("ingest", "schema"), "review": ("review",), "maintain": ("maintain", "ingest", "schema")}
 
 
-def guide(session: Session, name: str) -> str:
+WRITES = {"auto": "人に聞かずに書く", "propose": "自分から聞かずに、下書きを `save` に渡す。新しいページがあれば、人に選んでもらうよう `state: ask` が返る", "ask": "頼まれたときだけ書く"}
+
+
+def guide(session: Session, name: str, asked: bool = False) -> str:
     """決まりの本文と、その時点の種類・タグ・scope・上限。"""
     text = "\n\n".join((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in GUIDES[name])
     own = "\n".join(session.own_rules()).strip()
     if name in ("query", "review"):
         return with_heading(session, f"{text}\n\n{own}" if own else text)
     session.require_writable()
+    if name == "ingest" and session.write == "ask" and not asked:
+        raise WikiError(ONLY_ASKED, state="off")
     config = session.config
     with session.index() as index:
         metas = index.all()
@@ -376,6 +383,7 @@ def guide(session: Session, name: str) -> str:
     scopes, mark = "、".join(f"`{s}/`" for s in allowed), new_mark()
     live = [
         "# 今の wiki", "",
+        *([f"- 書き方: {WRITES[session.write]}"] if name == "ingest" else []),
         f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
         *session.kinds(),

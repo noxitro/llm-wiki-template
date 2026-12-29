@@ -1,6 +1,7 @@
 """セットアップ: 人ごとの設定(~/.llm-wiki.json)と、プロジェクトごとの設定(.llm-wiki.json と短い案内)。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,17 +17,37 @@ PROJECT_FILE = ".llm-wiki.json"
 CLAUDE_GUIDE = ".claude/rules/llm-wiki.md"
 COPILOT_GUIDE = ".github/instructions/llm-wiki.instructions.md"
 SUBMITS = ("auto", "manual")
+# 新しいページを、いつ書くか。auto は聞かずに書く、propose は選んでもらってから書く、ask は頼まれたときだけ書く
+WRITES = ("auto", "propose", "ask")
+WRITE_NAMES = {"auto": "自動(聞かずに書く)", "propose": "提案(新しいページは、選んでもらってから書く)", "ask": "頼んだときだけ"}
+FOLDERS_MAX = 200
 URL_MAX = 300
 
 GUIDE = """\
 # LLM Wiki
 
-このプロジェクトは、裏取りできた知見を溜める LLM Wiki を使う(scope: `{scope}`)。wiki のファイルは直接読み書きせず、いつもスキルを通す。
+{where}wiki のファイルは直接読み書きせず、いつもスキルを通す。
 
 - **作業の前**: 調査・設計・不具合の対応・ビルドや環境の問題に取りかかるときは、先に `{prefix}wiki-query` スキルで、同じ話題のページが無いかを探す。無ければ何も言わずに続ける。
-- **作業の区切り**: コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、`{prefix}wiki-ingest` スキルで書く。読んだページの主張をその場で確かめられたときも、同じスキルで記録を足す。無ければ何もしない。
+- **作業の区切り**: コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、`{prefix}wiki-ingest` スキルで書く。読んだページの主張をその場で確かめられたときも、同じスキルで記録を足す。無ければ何もしない。{write}
 - 人が読む報告には、使ったページの題名を挙げる。
 """
+
+
+IN_PROJECT = "このプロジェクトは、裏取りできた知見を溜める LLM Wiki を使う{scope}。"
+ON_PC = "この PC では、どのフォルダの作業でも、裏取りできた知見を溜める LLM Wiki を使う。プロジェクトに LLM Wiki の案内が別にあれば、そちらに従う。`state: off` が返ったフォルダでは、何も言わずに、この wiki を使わないで続ける。"
+HOW_TO_WRITE = "人に聞くか、聞かずに書くかは、人の設定で決まっていて、スキルの返事に出る。"
+
+
+def _guides(where: str) -> dict[str, str]:
+    """AI への短い案内。Claude Code では、名前に `llm-wiki:` を付けずに書くと、同じ名前の自分用のスキルを指す。"""
+    copilot = GUIDE.format(where=where, write=HOW_TO_WRITE, prefix="")
+    return {CLAUDE_GUIDE: GUIDE.format(where=where, write=HOW_TO_WRITE, prefix="llm-wiki:"), COPILOT_GUIDE: f'---\napplyTo: "**"\n---\n{copilot}'}
+
+
+def _folder_fits(rule: object) -> bool:
+    return isinstance(rule, dict) and isinstance(rule.get("path"), str) and bool(rule["path"]) and isinstance(rule.get("wiki") or "", str) and rule.get("write") in (None, "", *WRITES) \
+        and isinstance(rule.get("off") or False, bool)
 
 
 def broken(path: Path) -> str:
@@ -39,8 +60,9 @@ def broken(path: Path) -> str:
         if isinstance(e.__cause__, OSError):  # 権限が無い、使用中など。中身が壊れているのではない
             raise
         return str(e)
-    fits = isinstance(data, dict) and all(isinstance(data.get(k) or "", str) for k in ("user", "email", "submit", "wiki")) and isinstance(data.get("wikis") or [], list) \
-        and isinstance(data.get("rules") or {}, dict)
+    fits = isinstance(data, dict) and all(isinstance(data.get(k) or "", str) for k in ("user", "email", "submit", "wiki", "write")) and isinstance(data.get("wikis") or [], list) \
+        and isinstance(data.get("rules") or {}, dict) and data.get("write") in (None, "", *WRITES) and isinstance(data.get("everywhere") or False, bool) \
+        and isinstance(data.get("folders") or [], list) and all(map(_folder_fits, data.get("folders") or []))
     return "" if fits and all(isinstance(u, str) for u in data.get("wikis") or []) else f"{path} の形が違う"
 
 
@@ -87,7 +109,7 @@ def set_up_person(user: str, url: str, submit: str, email: str = "", default: bo
         wikis.insert(place, url)
     # 別の名前に変えるときに、前の人のアドレスを引き継がない
     kept = person.get("email") if (person.get("user") or "").lower() == user.lower() else ""
-    person.update({"user": user, "email": email or kept or f"{user}@users.noreply.github.com", "submit": submit, "wikis": wikis})
+    person.update({"write": person.get("write") or "auto", "user": user, "email": email or kept or f"{user}@users.noreply.github.com", "submit": submit, "wikis": wikis})
     if not dry_run:
         if broken(person_file()):
             patiently(lambda: os.replace(person_file(), person_backup()))
@@ -99,6 +121,112 @@ def accept_words(url: str, mark: str) -> None:
     """この wiki だけの決まりのうち、この人が見て認めた版を残す。"""
     person = load_person()
     write_json(person_file(), {**person, "rules": {**(person.get("rules") or {}), wiki_key(url): mark}})
+
+
+def named_wiki(person: dict, name: str) -> str:
+    """登録した wiki を、URL か、リポジトリの名前で選ぶ。"""
+    wikis = person.get("wikis") or []
+    found = [u for u in wikis if name and (wiki_key(u) == wiki_key(name) or wiki_key(u).rsplit("/", 1)[-1].lower() == name.lower())]
+    if len(found) != 1:
+        raise WikiError(f"--wiki には、登録した wiki の URL か名前を 1 つ書く。登録してあるのは {'、'.join(wikis) or 'まだ無い'}", state="errors")
+    return found[0]
+
+
+# ---------------------------------------------------------------------------
+# 書き方・PC 全体・フォルダごとの設定
+# ---------------------------------------------------------------------------
+
+def _same(path: str | Path) -> str:
+    """比べるための、フォルダの場所。"""
+    return os.path.normcase(os.path.realpath(os.path.expanduser(str(path))))
+
+
+def same_folder(one: str, other: str) -> bool:
+    return _same(one) == _same(other)
+
+
+def folder_rule(person: dict, start: Path) -> dict:
+    """このフォルダに当てはまる、人ごとの設定(いちばん深いもの)。無ければ空。"""
+    here = _same(start)
+    inside = [r for r in person.get("folders") or [] if here == _same(r["path"]) or here.startswith(_same(r["path"]).rstrip(os.sep) + os.sep)]
+    return max(inside, key=lambda r: len(_same(r["path"])), default={})
+
+
+def person_guides() -> dict[Path, str]:
+    """PC 全体で使うときに置く、AI への短い案内。"""
+    def place(variable: str, name: str) -> Path:
+        given = None if os.environ.get("LLM_WIKI_HOME") else os.environ.get(variable)  # 置き場所を替えて動かすときは、ふだんの設定に触らない
+        return Path(given) if given else home() / name
+    claude, copilot = _guides(ON_PC).values()
+    return {place("CLAUDE_CONFIG_DIR", ".claude") / "rules" / "llm-wiki.md": claude, place("COPILOT_HOME", ".copilot") / "instructions" / "llm-wiki.instructions.md": copilot}
+
+
+def settings_of(person: dict) -> dict:
+    """人が選ぶ設定(設定画面とコマンドの両方で使う形)。"""
+    return {"write": person.get("write") or "auto", "submit": person.get("submit") or "auto", "everywhere": bool(person.get("everywhere")), "wikis": list(person.get("wikis") or []),
+            "folders": [{"path": r["path"], "wiki": r.get("wiki") or "", "write": r.get("write") or "", "off": bool(r.get("off"))} for r in person.get("folders") or []]}
+
+
+def settings_mark(person: dict) -> str:
+    """見せたときから、ほかの所で変わっていないかを見る印。"""
+    return hashlib.sha256(json.dumps(settings_of(person), sort_keys=True).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def checked_settings(person: dict, wanted: dict) -> dict:
+    """変えたい所だけを受け取り、確かめて、全部がそろった形で返す。wikis は、並べ替え(先頭が既定)だけができる。"""
+    now = settings_of(person)
+    if not isinstance(wanted, dict) or wanted.keys() - now.keys():
+        raise WikiError(f"変えられる設定は {'・'.join(now)}", state="errors")
+    new = {**now, **wanted}
+    if new["write"] not in WRITES or new["submit"] not in SUBMITS or not isinstance(new["everywhere"], bool):
+        raise WikiError(f"write は {'・'.join(WRITES)}、submit は {'・'.join(SUBMITS)}、everywhere は true か false", state="errors")
+    if not isinstance(new["wikis"], list) or sorted(map(str, new["wikis"])) != sorted(now["wikis"]):
+        raise WikiError("wiki を足すのは setup-user で行う(ここでは、並べ替えだけができる)", state="errors")
+    if not isinstance(new["folders"], list) or len(new["folders"]) > FOLDERS_MAX:
+        raise WikiError(f"folders は {FOLDERS_MAX} 個までの一覧", state="errors")
+    folders, seen = [], set()
+    for rule in new["folders"]:
+        if not _folder_fits(rule) or not rule["path"].isprintable():
+            raise WikiError("フォルダの設定は、path(場所)と、wiki・write・off の組で書く", state="errors")
+        path = os.path.expanduser(rule["path"].strip())
+        if not os.path.isabs(path):
+            raise WikiError(f"フォルダの場所は、絶対パスで書く: {rule['path'][:200]}", state="errors")
+        path = os.path.normpath(path)
+        if _same(path) in seen:
+            raise WikiError(f"同じフォルダが 2 つある: {path}", state="errors")
+        seen.add(_same(path))
+        url = registered(person, rule["wiki"]) if rule.get("wiki") else ""
+        if url is None:
+            raise WikiError(f"登録していない wiki は選べない(先に setup-user で登録する): {rule['wiki'][:200]}", state="errors")
+        folders.append({"path": path, "wiki": url, "write": rule.get("write") or "", "off": bool(rule.get("off"))})
+    return {**new, "folders": folders}
+
+
+def save_settings(wanted: dict, mark: str = "", dry_run: bool = False) -> tuple[dict, list[str]]:
+    """設定を書き、PC 全体の案内を置くか片付ける。返すのは、新しい設定と、何がどう変わるか。"""
+    person = load_person()
+    if not person.get("user"):
+        raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に setup-user を行う", state="not_set_up")
+    if mark and mark != settings_mark(person):
+        raise WikiError("見せたときから、設定がほかの所で変わっている。今の設定を読み直す", state="conflict")
+    old, new = settings_of(person), checked_settings(person, wanted)
+    changed = [f"{k}: {json.dumps(old[k], ensure_ascii=False)} → {json.dumps(new[k], ensure_ascii=False)}" for k in new if old[k] != new[k]]
+    guides = person_guides()
+    for path, text in guides.items():
+        there = _text(path)
+        if new["everywhere"] and there != text:
+            changed.append(f"{path}: {'新しく置く' if there is None and not path.exists() else '書き直す'}(どのフォルダでも、AI が自分から wiki を使うようになる)")
+        elif not new["everywhere"] and path.exists():
+            changed.append(f"{path}: 消す")
+    if not dry_run:
+        folders = [{k: v for k, v in rule.items() if v} for rule in new["folders"]]
+        write_json(person_file(), {**person, **new, "folders": folders})
+        for path, text in guides.items():
+            if new["everywhere"]:
+                write_text(path, text)
+            elif path.exists():
+                path.unlink()
+    return new, changed
 
 
 def guess_user() -> dict:
@@ -173,19 +301,17 @@ def project_scope(project: dict) -> str | None:
     return scope
 
 
-def set_up_project(folder: Path, url: str, scope: str, scopes: list[str], dry_run: bool = False) -> list[str]:
-    """プロジェクトに置く 3 つのファイルを書く。返すのは、書いた(書く)ファイルと、どう変わるか。"""
+def set_up_project(folder: Path, url: str, scope: str, scopes: list[str], write: str = "", dry_run: bool = False) -> list[str]:
+    """プロジェクトに置く 3 つのファイルを書く。返すのは、書いた(書く)ファイルと、どう変わるか。scope が空なら、common だけを使う。"""
     url = check_url(url, trusted=True)
-    if scope not in scopes:
+    if scope and scope not in scopes:
         raise WikiError(f"scope「{scope}」は wiki に無い(今あるのは {', '.join(scopes)})。新しく要るなら、先に add-scope で足す")
     problem = _unusable(folder / PROJECT_FILE)
     before = {} if problem else read_json(folder / PROJECT_FILE) or {}
-    project = {**before, "wiki": url, "scope": scope}
+    project = {**{k: v for k, v in before.items() if k != "scope"}, "wiki": url, **({"scope": scope} if scope else {}), **({"write": write} if write else {})}
     files = {
         PROJECT_FILE: json.dumps(project, ensure_ascii=False, indent=2) + "\n",
-        # Claude Code では、付けずに書くと、同じ名前の自分用のスキルを指す
-        CLAUDE_GUIDE: GUIDE.format(scope=scope, prefix="llm-wiki:"),
-        COPILOT_GUIDE: f'---\napplyTo: "**"\n---\n{GUIDE.format(scope=scope, prefix="")}',
+        **_guides(IN_PROJECT.format(scope=f"(scope: `{scope}`)" if scope else "")),
     }
     changed = []
     for rel, text in files.items():
@@ -197,7 +323,7 @@ def set_up_project(folder: Path, url: str, scope: str, scopes: list[str], dry_ru
         elif rel != PROJECT_FILE:
             how = "今の中身と違うので、上書きする(手で直した所は消える)"
         else:
-            how = f"今の中身は使えないので、作り直す({problem})" if problem else "wiki と scope を書き換える(ほかの項目は残す)"
+            how = f"今の中身は使えないので、作り直す({problem})" if problem else "wiki と scope と、書き方を渡したなら write を書き換える(ほかの項目は残す)"
         changed.append(f"{rel}: {how}")
         if not dry_run:
             write_text(path, text)
