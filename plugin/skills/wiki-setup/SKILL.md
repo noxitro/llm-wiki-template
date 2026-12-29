@@ -20,6 +20,7 @@ LLM Wiki の設定をする。
    - AI が自分から使う所: 設定を置いたプロジェクトだけ / PC 全体(どのフォルダでも。`--everywhere on`)
    - いつ公開するか: 書き終わるたび / 頼んだとき(`--submit manual`)
 6. 人が wiki を読むためのアイコンを置くか聞き、置くなら `<admin> launcher`。ダブルクリックで、wiki がブラウザで開く(AI は使わない)。消すのは `<admin> launcher --remove`。
+7. 終わったら、人が wiki を読むときの開き方を伝える。設定の画面(Claude Code は `/wiki-settings`、Copilot の app は「wiki の設定を canvas で開いて」)の「wiki をブラウザで開く」を押すか、「wiki をブラウザで開いて」と頼む。
 
 ## 設定を変える
 

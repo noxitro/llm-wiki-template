@@ -203,6 +203,20 @@ class ProcessTest(_Home):
             process._spawn(["browse"])
         self.assertTrue(popen.call_args.kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
 
+    def test_opened_from_the_settings(self) -> None:
+        site = server.Server(0, {}, lambda name, args: None)
+        self.addCleanup(site.server_close)
+        with mock.patch.object(process, "_screenless", return_value=""), mock.patch.object(process, "_launch", return_value=True) as launch:
+            process._open_from(site)
+            place, _, ticket = launch.call_args.args[0].partition("#ticket=")
+            self.assertEqual(place, f"{site.origin}/")
+            self.assertTrue(site.redeem(ticket, "open"))
+            launch.return_value = False
+            self.assertRaises(WikiError, process._open_from, site)
+        with mock.patch.object(process, "_screenless", return_value="SSH で入った先"), mock.patch.object(process, "_launch") as launch:
+            self.assertRaises(WikiError, process._open_from, site)
+            launch.assert_not_called()
+
     def test_where_it_cannot_open(self) -> None:
         with swapped(CLAUDE_CODE_REMOTE="true"):
             self.assertIn("自分の PC", process.elsewhere())

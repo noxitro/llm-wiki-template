@@ -219,6 +219,17 @@ class TicketTest(Served):
         with mock.patch.object(self.server, "change", side_effect=WikiError("変わっている", state="conflict")):
             self.assertEqual(self.status(line, {**asked, **self.known, **mine}), 409)
 
+    def test_the_wiki_is_opened_only_from_the_page(self) -> None:
+        line, mine = "POST /api/open HTTP/1.1", {"Origin": self.server.origin, "Content-Length": "0"}
+        with mock.patch.object(self.server, "open", return_value={}) as opened:
+            for heads in ({}, self.known, mine, {**self.known, "Origin": "http://evil.test"}, {**mine, server.TICKET_HEADER: server.make_ticket(self.server.secret, "open")}):
+                self.assertIn(self.status(line, heads), (401, 403))
+            opened.assert_not_called()
+            self.assertEqual(self.status(line, {**self.known, **mine}), 200)
+            opened.assert_called_once_with()
+        with mock.patch.object(self.server, "open", side_effect=WikiError("開けない")):
+            self.assertEqual(self.status(line, {**self.known, **mine}), 400)
+
     def test_ping_proves_who(self) -> None:
         nonce = "a" * 22
         status, _, body = self.raw(self.request(f"GET /api/ping?n={nonce} HTTP/1.1"))

@@ -261,6 +261,7 @@ def serve(asked: str) -> None:
         shelf.moved = usual if usual != site.server_port else 0
         site.failing = shelf.failing
         site.change = lambda asked: settings.change(asked.get("set"), str(asked.get("mark") or ""), yes=asked.get("yes") is True)
+        site.open = lambda: _open_from(site)
         state = {"instance": instance, "version": version(), "build": build(), "root": str(PLUGIN_ROOT), "pid": os.getpid(), "port": site.server_port, "usual": usual, "secret": site.secret, "env": _around(site.secret)}
         mine = os.stat(folder() / ALIVE)
 
@@ -345,6 +346,13 @@ def panel() -> str:
     patiently(lambda: folder().mkdir(parents=True, exist_ok=True, mode=0o700))
     state = ensure()
     return f"http://{server.HOST}:{state['port']}{server.PANEL}#ticket={server.make_ticket(state['secret'], 'open', 600)}"
+
+
+def _open_from(site: server.Server) -> dict:
+    """枠の中の設定の画面から頼まれて、読む画面を開く。行き先は選ばせない。"""
+    if _screenless() or not _launch(f"{site.origin}/#ticket={server.make_ticket(site.secret, 'open')}"):
+        raise WikiError("ここからは、ブラウザを開けませんでした。AI に「wiki をブラウザで開いて」と頼んでください")
+    return {}
 
 
 def _opened(state: dict) -> int:

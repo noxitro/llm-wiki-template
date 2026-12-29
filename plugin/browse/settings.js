@@ -66,6 +66,19 @@ async function change(set, back = null) {
   }
 }
 
+/** 読む画面を開く。枠の中には、読む画面を出せず、鍵を持つ窓も開けないので、サーバーに、いつものブラウザで開いてもらう。 */
+async function read(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await call('/api/open', { method: 'POST' });
+    say('ブラウザで開いています。');
+  } catch (error) {
+    say(error.message);
+  }
+  button.disabled = false;
+}
+
 const options = (rows, value) => rows.map(([v, name]) => h('option', { value: v, selected: v === value }, name));
 const label = url => now.names[url] ?? url;
 
@@ -94,6 +107,7 @@ function draw() {
   swap(main, [
     h('h1', { tabindex: '-1' }, 'LLM Wiki の設定'),
     h('p', { class: 'soft' }, 'この PC の、あなたの設定です。選ぶとすぐに保存され、次に始めるセッションから効きます。'),
+    now.wikis.length ? h('p', { class: 'read' }, framed ? h('button', { type: 'button', data: { same: 'read' }, on: { click: read } }, icon('out'), 'wiki をブラウザで開く') : h('a', { class: 'button', href: '/', data: { same: 'read' } }, 'wiki を開く')) : null,
     asking ? h('div', { class: 'band', role: 'alert' }, icon('caution'), h('div', null, asking.told.map(line => h('p', null, `${line}。`)), h('p', null, '変えますか?')),
       h('button', { type: 'button', class: 'small', on: { click: () => change(asking.set) } }, '変える'), h('button', { type: 'button', class: 'small', on: { click: () => { asking = null; draw(); } } }, 'やめる')) : null,
     choice('write', '新しいページの書き方', now.write, write => ({ write })),

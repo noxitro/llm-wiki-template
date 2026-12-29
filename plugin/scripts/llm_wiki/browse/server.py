@@ -102,6 +102,10 @@ def _nothing_to_change(asked: dict) -> object:
     raise WikiError("ここでは変えられない", state="not_found")
 
 
+def _nothing_to_open() -> object:
+    raise WikiError("ここからは開けない", state="not_found")
+
+
 def load_assets(folder: Path = PLUGIN_ROOT / "browse") -> dict[str, tuple[bytes, str]]:
     """画面のファイルを、起動のときに全部読む。後から読むと、プラグインの更新の後で、新しい版と混ざる。URL からファイルの場所を作らずに済む。"""
     return {f"/app/{p.relative_to(folder).as_posix()}": (p.read_bytes(), KINDS[p.suffix]) for p in sorted(folder.rglob("*")) if p.suffix in KINDS}
@@ -122,6 +126,7 @@ class Server(ThreadingMixIn, HTTPServer):
         self.assets = assets
         self.answer = answer
         self.change: Callable[[dict], object] = _nothing_to_change
+        self.open: Callable[[], object] = _nothing_to_open  # 読む画面を、ブラウザで開く(枠の中の画面は、鍵を持つ窓を自分では開けない)
         self.secret = secrets.token_urlsafe(32)  # 起動するたびに作る。開くコマンドには、本人だけが読めるファイルで渡す
         self.token = secrets.token_urlsafe(32)   # 画面が要求に付ける。どのファイルにも書かない
         self.idle = idle
@@ -266,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
         mine = self.headers.get("Origin") is not None  # 違う値なら、もう断ってある
         if path == "/api/session":
             return mine and self.server.redeem(ticket, "open")
-        if path == "/api/settings":
+        if path in ("/api/settings", "/api/open"):
             return mine and known
         return path == "/api/stop" and (mine and known or self.server.redeem(ticket, "stop"))
 
@@ -280,6 +285,9 @@ class Handler(BaseHTTPRequestHandler):
         self.server.used()
         if self.path == "/api/settings":
             self._answer(lambda: self.server.change(self._asked()))
+            return
+        if self.path == "/api/open":
+            self._answer(self.server.open)
             return
         self.server.opened += 1
         self._json({"token": self.server.token})

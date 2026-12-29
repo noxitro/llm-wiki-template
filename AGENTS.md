@@ -27,7 +27,7 @@
 - 機械で検査できることは `check.py` に入れ、決まりには AI が判断することだけを書く。
 - 決まりとスキルは公開される。特定の使う場所に固有のことを書かない。
 - ページの形を、古い版が読み書きできない形に変えるときは、`common.py` の `FORMAT` と `plugin/page-repo/wiki/index.md` の `x-llm-wiki-format` を上げる。
-- 閲覧の画面は読むだけにする。変えられるのは、設定の画面の、人ごとの設定(`/api/settings`)だけ。枠の中に出せるのも、設定の画面だけ。画面とサーバーは、HTML の文字列を作らず、外のファイルを読まない(CSP と Trusted Types で止まる)。`plugin/browse/` を直したら、`wiki.py browse` をもう一度動かすと、新しいサーバーに入れ替わる。
+- 閲覧の画面は読むだけにする。変えられるのは、設定の画面の、人ごとの設定(`/api/settings`)だけ。枠の中に出せるのも、設定の画面だけ(そこから読む画面へは、`/api/open` で、いつものブラウザに開く)。画面とサーバーは、HTML の文字列を作らず、外のファイルを読まない(CSP と Trusted Types で止まる)。`plugin/browse/` を直したら、`wiki.py browse` をもう一度動かすと、新しいサーバーに入れ替わる。
 - `open.pyw` は、古い版が PC に残ったまま動く。変えたら `OPENER` の番号を上げる。
 - `plugin/` を変えたら 2 つの `plugin.json` の `version` を上げる(上げないと、入れてある人に届かない)。
 - テスト: `python tests/run.py`(同時に動かす。語を渡すと、名前に含むものだけ)。マニフェストの検査: `claude plugin validate .` と `claude plugin validate plugin`。pane のテスト: `claude plugin test plugin`

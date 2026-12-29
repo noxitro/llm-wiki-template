@@ -18,12 +18,16 @@ const NOW = {
 }
 
 /** コマンドの代わり。動かされた引数と、渡された変更を残す。 */
-function python(on: Parameters<Parameters<typeof test>[1]>[1], told: string[] = []) {
+function python(on: Parameters<Parameters<typeof test>[1]>[1], told: string[] = [], opened = 'ブラウザで開いた: http://127.0.0.1:20000/notes/') {
   const ran: { argv: readonly string[]; set: unknown }[] = []
   let now = { ...NOW }
   on('session.cwd', () => ({ value: '/work/here' }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('process.run', (_, e) => {
+    if (e.argv.includes('browse')) {
+      ran.push({ argv: e.argv, set: null })
+      return { value: { exitCode: 0, stdout: opened, stderr: '' } }
+    }
     const set = e.init?.stdin ? JSON.parse(e.init.stdin) : null
     ran.push({ argv: e.argv, set })
     if (set?.write && e.argv.includes('--yes')) now = { ...now, write: set.write }
@@ -44,6 +48,27 @@ test('開くと今の設定が出て、選ぶとその場で書く', async ($, o
     expect(ran.at(-1)?.argv.includes('m1')).toBe(true)
     await ui.unmount()
   }
+})
+
+test('読む画面を、ブラウザで開く', async ($, on) => {
+  const ran = python(on)
+  for (const surface of SURFACES) {
+    await $.command.run({ command: 'wiki-settings', args: '' })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'browse' })
+    expect(ran.at(-1)?.argv.slice(-2)).toEqual(['browse', '--clicked'])
+    expect(await ui.find({ type: 'Text', text: /ブラウザで開いた/ })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('開けなかったら、理由だけを出す', async ($, on) => {
+  python(on, [], 'state: git_error\n\n開けない理由')
+  await $.command.run({ command: 'wiki-settings', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'browse' })
+  expect(await ui.find({ type: 'Text', text: /^開けない理由$/ })).toBeDefined()
+  await ui.unmount()
 })
 
 test('ためた分が公開されるときは、先に確かめる', async ($, on) => {

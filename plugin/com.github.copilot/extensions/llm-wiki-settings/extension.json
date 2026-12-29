@@ -5,7 +5,7 @@
     {
       "id": "llm-wiki-settings",
       "displayName": "LLM Wiki の設定",
-      "description": "Lets the person change their own LLM Wiki settings: how new pages are written, where the wiki is used, and which wiki each folder uses. Open it when they ask to see or change the wiki settings."
+      "description": "Lets the person change their own LLM Wiki settings: how new pages are written, where the wiki is used, and which wiki each folder uses. It also has a button that opens the wiki in their browser. Open it when they ask to see or change the wiki settings, or for a screen to open the wiki from."
     }
   ]
 }

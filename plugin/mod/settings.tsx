@@ -65,9 +65,21 @@ async function change($: EngineInterface, set: WikiChange, sure = false): Promis
   await update($, asking, () => null)
 }
 
+/** 読む画面を、いつものブラウザで開く。このフォルダに決めた wiki が開く。 */
+async function browse($: EngineInterface): Promise<void> {
+  await update($, said, () => 'ブラウザで開いています…')
+  let out: string
+  try {
+    out = await admin($, ['wiki.py', 'browse', '--clicked'])
+  } catch (error) {
+    out = String((error as Error).message)
+  }
+  await update($, said, () => out.replace(/^state: \S+\s*/, ''))
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: NAME, description: 'LLM Wiki の設定(書き方・使う所・フォルダごとの wiki)を変える' })
+    await $.command.register({ name: NAME, description: 'LLM Wiki をブラウザで開く。設定(書き方・使う所・フォルダごとの wiki)を変える' })
     return next(e)
   })
 
@@ -106,6 +118,7 @@ export const register: Register = on => {
     const here = await $.session.cwd()
     return (
       <Box flexDirection="column" gap={1}>
+        <Box><Button key="browse" onPress={() => browse($)}>wiki をブラウザで開く</Button></Box>
         {message !== '' && <Text color="suggestion">{message}</Text>}
         {wish && <Box flexDirection="column">
           {wish.told.map(line => <Text color="warning">{line}</Text>)}
