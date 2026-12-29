@@ -346,7 +346,7 @@ class WriteTest(WriteCase):
         told = self.assertState(self.b.save(page(base=base, body=f"**要点**: bob の文。[^{stem}]")), "conflict")
         new = self.b.base("common/build/foo")
         with self.world.out_of_reach("common/build/foo"):
-            again = page(base=new, type="Finding", title="foo", description="d。", tags="build", keywords="LNK2019", confidence="◎", body=f"**要点**: 二人の文。[^{stem}]")
+            again = page(base=new, type="Finding", title="foo", description="d。", tags="msvc", keywords="LNK2019", confidence="◎", body=f"**要点**: 二人の文。[^{stem}]")
             self.assertState(self.b.save(again, draft=told.id), "errors")
         self.assertState(self.b.save_again(told.id), "review")
 

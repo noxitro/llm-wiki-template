@@ -60,7 +60,7 @@ class TogetherTest(PublishCase):
         a, b = self.world.pc("alice"), self.world.pc("bob")
         a.write(evidence(), page(body=THREE))
         body = THREE.replace("[^log]", f"[^{self.stem()}]")
-        first = a.save(evidence("mine"), page(base=a.base("common/build/foo"), body=body.replace("一つ目。", "A が直した。[^mine]"), tags="build, a"))
+        first = a.save(evidence("mine"), page(base=a.base("common/build/foo"), body=body.replace("一つ目。", "A が直した。[^mine]"), tags="msvc, a"))
         second = b.save(evidence("yours"), page(base=b.base("common/build/foo"), body=body.replace("二つ目。", "B が直した。[^yours]"), tags="b", description="B の説明。"))
         self.assertState(a.approve(first), "published")
         self.assertState(b.approve(second), "published")
@@ -1784,11 +1784,11 @@ class HeldTest(PublishCase):
         """ためた項目だけの直しに 1 つ足しても、前に渡した項目は消えない(ぶつかってはいない)。"""
         a, b, name = self.world.pc("alice", submit="manual"), self.world.pc("bob"), "common/build/foo"
         b.write(evidence(), page())
-        reply = self.assertState(a.approve(a.save(page(base=a.base(name), body=None, title="新しい題名", tags="build, new"))), "queued")
+        reply = self.assertState(a.approve(a.save(page(base=a.base(name), body=None, title="新しい題名", tags="msvc, new"))), "queued")
         self.assertState(a.approve(a.save(section("page", name, description="新しい説明。"), draft=reply.id)), "queued")
         self.assertState(a.wiki("submit"), "published")
         doc = self.world.doc(name)
-        self.assertEqual((doc.get("title"), doc.get("tags"), doc.get("description")), ("新しい題名", ["build", "new"], "新しい説明。"))
+        self.assertEqual((doc.get("title"), doc.get("tags"), doc.get("description")), ("新しい題名", ["msvc", "new"], "新しい説明。"))
 
     def test_an_unreadable_draft_does_not_take_back_what_is_held(self) -> None:
         a = self.world.pc("alice", submit="manual")

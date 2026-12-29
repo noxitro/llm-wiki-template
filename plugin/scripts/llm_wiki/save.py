@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import pages
 from .apply import TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
-from .check import Refusal, check_local, scope_problem
+from .check import Refusal, check_local, repeats_folder, scope_problem
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, read_json,
                      resource_of, scope_of, short, some_of, work_mark, write_json)
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
@@ -327,7 +327,7 @@ class Builder:
         fields: dict = {k: s.head[k] for k in ("type", "title", "description", "confidence") if s.head.get(k)}
         for key in ("tags", "keywords"):
             if key in s.head:
-                fields[key] = [t.lower() for t in s.list(key)] if key == "tags" else s.list(key)
+                fields[key] = [t for t in map(str.lower, s.list(key)) if not repeats_folder(t, s.name)] if key == "tags" else s.list(key)
         if "recheck_when" in s.head:
             fields["recheck_when"] = s.head["recheck_when"]
         if "valid_days" in s.head:

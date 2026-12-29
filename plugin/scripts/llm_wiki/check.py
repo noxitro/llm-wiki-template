@@ -381,7 +381,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
         if not SLUG_RE.match(tag):
             error(f"タグ「{tag}」に使えるのは、英小文字・数字・ハイフンだけ")
     if len(tags) > config["max_tags"]:
-        error(f"タグが多すぎる({config['max_tags']} 個まで)")
+        out.append(Finding(WARN if published else ERROR, where, f"タグが多すぎる({config['max_tags']} 個まで)"))
     if len(strings_of(doc.get(X_KEYWORDS))) > config["max_keywords"]:
         error(f"keywords が多すぎる({config['max_keywords']} 個まで)")
     # keywords だけの直しは、審査を通らない。文章を入れる場所にしない
@@ -634,6 +634,11 @@ def tag_key(tag: str) -> str:
     return text[:-1] if len(text) > 3 and text.endswith("s") and not text.endswith(("ss", "us", "is")) else text
 
 
+def repeats_folder(tag: str, path: str) -> bool:
+    """タグが、ページのあるフォルダの名前と同じか。フォルダで絞れるので、付けても役に立たない。"""
+    return tag_key(tag) in map(tag_key, short(path).split("/")[:-1])
+
+
 def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, page: Callable[[str, str], list[Finding]] | None = None) -> list[Finding]:
     """公開済みの全体を点検する。page を渡すと、1 ページの点検に、それを使う(前の結果を覚えておくため)。"""
     page = page or (lambda path, text: check_page(path, text, tree.__contains__, config, now, published=True))
@@ -676,6 +681,7 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
 
     titles: dict[str, str] = {}
     tags: dict[str, dict[str, int]] = {}
+    repeated: dict[str, int] = {}
     for path, doc in docs.items():
         if text_of(doc.get("status")) == "deprecated":
             continue
@@ -685,10 +691,15 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
         for tag in strings_of(doc.get("tags")):
             group = tags.setdefault(tag_key(tag), {})
             group[tag] = group.get(tag, 0) + 1
+            if repeats_folder(tag, path):
+                repeated[tag] = repeated.get(tag, 0) + 1
     for group in tags.values():
         if len(group) > 1:
             names = " / ".join(f"{t}({n})" for t, n in sorted(group.items(), key=lambda i: -i[1]))
             out.append(Finding(WARN, "タグ", f"表記がゆれている: {names}"))
+    if repeated:
+        names = " / ".join(f"{t}({n})" for t, n in sorted(repeated.items(), key=lambda i: (-i[1], i[0])))
+        out.append(Finding(WARN, "タグ", f"ページのあるフォルダと同じ名前が付いている: {names}"))
     if COMMON not in tree.scopes():
         out.append(Finding(WARN, f"{BUNDLE}/{COMMON}", "全員に当てはまるページのフォルダ common/ が無い"))
 
