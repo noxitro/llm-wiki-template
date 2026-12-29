@@ -11,7 +11,7 @@ from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, U
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import Outbox, base_of, names_of
+from .publish import UNREVIEWED, Outbox, base_of, names_of
 from .repo import RULES_BRANCH, Tree, Unreadable, is_page, wiki_key
 from .save import ONLY_ASKED, left_behind
 from .search import alike, used_tags
@@ -146,12 +146,12 @@ def history(session: Session, name: str = "", count: int = 20) -> str:
 def _commits(session: Session, tip: str | None, *args: str) -> list[tuple[dict[str, str], list[str]]]:
     """コミットごとの (末尾の行, 変わったファイル)。"""
     known, tip = bool(tip), tip or session.repo.tip()
-    form = "%x01%(trailers:key=Wiki-Review,valueonly,separator=%x2C)%x02%(trailers:key=Wiki-Change,valueonly,separator=%x2C)%x02%cI%x02%(trailers:key=Wiki-Verified,valueonly,separator=%x03)%x02"
+    form = f"%x01%(trailers:key=Wiki-Review,valueonly,separator=%x2C)%x02%(trailers:key=Wiki-Change,valueonly,separator=%x2C)%x02%cI%x02%(trailers:key={UNREVIEWED},valueonly,separator=%x03)%x02"
     text = session.repo.log(f"--format={form}", "--name-only", "--no-renames", "-z", *args, tip, "--", BUNDLE, check=known) if tip else ""
     out = []
     for chunk in text.split("\x01")[1:]:
-        review, change, at, verified, files = (chunk.split("\x02", 4) + [""] * 4)[:5]
-        out.append(({"review": review.strip(), "change": change.strip(), "at": at.strip(), "verified": verified.strip()}, [f.strip("\n") for f in files.split("\0") if f.strip("\n")]))
+        review, change, at, unread, files = (chunk.split("\x02", 4) + [""] * 4)[:5]
+        out.append(({"review": review.strip(), "change": change.strip(), "at": at.strip(), "unread": unread.strip()}, [f.strip("\n") for f in files.split("\0") if f.strip("\n")]))
     return out
 
 
@@ -270,7 +270,9 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     collect(((p, "まだ文章に使われていない根拠がある", "根拠を読み、文章に足すか、要らなければ seen") for p in oldest(live) if live[p]["unused"]), skip_seen=False)
     collect((p, "⚠️ 矛盾 が残っている", "印に別のページへのリンクがあれば、そのページも読む。版や環境の違いなら、条件を付けて両方を残す。違うなら、確かめて決着させる。決められなければ seen") for p in oldest(live) if live[p]["contradictions"])
     # 期限の後に見たものは後ろへ。まだ見ていないものは、期限の古い順
-    stale = [p for p, m in live.items() if m["status"] == "stable" and pages.is_stale(m["stale_after"], now) and not (auto and pages.within(m["auto_until"], now))]  # 自動の分を重ねても、期限は延びない
+    stale = [p for p, m in live.items() if m["status"] == "stable" and pages.is_stale(m["stale_after"], now)]
+    held = {p for p in stale if auto and pages.within(live[p]["auto_until"], now)}  # 自動の分を重ねても、期限は延びない。人の見直しに残す
+    stale = [p for p in stale if p not in held]
     stale.sort(key=lambda p: (live[p]["seen"] if live[p]["seen"] > live[p]["stale_after"] else "", live[p]["stale_after"], p))
     collect((p, "期限が切れた(要再確認)", check(p, "確かめ直して verify。合わなければ page で直す")) for p in stale)
     # 書くときに知らせるのと同じ近さで拾う。つながらない間に書いた分のように、書くときに比べられなかった組もある
@@ -282,12 +284,14 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     waiting = [p for p in oldest(live) if live[p]["status"] == "draft" and (written := parse_time(live[p]["updated"])) and now - written > recheck]
     if not auto:  # 自動の見直しでは、下書きを確かめても確定にできない。AI の費用だけがかかる(下の「きっかけ」も同じ)
         collect((p, "下書きのまま、だれも確かめていない", check(p, "確かめて verify。確かめられなければ seen")) for p in waiting)
-    collect((p, "確かめ直すきっかけが書いてある", "show で recheck_when を読み、もう起きたかを確かめる(版の一覧などを見る)。起きていれば、確かめ直して、合っていれば verify と seen、違っていれば page。まだなら seen")
-            for p in oldest(live) if live[p]["recheck_when"] and not (auto and live[p]["status"] == "draft") and (written := parse_time(live[p]["updated"])) and now - written > recheck)
+    leave = {p for p in stale if auto and config["min_verifications"] > 1}  # 自動の分だけでは期限が延びないことがある。見た印を付けると、人の見直しから隠れる
+    collect((p, "確かめ直すきっかけが書いてある", "show で recheck_when を読み、もう起きたかを確かめる(版の一覧などを見る)。起きていれば、確かめ直して、合っていれば verify"
+             + ("、違っていれば page。seen は付けない(人の見直しに残す)" if p in leave else " と seen、違っていれば page。まだなら seen"))
+            for p in oldest(live) if live[p]["recheck_when"] and p not in held and not (auto and live[p]["status"] == "draft") and (written := parse_time(live[p]["updated"])) and now - written > recheck)
     # 「見た」印を付けられず、片付くまで挙がり続けるので、最後にする
     collect(((p, "ページの形になっていない(探しても出ない)", "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable if p not in reasons), skip_seen=False)
     # 最近入ったページから少しだけ抜き取り、審査が効いているかを見る。ほかの候補が多くても、枠を残す
-    recent = sorted((p for p, m in live.items() if p not in seen_before and (not m["seen"] or m["seen"] < m["updated"] <= latest)), key=lambda p: live[p]["updated"], reverse=True)
+    recent = sorted((p for p, m in live.items() if p not in seen_before and p not in held and (not m["seen"] or m["seen"] < m["updated"] <= latest)), key=lambda p: live[p]["updated"], reverse=True)
     limit = top or config["maintain_items"]
     samples = recent[:min(config["maintain_samples"], limit)]
     room = max(limit - min(len(samples), limit // 4), 1)
@@ -306,8 +310,8 @@ def unreviewed(session: Session, metas: dict[str, dict], tip: str | None = None)
     for info, files in _commits(session, tip):
         if info["review"] == "not-needed" or info["review"].startswith("verify-pass"):  # 文章を変えていない書き込み(審査したのは、確かめた記録だけ)は、文章の審査の有無を決めない
             continue
-        only = info["verified"].split("\x03")
-        for path in [f for f in files if f not in only]:  # ほかのページの直しと一緒に、確かめただけのページも、前の書き込みで決める
+        only = info["unread"].split("\x03")
+        for path in [f for f in files if f not in only]:  # ほかのページの直しと一緒に触れただけのページも、前の書き込みで決める
             # 新しい順に見て、今の文章を入れた書き込みだけで決める
             if path not in judged and is_page(path) and not info["review"].startswith("pass"):
                 at = parse_time(info["at"])

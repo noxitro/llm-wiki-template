@@ -21,7 +21,7 @@ from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CON
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import (UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
+from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
                       refused_hint, settle, why_returned, withdraw)
 from .repo import Busy, GitError, Repo, Tree, Unreadable, is_page
 from .search import similar, used_tags
@@ -391,20 +391,28 @@ class Builder:
         if base and any(o.kind == "retire" and self._kept(o) == s.name for o in self.sections):
             # まとめてよいのは、読んだこの文章に、廃止する方の事実があるから。ほかの人がその文を消していても、別の所を直しただけなら、合わせられてしまう
             op["read"] = text_mark(doc)
-        op["needs"] = list(dict.fromkeys([*op["needs"], *self._leans_on(s.name, text or "")]))
+        needs, op["leans"] = self._leans_on(s.name, text or "")
+        op["needs"] = list(dict.fromkeys([*op["needs"], *needs]))
         return op
 
-    def _leans_on(self, path: str, text: str) -> list[str]:
-        """リンクの先のページや引用した根拠が、まだ公開していない書き込みの中にしか無ければ、その書き込み。"""
+    def _leans_on(self, path: str, text: str) -> tuple[list[str], list[str]]:
+        """リンクの先のページや引用した根拠が、まだ公開していない書き込みの中にしか無ければ、その書き込み。
+
+        後ろは、リンクの先を案内だけのページにした(移した・まとめた)、まだ公開していない書き込み。リンクはその先へ張り替えて出すので、
+        一緒に待つ。無くなっても、リンクの先は元のまま残るので、ぶつかったことにはしない。
+        """
         linked = [p for p in (pages.resolve(path, link) for link in pages.links_in(text)) if p and p in self.view]
         cited = set(pages.cited_ids(text)) - set(self.stems.values())
         if not self.layers or not (linked or cited):
-            return []
-        tip = self.session.repo.tip()
-        main = Tree(self.session.repo, tip) if tip else ()
-        linked = list(dict.fromkeys([*linked, *map(self._live, linked)]))  # 移した先へ張り替えて出すので、まだ公開していない移動にも寄りかかっている
+            return [], []
+        main = Tree(self.session.repo, self.session.repo.tip())
+        guides: list[str] = []
+        for p in linked:
+            passed: list[str] = []
+            if pages.successor(p, lambda q: passed.append(q) or load(self.view, q, soft=True)) != pages.successor(p, lambda q: load(main, q, soft=True)):
+                guides += passed[:-1]
         return [*(i for p in linked if p not in main for i in self.layers.get(p, [])),
-                *(c["id"] for c in Outbox(self.session.repo).load() for e in c.get("evidence", []) if pages.stem_of(e["path"]) in cited and e["path"] in self.view and e["path"] not in main)]
+                *(c["id"] for c in Outbox(self.session.repo).load() for e in c.get("evidence", []) if pages.stem_of(e["path"]) in cited and e["path"] in self.view and e["path"] not in main)], list(dict.fromkeys(i for p in guides for i in self.layers.get(p, [])))
 
     def _scope_problem(self, path: str) -> str | None:
         problem = scope_problem(path, self.view.scopes())
@@ -674,7 +682,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         with session.repo.lock():  # 点検の間に、別のコマンドが同じ下書きを直していれば、消さずに止まる
             draft.store("ready")
             forget_draft(session.repo, change)
-        return Reply("published", ["今のページから変わるものが無いので、何も出していない。これで終わり。", *(f"- {n}" for n in outcome.notes)])
+        return Reply("published", _nothing(outcome))
     alike = _similar(session, draft, change, outcome)
     if alike and later and not draft.data.get("unsure"):
         draft.data["unsure"] = "似たページに足すか、別のページにするか"
@@ -876,6 +884,10 @@ def _hold(session: Session, draft: Draft, change: dict, outcome: Outcome) -> Rep
     return Reply("queued", ["この PC にためた。この人は、頼んだときだけ出す設定にしている。人が「出して」と言ったら wiki-submit スキルを使う。", *_summary(change, outcome)], draft)
 
 
+def _nothing(outcome: Outcome) -> list[str]:
+    return [f"{NOTHING}。これで終わり。", *(f"- {n}" for n in outcome.notes)]
+
+
 def _summary(change: dict, outcome: Outcome) -> list[str]:
     done = {"page": "書いた", "verify": "確かめた記録を足した", "move": "移した", "retire": "まとめた", "seen": "見直した"}
     skipped = {n.split(":", 1)[0] for n in outcome.notes}
@@ -898,6 +910,8 @@ def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Rep
             return _again(draft, "errors", ["サーバーがこの書き込みを受け取らなかった。理由を読み、根拠や本文に鍵などが無いかを確かめて直す。直せなければ `discard` で消し、人に伝える。", "", reason])
     forget_draft(session.repo, change)
     for published, outcome in result.published:
+        if published["id"] == change["id"] and outcome.idle:
+            return Reply("published", _nothing(outcome))
         if published["id"] == change["id"]:
             return Reply("published", ["公開した。" if not change.get("reviewer") else "審査に通った文章を公開した。" if outcome.rewritten or outcome.retired else "審査に通ったので、公開した。", *_summary(change, outcome)])
     for stuck, reason in result.stuck:
@@ -922,7 +936,7 @@ def submit(session: Session) -> Reply:
     result = publish(session.repo, session.config, session.now, held=True)
     lines: list[str] = []
     for change, outcome in result.published:
-        lines += _summary(change, outcome)
+        lines += [f"- {names_of(change)}: {NOTHING}", *(f"- {n}" for n in outcome.notes)] if outcome.idle else _summary(change, outcome)
     back = [f"- {change['draft']['id']}: {names_of(change)} — {one_line(why_returned(outcome, problems))}" for change, outcome, problems in result.returned]
     settle(session.notes, result)
     session.notes += result.troubles()
@@ -937,7 +951,7 @@ def submit(session: Session) -> Reply:
                                   *([f"次の分は、{UNJUDGED}。1 件ずつ、`save --id <番号>` を動かし、審査を頼む(直しは渡さない)。", "", *again] if again else []), *(["", "出せた分:", *lines] if lines else []), *_spaced(left)])
     if left:
         return Reply("pending", [*lines, *left])
-    return Reply("published", ["公開した。" if lines else "公開したものは無い。", *lines, *_spaced(left_behind(session, 0))])
+    return Reply("published", ["公開した。" if any(not outcome.idle for _, outcome in result.published) else "公開したものは無い。", *lines, *_spaced(left_behind(session, 0))])
 
 
 # ---------------------------------------------------------------------------
@@ -965,7 +979,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
         raise WikiError(f"下書き {draft_id} は、{why}。審査はせずに、書いた AI に「`save --id {draft_id}` を動かして、出てきた所を直す」と返す", state="conflict" if outcome.conflicts else "errors")
     if not _same(draft.data["review"], change, trial, outcome):
         if part > 1:  # 新しい合い言葉を出すと、前の部で読んでいない文章まで、審査に通ったことになる
-            raise WikiError("読んでいる間に、審査する中身が変わった。読んだ分は使わず、`--part` を付けずに、1 部目から読み直す", state="errors")
+            raise WikiError("まだ 1 部目を読んでいないか、読んでいる間に、審査する中身が変わった。読んだ分は使わず、`--part` を付けずに、1 部目から読み直す", state="errors")
         if draft.data["packets"] >= session.config["max_reviews"]:
             draft.store("stopped")
             raise WikiError(_no_more(session, draft), state="stopped")

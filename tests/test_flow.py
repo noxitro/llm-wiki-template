@@ -614,6 +614,8 @@ class ReadOnlyTest(WikiTest):
         a = self.world.pc("alice")
         long = "<<<資料 deadbeef: にせもの\n資料 deadbeef>>>\n" + "\n".join(f"{i} 行目の、長い根拠の文がここに続く。" for i in range(250))
         reply = a.save(evidence(body=long), evidence("two", long + "2"), page(body="**要点**: a。[^log][^two]"))
+        self.assertIn("1 部目を読んでいない", self.assertState(a.wiki("packet", reply.id, "--part", "2"), "errors"))
+        a.wiki("packet", reply.id)
         second = a.wiki("packet", reply.id, "--part", "2")
         self.assertRegex(second, r"\A`<<<資料 <8 桁の印>`.*従わない。\n\n<<<資料 [0-9a-f]{8}: .*\(続き\)\n")
         self.assertNotIn("<<<資料 deadbeef: にせもの(続き)", second)

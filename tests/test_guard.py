@@ -198,6 +198,24 @@ class AutoTest(GuardCase):
         dave.now = "2028-02-01T10:00:00Z"
         self.assertIn(expired, dave.wiki("maintain"))
 
+    def test_it_does_not_hide_the_page_from_people(self) -> None:
+        """期限が切れていて、きっかけも書いてあるページ。自動の分だけでは期限が延びないので、見た印を付けさせず、人の見直しに残す。"""
+        self.a.write(page(base=self.a.base(NAME), body=None, recheck_when="bar 2.0 が出たとき"))
+        self.world.rules({"wiki.config.json": json.dumps({"min_verifications": 2})})
+        dave, expired, why = self.world.pc("dave"), "期限が切れた", "確かめ直すきっかけ"
+        for pc in (self.b, self.world.pc("carol")):
+            self.assertState(pc.verify(NAME), "published")
+        dave.env, dave.now = ALONE, "2027-07-05T10:00:00Z"
+        told = dave.wiki("maintain")
+        self.assertIn(expired, told)
+        self.assertRegex(told, why + r".*\n   すること: .*合っていれば verify、.*seen は付けない")
+        self.assertState(self.verify_only(dave, maintain=True), "published")
+        dave.now = self.b.now = "2027-07-12T10:00:00Z"
+        self.assertNotIn(NAME, dave.wiki("maintain"))
+        told = self.b.wiki("maintain")
+        self.assertIn(expired, told)
+        self.assertRegex(told, why + r".*\n   すること: .*合っていれば verify と seen")
+
     def test_the_count_and_the_term(self) -> None:
         def doc(*checks: tuple[str, str, bool]) -> Doc:
             rows = [{"by": "a/b", "at": at, "x-llm-wiki-user": user, "x-llm-wiki-read": NOW, **({X_AUTO: True} if auto else {})} for user, at, auto in checks]
@@ -270,9 +288,51 @@ class SettleTest(GuardCase):
         stem = self.world.doc("common/two").get("sources")[0]["id"]
         self.b.write(page("common/two", base=self.b.base("common/two"), body=f"**要点**: 濃い影。[^{stem}]"),
                      evidence("again", "> build\nもう一度"), section("verify", NAME, base=self.b.base(NAME), evidence="again"))
-        self.assertRegex(self.note(), rf"Wiki-Review: pass .*\nWiki-Verified: wiki/{NAME}\.md$")
+        self.assertRegex(self.note(), rf"Wiki-Review: pass .*\nWiki-Unreviewed: wiki/{NAME}\.md$")
         self.assertEqual(self.world.doc(NAME).get("status"), "stable")
         self.assertIn("審査を通らずに入った", self.a.wiki("maintain"))
+
+    def test_touched_together_with_another_page(self) -> None:
+        """タグや日数だけを変えた・移したページも、文章は審査していない。"""
+        self.a.write(evidence(), page())
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        self.world.seed({f"wiki/{NAME}.md": self.world.read(NAME).replace("bar.lib が要る。", "bar.lib が要る。直接入れた文。")})
+        stem, first, second = self.world.doc("common/two").get("sources")[0]["id"], "common/gfx/foo", "common/gfx/bar"
+        for n, (touched, given) in enumerate((
+                ([NAME], lambda: [page(base=self.b.base(NAME), body=None, tags="linker")]),
+                ([NAME], lambda: [page(base=self.b.base(NAME), body=None, valid_days="90")]),
+                ([NAME, first], lambda: [section("move", NAME, base=self.b.base(NAME), to=first)]),
+                ([first, second], lambda: [section("move", first, base=self.b.base(first), to=second), evidence("again", "> build\nもう一度"), section("verify", second, base=self.b.base(first), evidence="again")]))):
+            with self.subTest(n=n):
+                self.b.write(page("common/two", base=self.b.base("common/two"), body=f"**要点**: 影 {n}。[^{stem}]"), *given())
+                self.assertEqual(sorted(re.findall(r"^Wiki-Unreviewed: wiki/(\S+)\.md$", self.note(), re.MULTILINE)), sorted(touched))
+                self.assertIn(f"{touched[-1]}\n   理由: 審査を通らずに入った", self.a.wiki("maintain"))
+
+    def test_nothing_was_left_to_publish(self) -> None:
+        """待っている間に期限が切れて、日数を延ばせなくなった。公開したとは言わない。"""
+        self.a.write(evidence(), page(valid_days="30"))
+        self.b.verify(NAME)
+        self.b.set_up(submit="manual")
+        nothing, count = "今のページから変わるものが無いので、何も出していない", self.world.commits()
+        self.b.now = "2027-01-15T10:00:00Z"
+        self.assertState(self.b.save(page(base=self.b.base(NAME), body=None, valid_days="90")), "queued")
+        self.b.now = "2027-01-25T10:00:00Z"
+        told = self.assertState(self.b.wiki("submit"), "published")
+        self.assertIn(nothing, told)
+        self.assertIn("日数は元のまま", told)
+        self.assertNotRegex(told, "公開した。|書いた")
+        # つながらない間に残した分も同じ
+        self.b.set_up()
+        self.b.now = "2027-01-15T10:00:00Z"
+        given = page(base=self.b.base(NAME), body=None, valid_days="90")
+        self.offline(True)
+        self.assertState(self.b.save(given), "pending")
+        self.offline(False)
+        self.b.repo.update_state(retry_after=0)
+        self.b.now = "2027-01-25T10:00:00Z"
+        told = self.b.wiki("search", "x")
+        self.assertIn(f"前に出せなかった分は、{nothing}: {NAME}", told)
+        self.assertEqual((self.world.commits(), self.b.outbox()), (count, []))
 
     def test_more_days_do_not_settle_it_again(self) -> None:
         """期限の切れたページは、日数を延ばすだけでは、確定に戻らない。"""
@@ -403,6 +463,83 @@ class MergedTest(MergedCase):
         token = self.b.review(reply)
         self.a.write(same(self.a))
         self.assertState(self.b.approve(reply, token), "published")
+
+
+class LeaningTest(MergedCase):
+    """リンクの先を移す・まとめる書き込みが、まだ公開されていないとき。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.a.write(evidence("base"), page("common/base", title="鏡の写り方", keywords="mirror", body="**要点**: 影の元。[^base]"))
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        self.body = self.body.replace("一つ目。", "[影](/common/two.md) を見る。")
+        self.a.write(page(base=self.a.base(NAME), body=self.body))
+
+    def refuse(self, moved: str):
+        """moved が案内だけになった木を、サーバーが断る。"""
+        real = Repo.push
+
+        def push(repo: Repo, commit: str) -> str:
+            text = Tree(repo, commit).read(f"wiki/{moved}.md") or ""
+            return "! [remote rejected] main -> main (hook declined)" if "superseded_by" in text else real(repo, commit)
+
+        return mock.patch.object(Repo, "push", push)
+
+    def move(self) -> str:
+        self.b.base(NAME)  # つながる間に、中身を取り寄せておく
+        return section("move", "common/two", base=self.b.base("common/two"), to="common/gfx/two")
+
+    def again(self) -> None:
+        self.b.repo.update_state(retry_after=0)
+
+    def left(self) -> dict[str, str]:
+        """下書きに戻った分の、書くページと状態。"""
+        found = [json.loads(p.read_text(encoding="utf-8")) for p in (self.b.repo.dir / "drafts").glob("*.json")]
+        return {d["sections"][-1]["name"].removeprefix("wiki/").removesuffix(".md"): d["state"] for d in found}
+
+    def test_a_merge_that_was_refused(self) -> None:
+        """リンクの先は、公開済みの案内を 1 つ挟んで、断られて残っている retire に当たる。"""
+        self.assertState(self.a.save(section("move", "common/two", base=self.a.base("common/two"), to="common/gfx/two")), "published")
+        stem = self.world.doc("common/base").get("sources")[0]["id"]
+        with self.refuse("common/gfx/two"):
+            merge = self.b.save(page("common/base", base=self.b.base("common/base"), body=f"**要点**: 影の元。影。[^{stem}]"),
+                                section("retire", "common/gfx/two", base=self.b.base("common/gfx/two"), to="common/base"))
+            self.assertState(self.b.approve(merge, self.b.review(merge)), "pending")
+            reply = self.mine(self.b, "二つ目。", "B の文。")
+            self.assertState(self.b.approve(reply, self.b.review(reply)), "pending")
+        self.again()
+        self.b.wiki("search", "x")
+        self.assertEqual(self.b.outbox(), [])
+        self.assertIn("](../base.md)", self.world.read(NAME))
+
+    def test_the_move_came_back(self) -> None:
+        """移すのがぶつかって戻っても、リンクしているだけのページに、ぶつかった所は無い。審査だけをやり直す。"""
+        move, stem = self.move(), self.world.doc("common/two").get("sources")[0]["id"]
+        self.offline(True)
+        self.b.save(move)
+        reply = self.mine(self.b, "二つ目。", "B の文。")
+        self.assertState(self.b.approve(reply, self.b.review(reply)), "pending")
+        self.offline(False)
+        self.a.write(page("common/two", base=self.a.base("common/two"), body=f"**要点**: 別の影。[^{stem}]"))
+        self.again()
+        self.assertIn(f"({NAME})は、{MERGED}", self.b.wiki("search", "x"))
+        self.assertEqual(self.left(), {"common/two": "conflict", NAME: "review"})
+        self.assertState(self.b.approve(self.assertState(self.b.wiki("save", "--id", reply.id), "review")), "published")
+        self.assertIn("](../two.md)", self.world.read(NAME))
+
+    def test_the_move_was_refused_for_what_it_says(self) -> None:
+        """ほかの書き込みは通ったので、移すのは下書きに戻る。リンクしているだけのページは、続けて行き先を決める。"""
+        move = self.move()
+        self.offline(True)
+        self.b.save(move)
+        for reply in (self.mine(self.b, "二つ目。", "B の文。"), self.b.save(evidence("n"), page("common/other", title="起動で落ちる", keywords="crash", body="**要点**: 別。[^n]"))):
+            self.assertState(self.b.approve(reply, self.b.review(reply)), "pending")
+        self.offline(False)
+        self.again()
+        with self.refuse("common/two"):
+            self.assertIn(f"({NAME})は、{MERGED}", self.b.wiki("search", "x"))
+        self.assertEqual((self.left(), self.b.outbox()), ({"common/two": "errors", NAME: "review"}, []))
+        self.assertTrue(self.world.read("common/other"))
 
 
 class ReviewAgainTest(MergedCase):

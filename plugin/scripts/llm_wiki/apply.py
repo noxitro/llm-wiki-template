@@ -64,8 +64,6 @@ class Outcome:
         self.retired: list[str] = []
         # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)。確定のままの延長は入らない
         self.settled: list[str] = []
-        # 確かめた記録を足したページ(settled と、確定に変わらなかったものも)
-        self.verified: list[str] = []
         self.evidence: list[str] = []
         self.conflicts: list[Conflict] = []
         # 送り直しで外した操作(確かめた記録と、見直した印)
@@ -73,6 +71,8 @@ class Outcome:
         # 送り直しで、文章が入らなかった。片方のページだけを入れると、ページの間で移した事実が消えるので、変更の全部を入れない
         self.unfit = False
         self.notes: list[str] = []
+        # 公開しようとしたときには、今のページから変わるものが無くなっていた
+        self.idle = False
 
     @property
     def needs_review(self) -> bool:
@@ -404,7 +404,6 @@ class Applier:
         event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {}), **({X_AUTO: True} if auto else {})}
         doc.set("verified", [*list_of(doc.get("verified")), event])
         self._finish(path, doc)
-        self.outcome.verified.append(path)
         if not settled and self._in_term(doc):
             self.outcome.settled.append(path)
         elif auto and not settled:

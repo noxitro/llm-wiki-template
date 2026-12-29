@@ -30,6 +30,8 @@ QUICK_ATTEMPTS = 2
 RACE_RE = re.compile(r"\[rejected\]|cannot lock ref|failed to update ref|failed to lock|incorrect old value|reference already exists")
 # 手元だけのコミットに書く、ページごとの、重なっている未公開の書き込み
 LAYERS = "Wiki-Layers"
+# 審査に通った書き込みの中で、触れただけで、文章は審査していないページ(1 ページ 1 行)
+UNREVIEWED = "Wiki-Unreviewed"
 # show が出す番号。公開済みの文章なら git の番号だけ、未公開の書き込みが重なっていれば `u<番号>+<重なっている変更>…`
 _CHANGE_ID = r"[0-9]{14}-[0-9a-z]{8,12}"
 _BASE_RE = re.compile(r"^(u?)([0-9a-f]{40}(?:[0-9a-f]{24})?)((?:\+" + _CHANGE_ID + ")*)$")
@@ -166,6 +168,7 @@ def names_of(change: dict) -> str:
     return ", ".join(dict.fromkeys(map(_name, change["ops"])))
 
 
+NOTHING = "今のページから変わるものが無いので、何も出していない"
 UNJUDGED = "ほかの人の直しと合わさったので、もう一度審査が要る。下書きに戻した"
 
 
@@ -198,7 +201,7 @@ class Result:
         for change, outcome in self.published:
             if change["id"] != skip:
                 went = [op for op in change["ops"] if op not in outcome.dropped]
-                out += [f"前に出せなかった分を出した: {names_of({'ops': went})}"] if went else []
+                out += [f"前に出せなかった分{f'は、{NOTHING}' if outcome.idle else 'を出した'}: {names_of({'ops': went})}"] if went else []
                 out += outcome.notes
         return out + self.troubles(skip)
 
@@ -302,11 +305,11 @@ def message(change: dict, outcome: Outcome) -> str:
         lines += [f"今のページに合わず、入れなかった操作: {', '.join(VERBS[op['op']] + ' ' + _name(op) for op in outcome.dropped)}", ""]
     # 確かめた記録だけの審査は、文章の審査と分ける(審査を通らずに入った文章まで、審査に通ったことにしない)
     reviewed = "not-needed" if not outcome.needs_review else "none" if not change.get("reviewer") else f"{'pass' if outcome.rewritten or outcome.retired else 'verify-pass'} {change['reviewer']}"
-    # 一緒に確かめただけのページの文章は、審査していない(report.unreviewed が読む)
-    only = [path for path in outcome.verified if path not in (*outcome.rewritten, *outcome.relinked, *outcome.retired)] if reviewed.startswith("pass ") else []
+    # 一緒に触れただけ(確かめた・タグや日数だけを変えた・移した)のページの文章は、審査していない(report.unreviewed と、画面の履歴が読む)
+    only = [path for path in outcome.touched if is_page(path) and path not in (*outcome.rewritten, *outcome.relinked, *outcome.retired)] if reviewed.startswith("pass ") else []
     # 末尾の行の間には、空行を入れない(git が、最後のまとまりだけを読む)
     return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change.get('plugin'))}Wiki-Review: {reviewed}", *(["Wiki-Unattended: yes"] if change.get("unattended") else []),
-                      *(f"Wiki-Verified: {path}" for path in only)]) + "\n"
+                      *(f"{UNREVIEWED}: {path}" for path in only)]) + "\n"
 
 
 def plugin_line(version: str | None) -> str:
@@ -329,12 +332,12 @@ def _made(change: dict) -> set[str]:
     return {*(e["path"] for e in change.get("evidence", [])), *(op["to"] for op in ops if op["op"] == "move"), *(op["path"] for op in ops if op["op"] in ("page", "scope", "init") and not op.get("base"))}
 
 
-def on_top_of(roots: Iterable[str], queue: list[dict]) -> list[dict]:
-    """roots の上に(間に別の変更を挟んでも)重ねて書かれた変更。queue は、当てる順。"""
+def on_top_of(roots: Iterable[str], queue: list[dict], links: bool = False) -> list[dict]:
+    """roots の上に(間に別の変更を挟んでも)重ねて書かれた変更。queue は、当てる順。links なら、リンクの先だけで寄りかかっているもの(Builder._leans_on)も。"""
     found = set(roots)
     out = []
     for change in queue:
-        if change["id"] not in found and found & _needs(change):
+        if change["id"] not in found and found & {*_needs(change), *(i for op in change["ops"] if links for i in op.get("leans") or [])}:
             found.add(change["id"])
             out.append(change)
     return out
@@ -401,7 +404,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
         for change in [c for c in queue if c["id"] in inside]:
             finish(change, Outcome())
         # 断られた書き込みの上に重ねた分は、その行き先が決まるまで待つ
-        waiting = {*refused, *(c["id"] for c in on_top_of(refused, queue))}
+        waiting = {*refused, *(c["id"] for c in on_top_of(refused, queue, links=True))}
         batch, tip = [c for c in queue if c["id"] not in waiting], repo.tip()
         if not batch:
             break
@@ -442,7 +445,8 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
                 take_out(change, "review", "")
                 (result.unjudged if answering else result.put_back).append((change, outcome if answering else ""))
                 continue
-            moved = trial.save(message(change, outcome), (change["user"], change["email"])) or moved
+            outcome.idle = not trial.save(message(change, outcome), (change["user"], change["email"]))
+            moved = moved or not outcome.idle
             tree = trial
             made.append((change, outcome))
         if moved:
@@ -478,12 +482,14 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
         for change, outcome in made:
             finish(change, outcome)
 
+    freed: list[dict] = []
     for change in [c for c in queue if c["id"] in refused]:
         reason = refused[change["id"]]
         if pushed and "[remote rejected]" in reason:
             # ほかは通ったので、権限でも通信でもなく、この変更の中身が理由。残しておくと、毎回断られ続ける
             take_out(change, "errors", f"サーバーが受け取らなかった: {reason}")
             result.refused.append((change, reason))
+            freed += on_top_of([change["id"]], queue, links=True)
             for later in on_top_of([change["id"]], queue):
                 reason = f"土台にした {names_of(change)} が受け取られなかった: {refused[change['id']]}"
                 take_out(later, "errors", reason)
@@ -491,6 +497,9 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
         else:
             result.stuck.append((change, reason))
             result.pending = f"push が通らなかった: {reason}"
+    stuck = on_top_of([c["id"] for c in queue if c["id"] in refused], queue, links=True)
+    if again := [c for c in queue if c in freed and c not in stuck]:  # リンクの先だけで寄りかかっていた分は、待つ相手がいなくなったので、続けて出す
+        _push_all(repo, config, now, again, own, held, outbox, result)
 
 
 def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, reason: str = "公開する前に取り消した") -> list[dict] | None:
