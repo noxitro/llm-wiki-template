@@ -9,10 +9,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import MARK, Reply, WikiTest, World, evidence, git, page, repo_module, section
+from helpers import MARK, Reply, WikiTest, World, evidence, git, page, repo_module, section, swapped
 from llm_wiki import report, setup
+from llm_wiki.browse import wikis
 from llm_wiki.common import FORMAT, WikiError
-from llm_wiki.repo import Repo
+from llm_wiki.repo import GitError, Repo
 from test_check import FAKE_KEY
 
 NOREPLY = "1+alice@users.noreply.github.com"
@@ -167,7 +168,7 @@ class RewrittenTest(WikiTest):
         super().setUp()
         self.a = self.world.pc("alice")
         self.a.write(evidence(), page())
-        self.old = self.world.files()
+        self.old_tip = self.a.repo.tip()
 
     def press(self, mark: str) -> Reply:
         return self.a.screen(do="history", wiki=self.world.url, mark=mark)
@@ -234,6 +235,67 @@ class RewrittenTest(WikiTest):
         self.assertEqual((shown["mark"], shown["lost"]), (there, None))
         self.assertIsNone(json.loads(self.press(there))["rewritten"])
 
+    def test_commands_cannot_get_around_it(self) -> None:
+        """外して足し直すと、比べる相手が無くなる。止まっている wiki は、コマンドからは、下見でも外せない。"""
+        a, url, index = self.a, self.world.url, self.world.read("wiki/index.md")
+        person = a.home / ".llm-wiki.json"
+        before = person.read_text(encoding="utf-8")
+        there = self.world.rewrite({"wiki/index.md": index})  # まだ、この PC は気付いていない
+        for left in (False, True):
+            if left:
+                self.world.restore(self.old_tip)
+                a.wiki("search", "x")
+                a.save(evidence("two"), page("render/two", title="別の話", keywords="two", body="**要点**: 別。[^two]"))
+                there = self.world.rewrite({"wiki/index.md": index})
+            for args in ((), ("--yes",), ("--erase",), ("--erase", "--yes")):
+                with self.subTest(left=left, args=args):
+                    self.assertIn("設定の画面", self.assertState(a.admin("remove-wiki", "--wiki", url, *args), "rewritten"))
+            asked = json.dumps({"do": "remove", "wiki": url, "erase": True})
+            self.assertState(a.admin("settings", "--json", "--yes", "--file", "-", stdin=asked), "rewritten")
+        self.assertEqual((person.read_text(encoding="utf-8"), a.repo.rewritten()), (before, there))
+        self.assertIn("bar.lib が要る", a.wiki("show", "common/build/foo"))
+
+    def test_the_same_repository_by_another_name(self) -> None:
+        """別の書き方の URL は、別の wiki として扱うので、足すと、止まらずに新しい履歴を取り込んでしまう。"""
+        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        self.assertState(self.a.wiki("guide", "ingest"), "rewritten")
+        other = self.world.url.replace("/team-wiki.git", "/./team-wiki.git")
+        self.assertNotEqual(repo_module.wiki_key(other), self.a.repo.key)
+        for args in ((), ("--yes",), ("--default", "--yes")):
+            self.assertState(self.a.admin("setup-user", "--user", "alice", "--wiki", other, *args), "rewritten")
+        self.assertState(self.a.screen(do="register", wiki=other), "rewritten")
+        self.assertIn("設定した", self.a.admin("setup-user", "--user", "alice", "--wiki", self.world.url, "--yes"))
+        self.assertState(self.a.wiki("guide", "ingest"), "rewritten")
+
+    def test_a_person_can_take_it_off_at_the_screen(self) -> None:
+        a, url = self.a, self.world.url
+        there = self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        a.wiki("search", "x")
+        shown = json.loads(a.screen(do="remove", wiki=url, yes=False))
+        self.assertIn("もう一度足したときは、新しい履歴を使う", "\n".join(shown["told"]))
+        self.assertFalse(json.loads(a.screen(do="remove", wiki=url, seen=shown["seen"]))["ready"])
+        a.screen(do="register", wiki=url)
+        a.wiki("search", "x")
+        self.assertEqual((a.repo.tip(), a.repo.rewritten()), (there, ""))
+
+    def test_the_old_history_does_not_come_back(self) -> None:
+        """出しかけの書き込みは、捨てられた前の先端を覚えている。合わせた後に出し直しても、それをサーバーから取り寄せない。"""
+        a, real = self.a, Repo.push
+        old, index, made = a.repo.tip(), self.world.read("wiki/index.md"), []
+
+        def late(repo: Repo, commit: str, rules: bool = False) -> str | None:
+            if not made:
+                made.append(self.world.rewrite({"wiki/index.md": index, "wiki/render/.gitkeep": ""}))
+            return real(repo, commit, rules)
+        reply = a.save(evidence("two"), page("render/two", title="別の話", keywords="two", body="**要点**: 別。[^two]"))
+        with mock.patch.object(Repo, "push", late):
+            self.assertState(a.approve(reply, a.review(reply)), "pending")
+        self.assertTrue(json.loads(a.outbox()[0].read_text(encoding="utf-8")).get("tried"))
+        self.assertEqual(json.loads(self.press(a.repo.rewritten()))["done"], "新しい履歴に合わせた")
+        self.assertFalse(a.repo._has(old))
+        a.wiki("search", "x")
+        self.assertEqual((a.outbox(), "wiki/render/two.md" in self.world.files(), a.repo._has(old)), ([], True, False))
+
 
 class NoPermissionTest(WikiTest):
     def test_stops_before_the_draft(self) -> None:
@@ -253,6 +315,32 @@ class NoPermissionTest(WikiTest):
                 self.assertNotIn("書く権限が無い", a.wiki("guide", "ingest"))
             self.assertEqual(asked.call_count, 4, "つながらなかった直後は、確かめない")
         self.assertEqual(list((a.repo.dir / "drafts").glob("*.json")), [])
+
+    def test_a_person_who_only_asks_is_not_told_every_time(self) -> None:
+        """「頼んだときだけ」の人には、頼まれていない作業の区切りで、権限のことを言わない。"""
+        a = self.world.pc("alice")
+        a.screen(set={"write": "ask"})
+        with mock.patch.object(Repo, "unwritable", return_value="ERROR: Permission to a/b denied to alice.") as asked:
+            for got in (a.wiki("guide", "ingest"), a.save(evidence(), page())):
+                self.assertState(got, "off")
+            asked.assert_not_called()
+            for got in (a.wiki("guide", "ingest", "--asked"), a.save(evidence(), page(), args=("--asked",))):
+                self.assertState(got, "stopped")
+
+    def test_the_status_says_why(self) -> None:
+        """困ったときに最初に見る所が、止まった理由と逆のことを言わない。"""
+        a = self.world.pc("alice")
+        self.assertIn("書けるか: 確かめられていない(まだ取り込んでいない)", a.wiki("status"))
+        a.wiki("search", "x")
+        self.assertIn("書けるか: はい", a.wiki("status"))
+        a.repo.update_state(writable=None)
+        with mock.patch.object(Repo, "unwritable", return_value="ERROR: Permission to a/b denied to alice."):
+            self.assertRegex(a.wiki("status"), r"書けるか: いいえ\(書く権限が無いか、GitHub にログインしていない。git の返事: ERROR: Permission to a/b denied to alice\.\)")
+        with mock.patch.object(Repo, "_send", side_effect=GitError(("push",), -1, "30 秒待っても終わらなかった")):
+            self.assertIn("書けるか: 確かめられていない(送る方から", a.wiki("status"))
+        with mock.patch.object(Repo, "sync", return_value="通信できない"):
+            a.repo.update_state(unsynced=True)
+            self.assertIn("書けるか: 確かめられていない(つながらない)", a.wiki("status"))
 
 
 class RemoveTest(WikiTest):
@@ -303,6 +391,42 @@ class RemoveTest(WikiTest):
         self.assertEqual((a.outbox(), (a.repo.dir / "drafts").exists()), ([], False))
         self.assertState(a.admin("remove-wiki", "--wiki", url, "--erase", "--yes"), "errors")
         self.assertState(a.admin("remove-wiki", "--yes"), "errors")
+
+    def test_settings_changed_after_they_were_shown(self) -> None:
+        """見せた後に設定が変わると、起きることも変わる。見せ直す。"""
+        a = self.a
+        a.screen(do="register", wiki=self.other.url)
+        a.screen(set={"everywhere": True})
+        seen = json.loads(a.screen(do="remove", wiki=self.world.url, yes=False))["seen"]
+        a.screen(do="remove", wiki=self.other.url)
+        before = self.person()
+        self.assertState(a.screen(do="remove", wiki=self.world.url, seen=seen), "conflict")
+        self.assertEqual(self.person(), before)
+
+    def test_a_command_keeps_the_copy_when_it_cannot_compare(self) -> None:
+        """つながらない間に外して、後で足し直しても、書き直しに気付ける。"""
+        a, url = self.a, self.world.url
+        a.write(evidence(), page())
+        with mock.patch.object(Repo, "sync", return_value="通信できない"):
+            self.assertIn("写しは残す", a.admin("remove-wiki", "--wiki", url))
+            self.assertIn("外した", a.admin("remove-wiki", "--wiki", url, "--yes"))
+        self.assertEqual((self.person()["wikis"], a.repo.exists()), ([], True))
+        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        a.admin("setup-user", "--user", "alice", "--wiki", url, "--yes")
+        self.assertState(a.wiki("guide", "ingest"), "rewritten")
+
+    def test_a_wiki_opened_before_it_was_registered_is_forgotten(self) -> None:
+        """覚えたままだと、開いている閲覧の画面が、消した写しを裏で作り直す。"""
+        a = self.a
+        with swapped(LLM_WIKI_HOME=str(a.home)), mock.patch("llm_wiki.setup.foreign_url", side_effect=lambda url: url):
+            wikis.process.folder().mkdir(parents=True, exist_ok=True)
+            wikis._write(lambda old: {**old, "others": [self.world.url, self.other.url]})
+            place = next(p for p in wikis.places() if p.registered)
+            a.screen(do="remove", wiki=self.world.url)
+            self.assertEqual([p.url for p in wikis.places()], [self.other.url])
+            with self.assertRaisesRegex(WikiError, "登録を外してあります"):
+                wikis.Wiki(place)._read()
+        self.assertFalse(a.repo.exists())
 
     def test_the_last_one_takes_the_guides_away(self) -> None:
         a = self.a

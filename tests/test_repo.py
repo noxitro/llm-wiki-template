@@ -14,7 +14,7 @@ from unittest import mock
 
 from helpers import WikiTest, evidence, git, page, repo_module, swapped
 from llm_wiki.common import WikiError, write_json
-from llm_wiki.repo import EMPTIED, REWRITTEN, VIEW, Busy, Done, GitError, Repo, Tree, Unreadable, check_url, file_lock, open_to_all, run_git, ssh_env, wiki_key
+from llm_wiki.repo import EMPTIED, NEXT, REWRITTEN, VIEW, Busy, Done, GitError, Repo, Tree, Unreadable, check_url, file_lock, open_to_all, run_git, ssh_env, wiki_key
 
 ME = ("alice", "alice@example.com")
 
@@ -628,6 +628,30 @@ class RewrittenTest(WikiTest):
         self.assertIsNone(self.repo.follow(there))
         self.assertEqual((self.repo.branch, self.repo.tip()), ("other", there))
 
+    def test_a_fetch_cut_off_is_tried_again(self) -> None:
+        """気付いた時の取り寄せが途中で切れても、つながれば、何が無くなるかを比べられるようになる。"""
+        there, real = self.world.rewrite({"wiki/common/x.md": "x"}), Repo.git
+
+        def cut(repo: Repo, *args: str, **kwargs: object) -> Done:
+            return Done(128, b"", b"fatal: early EOF") if args[0] == "fetch" and NEXT in args[-1] else real(repo, *args, **kwargs)
+        with mock.patch.object(Repo, "git", cut):
+            self.assertHalted(self.repo, there)
+            self.assertFalse(self.repo._has(there))
+            with mock.patch.object(repo_module.tempfile, "mkdtemp", side_effect=AssertionError("全部を、もう一度取り寄せた")):
+                self.assertHalted(self.repo, there)
+            again = self.world.rewrite({"wiki/common/y.md": "y"})
+            with self.assertRaises(WikiError) as e:  # 押した時に先端が変わっていて、また切れても、見せ直す
+                self.repo.follow(there)
+            self.assertEqual(e.exception.state, "conflict")
+        self.assertHalted(self.repo, again)
+        self.assertTrue(self.repo._has(again))
+
+    def test_where_it_was_is_kept_outside_the_copy(self) -> None:
+        """番号を覚えていない写しでも、取り込めた時に覚える。後で写しが壊れても、比べられる。"""
+        self.repo.update_state(main=None)
+        self.assertIsNone(self.repo.sync())
+        self.assertEqual(self.repo.state()["main"], self.old)
+
     def test_a_copy_made_again_is_compared_too(self) -> None:
         """写しが壊れていて作り直すときも、写しだけを消した後も、黙って新しい履歴にしない。"""
         there = self.world.rewrite({"wiki/common/x.md": "x"})
@@ -705,7 +729,8 @@ class PermissionTest(WikiTest):
         for text in ("remote: Permission to acme/team-wiki.git denied to mio.\nfatal: unable to access 'https://github.com/acme/team-wiki/': The requested URL returned error: 403",
                      "ERROR: Permission to acme/team-wiki.git denied to mio.\nfatal: Could not read from remote repository.", "remote: Write access to repository not granted.\nfatal: unable to access 'x': The requested URL returned error: 403",
                      "fatal: could not read Username for 'https://github.com': terminal prompts disabled", "remote: This repository was archived so it is read-only.\nfatal: unable to access 'x': The requested URL returned error: 403",
-                     "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."):
+                     "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+                     "ERROR: The key you are authenticating with has been marked as read only.\nfatal: Could not read from remote repository."):
             with self.subTest(text), self.said(128, text):
                 self.assertTrue(self.repo.unwritable())
                 with mock.patch.object(Repo, "reachable", return_value=False):
@@ -716,6 +741,24 @@ class PermissionTest(WikiTest):
         with mock.patch.object(Repo, "_send", side_effect=GitError(("push",), -1, "30 秒待っても終わらなかった")):
             self.assertEqual(self.repo.unwritable(), "")
         self.assertNotIn("writable", self.repo.state(), "書けると分かったときだけ覚える")
+
+    def test_no_answer_is_waited_for_only_once(self) -> None:
+        """送る方だけが返事をしない所で、コマンドのたびに 30 秒待たない。"""
+        late = mock.patch.object(Repo, "_send", side_effect=GitError(("push",), -1, "30 秒待っても終わらなかった"))
+        tree = Tree(self.repo, self.repo.tip())
+        tree.write("wiki/common/a.md", "a")
+        tree.save("x", ME)
+        for ask in (self.repo.unwritable, lambda: self.repo.push(tree.commit)):
+            self.repo.update_state(unanswered=None)
+            with late as sent:
+                ask()
+                self.assertEqual((self.repo.unwritable(), self.repo.unwritable(), sent.call_count), ("", "", 1))
+        self.assertFalse(self.repo.writable())
+        self.repo.update_state(unanswered={**self.repo.state()["unanswered"], "at": time.time() - repo_module.UNANSWERED_SECONDS - 1})
+        with self.said(128, "ERROR: Permission to a/b denied to mio."):
+            self.assertTrue(self.repo.unwritable(), "少したてば、確かめ直す")
+        self.assertIsNone(self.repo.push(tree.commit))
+        self.assertEqual((self.repo.writable(), self.repo.state()["unanswered"]), (True, None))
 
     def test_nothing_is_sent_and_the_answer_is_kept(self) -> None:
         before = git("for-each-ref", cwd=self.world.remote)
@@ -789,7 +832,7 @@ class OpenTest(unittest.TestCase):
         self.assertIsNone(open_to_all(f"{self.at}/open/wiki.git"))
 
     def test_the_place_to_ask(self) -> None:
-        for url, want in (("https://h/a/b.git", "https://h/a/b.git"), ("https://h/a/b/", "https://h/a/b"), ("ssh://git@h:22/a/b", "https://h/a/b"), ("git@h:a/b.git", "https://h/a/b.git"), ("file:///x/y", ""), ("C:/x/y", ""), ("/x/y", "")):
+        for url, want in (("https://h/a/b.git", "https://h/a/b.git"), ("https://h/a/b/", "https://h/a/b"), ("https://me@h/a/b.git", "https://h/a/b.git"), ("http://me:key@h:81/a/b", "http://h:81/a/b"), ("ssh://git@h:22/a/b", "https://h/a/b"), ("git@h:a/b.git", "https://h/a/b.git"), ("file:///x/y", ""), ("C:/x/y", ""), ("/x/y", "")):
             with self.subTest(url):
                 self.assertEqual(repo_module._https(url), want)
         with mock.patch("urllib.request.urlopen", side_effect=AssertionError("つないだ")):

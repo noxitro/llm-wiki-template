@@ -5,7 +5,7 @@
     {
       "id": "llm-wiki-settings",
       "displayName": "LLM Wiki の設定",
-      "description": "Lets the person set up LLM Wiki and change its settings by themselves: start using a wiki, add a wiki or a scope, approve a wiki's own rules, set up a project, and choose how new pages are written and where the wiki is used. It also has a button that opens the wiki in their browser. Open it when they ask to start using the wiki, to set it up, to see or change its settings, or for a screen to open the wiki from."
+      "description": "Lets the person set up LLM Wiki and change its settings by themselves: start using a wiki, add or remove a wiki, add a scope, choose when pages become confirmed and what to write, follow a wiki whose history was rewritten, set up a project, and choose how new pages are written and where the wiki is used. It also has a button that opens the wiki in their browser. Open it when they ask to start using the wiki, to set it up, to see or change its settings, or for a screen to open the wiki from."
     }
   ]
 }

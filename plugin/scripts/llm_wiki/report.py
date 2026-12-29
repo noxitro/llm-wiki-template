@@ -440,11 +440,25 @@ def maintain(session: Session, top: int | None = None) -> str:
 # 状態と決まり
 # ---------------------------------------------------------------------------
 
+def _can_write(session: Session) -> str:
+    if not (session.registered and session.user):
+        return "いいえ(この人は登録していない)"
+    if session.repo.rewritten():
+        return f"いいえ({HALTED})"
+    if session.repo.state().get("unsynced"):
+        return "確かめられていない(つながらない)"
+    if not session.repo.exists():
+        return "確かめられていない(まだ取り込んでいない)"
+    if said := session.repo.unwritable():
+        return f"いいえ(書く権限が無いか、GitHub にログインしていない。git の返事: {one_line(said)})"
+    return "はい" if session.repo.writable() or not session.repo.tip() else "確かめられていない(送る方から、はっきりした返事が無い)"
+
+
 def status(session: Session) -> str:
     waiting = Outbox(session.repo).load()
     lines = [
         f"wiki: {wiki_key(session.url)}", f"scope: {session.scope or '(決めていない。common だけを使う)'}", f"使う人: {session.user or '(未設定)'}",
-        f"書けるか: {'いいえ(この人は登録していない)' if not (session.registered and session.user) else f'いいえ({HALTED})' if session.repo.rewritten() else 'はい'}",
+        f"書けるか: {_can_write(session)}",
         f"新しいページの書き方: {setup.WRITE_NAMES[session.write]}({session.write_from})",
         f"出すとき: {'頼んだとき(submit)' if session.manual else '書き終わるたび'}",
         f"自分から使う所: {'PC 全体' if session.person.get('everywhere') else '設定を置いたプロジェクトだけ'}" + (f"(このフォルダの設定: {session.rule['path']}{' では使わない' if session.rule.get('off') else ''})" if session.rule else ""),
@@ -477,9 +491,9 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     if name == "review":
         return with_heading(session, "\n\n".join(filter(None, [text, "\n".join(session.policies(session.writable_scopes())).strip()])))
     session.require_writable()
-    session.require_permission()
     if name == "ingest" and session.write == "ask" and not asked:
         raise WikiError(ONLY_ASKED, state="off")
+    session.require_permission()
     config = session.config
     with session.index() as index:
         metas = index.all()

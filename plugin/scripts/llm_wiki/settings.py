@@ -122,7 +122,7 @@ def handle(asked: dict, by_hand: bool = False) -> dict:
     if do == "project":
         return manage.project(asked.get("folder"), person, asked if asked.get("wiki") else None, yes=asked.get("yes") is True)
     if do == "remove":  # yes でなければ、外すとどうなるかを答えるだけ
-        done = manage.remove(person, text("wiki"), asked.get("erase") is True, text("seen"), asked.get("yes") is True)
+        done = manage.remove(person, text("wiki"), asked.get("erase") is True, text("seen"), asked.get("yes") is True, by_hand)
         return {**look(), **done} if asked.get("yes") is True else done
     if do not in ("wiki", "init", "scope", "confirm", "policy", "history"):
         raise WikiError("頼まれたことが分からない", state="errors")

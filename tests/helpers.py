@@ -277,6 +277,10 @@ class World:
             repo.git("push", "--quiet", "--force", "origin", f"{tree.commit}:refs/heads/main")
             return tree.commit
 
+    def restore(self, commit: str) -> None:
+        """書き直した main を、前の先端に戻す。"""
+        git("update-ref", "refs/heads/main", commit, cwd=self.remote)
+
     def pc(self, user: str, **kwargs) -> Pc:
         pc = Pc(self, user)
         self.pcs.append(pc)

@@ -591,6 +591,9 @@ class EverywhereTest(WikiTest):
         guide = a.project.joinpath(".claude/rules/llm-wiki.md").read_text(encoding="utf-8")
         self.assertIn("LLM Wiki を使う。", guide)
         self.assertNotIn("scope", guide)
+        for args, want in (((), {"write": "ask"}), (("--write", "none"), {})):  # 省くと、今のまま。none なら、決めないに戻す
+            a.admin("setup-project", *args, "--yes")
+            self.assertEqual(json.loads(a.project.joinpath(".llm-wiki.json").read_text(encoding="utf-8")), {"wiki": self.world.url, **want})
 
 
 class PersonFileTest(unittest.TestCase):

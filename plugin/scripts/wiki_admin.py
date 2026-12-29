@@ -241,6 +241,8 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
             raise WikiError((f"{problem}。作り直すので、" if problem else "") + "--wiki に、ページのリポジトリの URL を書く")
         url = check_url(args.wiki, trusted=True) if args.wiki else ""
         empty = manage.reach(url) if url else False
+        if url:
+            manage.refuse_another_name(person, url)
         def write(dry_run: bool = False) -> dict:
             return setup.set_up_person(user, url, args.submit, email, args.default, dry_run)
         after = write(dry_run=True)
@@ -276,7 +278,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         if args.scope and args.scope not in scopes:
             raise WikiError(f"scope「{args.scope}」は無い。今あるのは: {', '.join(scopes) or 'なし'}")
         manage.refuse_closed(tree, args.scope or "", setup.project_in(folder)[0], url)
-        changed = setup.set_up_project(folder, url, args.scope, scopes, args.write or None, dry_run=not args.yes)
+        changed = setup.set_up_project(folder, url, args.scope, scopes, "" if args.write == "none" else args.write or None, dry_run=not args.yes)
         return "\n".join([f"wiki: {url}", f"scope: {args.scope or '決めない(common だけを使う)'}", f"書く場所: {folder}", *setup.placement(folder), *([f"注意: {told}"] if not args.yes and (told := manage.exposed(folder, url)) else []), "書くファイル:", *(f"- {c}" for c in changed or ["(変わらない)"]), "",
                           "書いた。3 つともコミットして、プロジェクトの全員で共有する。" if args.yes else DRY])
     if args.command == "scopes":
@@ -360,7 +362,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--erase", action="store_true", help="まだ公開していない書き込みと書きかけも消す(付けなければ、手元に残す)")
     p = add("setup-project", "プロジェクトごとの設定(.llm-wiki.json と案内)")
     p.add_argument("--scope", default="", help="省くと、だれにでも当てはまる知見(common)だけを使う")
-    p.add_argument("--write", default="", choices=["", *setup.WRITES], help="このプロジェクトでの、新しいページの書き方(省くと、決めない。書き方を自分で決めている人には、その人の設定が使われる)")
+    p.add_argument("--write", default="", choices=["", "none", *setup.WRITES], help="このプロジェクトでの、新しいページの書き方(省くと、今のまま)。none: 決めない。書き方を自分で決めている人には、その人の設定が使われる")
     p.add_argument("--dir", default=".")
     add("scopes", "今ある scope の一覧")
     p = add("init-wiki", "空のリポジトリに、最初の中身と、選んだ確定の条件を入れる")

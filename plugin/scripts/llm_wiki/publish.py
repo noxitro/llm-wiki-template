@@ -357,8 +357,11 @@ def _already_in(repo: Repo, queue: list[dict]) -> set[str]:
     if not tried or not tip:
         return set()
     form = "--format=%(trailers:key=Wiki-Change,valueonly)"
-    text = "".join(repo.log(form, "-n", "2000", f"{since}..{tip}" if since else tip) for since in {c.get("since") or "" for c in tried})
-    return set(text.split()) or set(repo.log(form, "-n", "500", tip).split())
+    found: set[str] = set()
+    for since in {c.get("since") or "" for c in tried}:
+        # since は、書き直されて捨てられた履歴のものかもしれない。無ければ、サーバーから取り寄せずに、最近の分を見る
+        found |= set(repo.log(form, "-n", "2000", f"{since}..{tip}" if since else tip, env={"GIT_NO_LAZY_FETCH": "1"}).split()) or set(repo.log(form, "-n", "500", tip).split())
+    return found
 
 
 def publish(repo: Repo, config: dict, now: datetime, own: dict | None = None, held: bool = False) -> Result:

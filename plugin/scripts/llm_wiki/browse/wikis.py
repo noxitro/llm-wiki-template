@@ -105,6 +105,12 @@ def place_of(session: Session) -> Place:
     return next(p for p in places() if wiki_key(p.url) == session.repo.key)
 
 
+def forget(key: str) -> None:
+    """プロジェクトから開いたことのある wiki の一覧から除く。画面の URL に使う名前は残す。"""
+    if any(wiki_key(u) == key for u in _record()["others"]):
+        _write(lambda old: {**old, "others": [u for u in old["others"] if wiki_key(u) != key]})
+
+
 def _log() -> None:
     if sys.stderr:
         traceback.print_exc()

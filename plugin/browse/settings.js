@@ -183,7 +183,7 @@ const leaveForm = url => leaving?.wiki === url ? h('div', { class: 'band asking 
   h('p', { class: 'choose' }, leaving.left
     ? [button(`leave ${url}`, '外して、残しておく', '外しています…', () => leave(leaving, false), { class: 'small' }), button(`erase ${url}`, '外して、残っている分も消す', '消しています…', () => leave(leaving, true), { class: 'small' })]
     : button(`leave ${url}`, '外す', '外しています…', () => leave(leaving, false), { class: 'small' }),
-  h('button', { type: 'button', class: 'small', on: { click: () => { leaving = null; draw(); main.querySelector(`[data-same="remove ${CSS.escape(url)}"]`)?.focus(); } } }, 'やめる')))
+  h('button', { type: 'button', class: 'small', 'aria-disabled': busy ? 'true' : null, on: { click: () => { if (busy) return; leaving = null; draw(); main.querySelector(`[data-same="remove ${CSS.escape(url)}"]`)?.focus(); } } }, 'やめる')))
   : h('p', null, button(`remove ${url}`, 'この wiki を外す', '確かめています…', () => askLeave(url), { class: 'small' }));
 
 const some = (names, count) => `${names.join('、')}${count > names.length ? ` ほか ${count - names.length} ページ` : ''}`;
@@ -202,7 +202,7 @@ function rewrittenForm(url, { mark, empty, lost, gone, gone_count, changed, chan
       gone_count ? h('li', null, `消えるページ: ${some(gone, gone_count)}`) : null,
       changed_count ? h('li', null, `前の文章に戻るか、文章が変わるページ: ${some(changed, changed_count)}`) : null,
       lost !== null && !gone_count && !changed_count ? h('li', null, 'ページの文章は、変わりません') : null,
-      waiting ? h('li', null, `この PC に残っている書き込みと書きかけ: ${waiting} 件。無くならず、合わせた後のページに当て直します(合わないものは、下書きに戻ります)`) : null),
+      waiting ? h('li', null, `この PC に残っている書き込みと書きかけ: ${waiting} 件。合わせた後のページに当て直します。合わない文章は、下書きに戻ります。ページが無くなった「確かめた記録」だけの分は、入りません`) : null),
     h('p', null, button(name, '管理する人に確かめた。新しい履歴に合わせる', '合わせています…', () => act(name, url, { do: 'history', mark }, '新しい履歴に合わせました。'))),
   ];
 }

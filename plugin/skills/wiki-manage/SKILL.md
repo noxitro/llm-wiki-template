@@ -25,7 +25,7 @@ LLM Wiki の設定の画面を開く。使い始めるときも、設定を変�
 | すること | コマンド |
 | --- | --- |
 | 使い始める・wiki を足す | `<admin> setup-user --wiki <URL>`。名前が分からないと出たら、GitHub のユーザー名を聞いて `--user`。既定の wiki を替えるなら `--default`。だれでも読めるリポジトリだと出たら、その注意も人に見せる |
-| wiki を外す | `<admin> remove-wiki --wiki <URL>`。まだ公開していない分や書きかけが残っていると出たら、残すか消すかを人に聞き、消すときだけ `--erase` も付ける |
+| wiki を外す | `<admin> remove-wiki --wiki <URL>`。まだ公開していない分や書きかけが残っていると出たら、残すか消すかを人に聞き、消すときだけ `--erase` も付ける。`rewritten` で断られたら、外すのも画面で行ってもらう |
 | 空のリポジトリに最初の中身を入れる | `<admin> init-wiki`。確定の条件(出てきた 2 つ)を人に選んでもらい、`--yes` のときに `--confirm-by <other か self>` を付ける。もう条件が決まっていると出たら、変えるかを人に聞く |
 | 確定の条件を見る・変える | `<admin> wiki-config`。変えるときは、`confirm_by` と、要るなら `min_verifications`(確定に要る、確かめた人の数。1 以上。同じ人が何度確かめても 1 人と数える)を書いた JSON を、作業フォルダの外に作って `--file <ファイル>` |
 | 書くこと・書かないことの方針を見る・変える | `<admin> wiki-rules --scope <scope>`(省くと `common`)。変えるときは、書いた Markdown を作業フォルダの外に作って `--file <ファイル>`。空のファイルなら消える |
@@ -33,7 +33,7 @@ LLM Wiki の設定の画面を開く。使い始めるときも、設定を変�
 | 前の版のままの、PC 全体で使うための案内を置き直す | `<admin> settings --everywhere on`。人が手で直した案内は、そのまま残る |
 | フォルダごとの設定 | `<admin> settings --folder <パス>` に `--wiki <登録した URL>`・`--write`・`--off`・`--on`・`--forget` |
 | scope を見る・足す | `<admin> scopes`、`<admin> add-scope <名前> --description "<1 行の説明>"`。名前は、wiki を読める人全員に見える |
-| プロジェクトで使う | プロジェクトのルートで `<admin> setup-project --scope <scope>`(`--scope` は省ける。このプロジェクトだけ書き方を変えるなら `--write`) |
+| プロジェクトで使う | プロジェクトのルートで `<admin> setup-project --scope <scope>`(`--scope` は省ける。このプロジェクトだけ書き方を変えるなら `--write`。`none` で、決めないに戻す) |
 | アイコンを置く・消す | `<admin> launcher`、`<admin> launcher --remove` |
 
 - `wiki-config` と `wiki-rules` は、その wiki を使う全員に効き、今の中身と丸ごと入れ替わる。残す分も書く。`--yes` のときは、見せたときに出た `--mark <印>` も付ける(その間にほかの人が変えていれば、止まる。`conflict` なら、もう一度見せるところから行う)。文章は人が言ったとおりにし、足したり言い換えたりした所は、人に見せて確かめる。「管理者だけ」と出て断られたら、そのまま人に伝えて終わる。

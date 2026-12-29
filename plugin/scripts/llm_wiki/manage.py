@@ -13,7 +13,7 @@ from . import custom, pages, setup
 from .check import WHY_MAX, check_local, check_text
 from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
 from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
-from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, is_page, open_to_all, run_git, ssh_env, wiki_key
+from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, is_page, open_to_all, run_git, ssh_env, wiki_key
 from .save import waiting_drafts
 
 MAX_DESCRIPTION = 200
@@ -230,6 +230,15 @@ def added(before: list[str], after: list[str]) -> list[str]:
     return [u for u in after if wiki_key(u) not in map(wiki_key, before)]
 
 
+def refuse_another_name(person: dict, url: str) -> None:
+    """履歴が書き直されて止まっている wiki を、別の書き方の URL で足させない。新しい wiki として取り込むと、人が何も見ないまま、新しい履歴に替わる。"""
+    halted = [repo for repo in map(Repo, person.get("wikis") or []) if repo.key != wiki_key(url) and repo.rewritten()]
+    tip = head_of(url) if halted else ""
+    for repo in halted if tip else ():
+        if tip in (repo.rewritten(), head_of(repo.url)):
+            raise WikiError(f"{url} は、もう登録してある {repo.url} と同じリポジトリ。main の履歴が書き直されて止まっているので、別の URL では足せない。人が、ブラウザで開いた設定の画面で、新しい履歴に合わせるか、外すかを決める", state="rewritten")
+
+
 def register(url: str, user: str = "") -> dict:
     """wiki を使えるようにする。つながらなければ、何も書かない。返すのは、登録した URL と、空かどうかと、ためてあった書き込みがどうなるか。"""
     url, person = check_url(url, trusted=True), setup.load_person(repair=True)
@@ -241,6 +250,7 @@ def register(url: str, user: str = "") -> dict:
     if not user:
         raise WikiError("GitHub のユーザー名が分かりません。名前の欄に書いてください", state="no_user")
     empty, before = reach(url), person.get("wikis") or []
+    refuse_another_name(person, url)
 
     def write(dry_run: bool = False) -> dict:
         return setup.set_up_person(user, url, "", email, dry_run=dry_run)
@@ -256,38 +266,57 @@ def unfinished(repo: Repo) -> tuple[list[dict], list[dict]]:
     return changes, [d for d in waiting_drafts(repo) if d.get("id") not in taken]
 
 
-def remove(person: dict, url: str, erase: bool = False, seen: str = "", yes: bool = False) -> dict:
-    """wiki を、この PC の登録から外す。リポジトリには触らない。通信もしない。
+def remove(person: dict, url: str, erase: bool = False, seen: str = "", yes: bool = False, by_hand: bool = False) -> dict:
+    """wiki を、この PC の登録から外す。リポジトリには触らない。
 
     まだ公開していない分か書きかけが残っていれば、erase でない限り、手元に残す(もう一度足せば、続きから出せる)。残っていなければ、手元の写しも消す。
-    seen は、人に見せた、残っている分の印。その後に変わっていれば、何もせずに止まる。返すのは、残っている数(left)・印(seen)・外すとどうなるか(told)・消せなかったもの(stuck)。
+    写しを消して足し直すと、履歴が書き直されていても気付けない。だから、書き直されて止まっている wiki を外せるのは、人が画面で押したとき(by_hand)だけ。コマンドからは、先につないで確かめ、確かめられなければ写しを残す。
+    seen は、人に見せた時の印。その後に、残っている分か設定が変わっていれば、何もせずに止まる。返すのは、残っている数(left)・印(seen)・外すとどうなるか(told)・消せなかったもの(stuck)。
     """
     mine = setup.registered(person, url)
     repo = Repo(mine or check_url(url, trusted=True))
     if mine is None and not repo.state_file.exists():  # 外した後に残した分を、後から消すときは、登録が無くてもよい
         raise WikiError("登録していない wiki なので、外すものが無い", state="errors")
     with ExitStack() as locks:
-        if yes and repo.dir.exists():
+        if (yes or not by_hand) and repo.dir.exists():
             locks.enter_context(repo.lock(timeout=20))
             locks.enter_context(drafts_lock(repo))
+        unsure = bool(not by_hand and repo.exists() and repo.sync(shared=False))
+        if repo.rewritten() and not by_hand:
+            raise WikiError(f"wiki の {REWRITTEN}。外すのも、コマンドからはできない。人が、ブラウザで開いた設定の画面で、新しい履歴に合わせるか、外すかを決める", state="rewritten")
         changes, drafts = unfinished(repo)
         left = len(changes) + len(drafts)
-        mark = hashlib.sha256(json.dumps([c["id"] for c in changes] + [[d.get("id"), d.get("updated")] for d in drafts]).encode()).hexdigest()[:16]
+        chosen = setup.settings_mark(person)
+        mark = hashlib.sha256(json.dumps([chosen, repo.rewritten(), [c["id"] for c in changes], [[d.get("id"), d.get("updated")] for d in drafts]]).encode()).hexdigest()[:16]
         if yes and seen and seen != mark:
-            raise WikiError("見せた後に、この PC に残っている書き込みが変わった。何も変えていない。もう一度、中身を見て決めてもらう", state="conflict")
+            raise WikiError("見せた後に、この PC に残っている書き込みか、設定か、wiki の様子が変わった。何も変えていない。もう一度、中身を見て決めてもらう", state="conflict")
+        goes = erase or not left
         told = [f"この PC に、{'、'.join([*([f'まだ公開していない書き込みが {len(changes)} 件({some_of(map(names_of, changes))})'] if changes else []), *([f'書きかけの下書きが {len(drafts)} 件'] if drafts else [])])}ある。"
                 + ("それも消す。公開はされない" if erase else "外すと公開されないが、手元には残る。もう一度足せば、続きから出せる")] if left else []
+        if repo.rewritten():
+            told.append("main の履歴が書き直されて、止まっている。" + ("外すと" if goes else "残っている分も消すと") + "、この PC に残っている前の分のページも消え、もう一度足したときは、新しい履歴を使う"
+                        + ("" if goes else "(残しておけば、もう一度足しても、止まったまま)"))
+        if yes and goes and not unsure:
+            _forget_opened(repo.key)
         if mine:
             before = setup.settings_of(person)
-            after, _, kept = setup.save_settings({}, dry_run=not yes, without=mine)
+            after, _, kept = setup.save_settings({}, mark=chosen, dry_run=not yes, without=mine)
             changed = [new["path"] for old, new in zip(before["folders"], after["folders"]) if {**old, "path": ""} != {**new, "path": ""}]
             told += [*([f"いつもの wiki が、{after['wikis'][0]} に替わる"] if after["wikis"] and before["wikis"][0] == mine else []),
                      *([f"この wiki を使うことにしていたフォルダを、「使わない」にする: {'、'.join(changed)}"] if changed else []),
                      *(["使う wiki が無くなるので、「AI が自分から使う所」を元に戻し、PC 全体で使うための案内も消す"] if before["everywhere"] and not after["everywhere"] else []), *kept]
-        stuck = repo.erase() if yes and repo.dir.exists() and (erase or not left) else []
-    told += [*([] if left and not erase else ["この PC にある写しも消す"]), *([f"消せなかったものがある(ほかのプログラムが使っている): {'、'.join(stuck)}。害は無い。気になれば、後で人が `~/.llm-wiki/{repo.dir.name}/` を消す"] if stuck else []),
+        stuck = repo.erase(copy=not unsure) if yes and repo.dir.exists() and goes else []
+    told += [*(["この PC にある写しも消す"] if goes and not unsure else []),
+             *([f"最新を取り込めず、main の履歴が書き直されていないかを確かめられないので、この PC にある写しは残す。取り込めるときに、もう一度 `remove-wiki --wiki {repo.url}` を行うと消える"] if goes and unsure else []),
+             *([f"消せなかったものがある(ほかのプログラムが使っている): {'、'.join(stuck)}。害は無い。気になれば、後で人が `~/.llm-wiki/{repo.dir.name}/` を消す"] if stuck else []),
              "リポジトリは、そのまま残る。プロジェクトの設定がこの wiki を指していれば、そこでは、読むだけになる"]
     return {"wiki": repo.url, "left": left, "seen": mark, "told": told, "stuck": stuck}
+
+
+def _forget_opened(key: str) -> None:
+    """閲覧の画面が、登録する前に開いた wiki として覚えていれば、忘れさせる。覚えていると、消した写しを、裏で作り直す。"""
+    from .browse import wikis
+    wikis.forget(key)
 
 
 def rewritten_of(repo: Repo) -> dict | None:
