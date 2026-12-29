@@ -253,7 +253,7 @@ class Wiki:
         return self.library
 
     def everything(self) -> bytes:
-        """一覧・案内図・素早い切り替えに使う、全ページ分。"""
+        """一覧・グラフ・素早い切り替えに使う、全ページ分。"""
         library = self.now()
         if self._all is None or self._all[0] is not library:
             session = library.session
@@ -281,7 +281,7 @@ class Wiki:
         return {"ready": ready, "rows": related.around(path, changed, top), "said": views.mentions(library, said), "says": views.mentions(library, says, path)}
 
     def ties(self, kind: str) -> dict:
-        """案内図に足す、リンクのほかの線。"""
+        """グラフに足す、リンクのほかの線。"""
         _, library, related, _ = self._relations()
         if kind not in ("topic", "mention", "evidence", "tag"):
             raise WikiError(f"線の種類が違います: {kind}", state="errors")

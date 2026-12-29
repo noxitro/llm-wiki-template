@@ -100,7 +100,7 @@ function stop(error) {
   };
   const how = HOW[error.kind];
   frame = null;
-  fill(app, h('main', { id: 'main', class: 'alone', tabindex: -1 }, h('h1', null, icon('here'), 'LLM Wiki'), h('div', { class: 'empty', role: 'alert' }, h('p', { class: 'empty-title' }, error.message), how?.map(t => h('p', null, t)),
+  fill(app, h('main', { id: 'main', class: 'alone', tabindex: -1 }, h('h1', null, icon('map'), 'LLM Wiki'), h('div', { class: 'empty', role: 'alert' }, h('p', { class: 'empty-title' }, error.message), how?.map(t => h('p', null, t)),
     ['locked', 'stopped'].includes(error.kind) ? [h('p', null, `開くには、${DOOR}の「LLM Wiki」を使うか、端末で次を動かします。`), h('pre', { class: 'record' }, h('code', null, AGAIN_BY))] : null,
     error.kind === 'none' ? h('p', null, h('a', { class: 'button', href: '/app/settings.html' }, '設定の画面を開く')) : null,
     error.detail ? h('pre', { class: 'record' }, h('code', null, error.detail)) : null, others(error.id),
@@ -280,7 +280,7 @@ async function open(id, signal) {
     if (state.step === 'ready') break;
     if (n === 2) {  // すぐ終わるときは、出さない
       frame = null;
-      fill(app, h('main', { id: 'main', class: 'alone' }, h('h1', null, icon('here'), id), note, bar));
+      fill(app, h('main', { id: 'main', class: 'alone' }, h('h1', null, icon('map'), id), note, bar));
     }
     note.textContent = `${STEPS[state.step] ?? '開いています'}…${state.total ? ` ${number(state.done)} / ${number(state.total)}` : ''}`;
     if (state.total) Object.assign(bar, { max: state.total, value: state.done });
@@ -386,7 +386,7 @@ function names() {
   right.setAttribute('aria-expanded', !el.classList.contains('no-aside'));
 }
 
-/** 右の柱を横に置けるかを決め、目次や絞り込みを、柱の先頭か、本文の前に移す。表は幅がほしいので、よほど広いときだけ。案内図は、選んだページの説明を見比べるものなので、早めに横に置く。 */
+/** 右の柱を横に置けるかを決め、目次や絞り込みを、柱の先頭か、本文の前に移す。表は幅がほしいので、よほど広いときだけ。グラフは、選んだページの説明を見比べるものなので、早めに横に置く。 */
 function settle() {
   if (!frame || !shown) return;
   const { guide, aside } = shown;
@@ -405,13 +405,14 @@ function settle() {
 }
 addEventListener('settle', settle);
 
-/** 上の帯の住所。どの段も押せる。 */
+/** 上の帯の、いまの場所。どの段も押せる。 */
 function address({ verb = '', name = '' }, made) {
   const parts = [];
   if (['page', 'folder', 'scope'].includes(verb) && name) {
     const steps = name.split('/');
     const last = verb === 'page' ? steps.length - 1 : steps.length;
-    parts.push(plate(steps[0]), ...steps.slice(1, last).map((s, i) => h('a', { href: to(`folder/${steps.slice(0, i + 2).join('/')}`) }, s)));
+    if (wiki.many || last === 1) parts.push(plate(steps[0]));
+    parts.push(...steps.slice(1, last).map((s, i) => h('a', { href: to(`folder/${steps.slice(0, i + 2).join('/')}`) }, s)));
   }
   if (verb && !(verb === 'scope' || verb === 'folder')) parts.push(h('span', { class: 'now', 'aria-current': 'page' }, bare(made.title)));
   fill(frame.where, parts.length ? h('ol', null, parts.map(p => h('li', null, p))) : null);
@@ -427,7 +428,7 @@ function notices() {
   if (state?.failed) lines.push([state.failed]);
   if (state?.problem) lines.push([state.problem, 'いま見えているのは、この PC にある分です。']);
   if (wiki.heading) lines.push([wiki.heading]);
-  if (site.moved) lines.push([`いつもの番地(127.0.0.1:${site.moved})を、ほかのアプリが使っているので、別の番地で開きました。しおりと表示の設定は、いつもの番地に戻ると、また出ます。`]);
+  if (site.moved) lines.push([`いつもの場所(127.0.0.1:${site.moved})を、ほかのアプリが使っているので、別の場所で開きました。しおりと表示の設定は、いつもの場所に戻ると、また出ます。`]);
   const quiet = [];
   if (waited.size) quiet.push([waited.size === 1 ? `「${bare([...waited.values()][0].title)}」が変わりました。` : `${number(waited.size)} ページが変わりました。`, button('反映する', reflect)]);
   else if (state?.version && state.version !== wiki.version && chosen('fresh') === 'off') quiet.push(['新しい変更があります。', button('反映する', reflect)]);

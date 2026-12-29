@@ -16,7 +16,7 @@ from llm_wiki import repo as repo_module, setup
 from llm_wiki.browse import find, history, markup, process, query, views, wikis
 from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library, Page
-from llm_wiki.browse.related import Related, _starts, together
+from llm_wiki.browse.related import Related, _starts, plain, together
 from llm_wiki.browse.wikis import Shelf, places
 from llm_wiki.common import WikiError, parse_time
 from llm_wiki.repo import Busy, Repo, Tree
@@ -425,6 +425,10 @@ class PageTest(_Seen):
         path = "wiki/common/build/static-link.md"
         self.assertFalse(_starts("0.21 秒かかる", 2), "数の途中からは始まらない")
         self.assertTrue(_starts("約 21 秒かかる", 2))
+        for word in ("30 秒", "120ms", "強制終了", "上書き", "開き直す", "見つからない", "レビュー", "zip", "TLS"):
+            self.assertTrue(plain(word), f"{word} は、どのページのことか分からないので、言及とみなさない")
+        for word in ("LNK2019", "MoltenVK", "静的リンク", "影が欠ける", "3DS", "x64", "vk_layout"):
+            self.assertFalse(plain(word), word)
         self.assertEqual([other for other, _, _ in related.said_by(path)], ["wiki/render/shader/shadow-gap.md"], "題名が、リンクになっていない形で書いてある")
         rows = related.around(path, together(self.library.repo, self.library.tree.commit, self.library), 10)
         self.assertTrue(rows)

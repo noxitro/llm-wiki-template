@@ -151,12 +151,16 @@ def home() -> Path:
 
 def read_json(path: Path) -> Any:
     """無ければ None。読めなければ WikiError。"""
-    try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, RecursionError) as e:  # RecursionError は、深すぎる入れ子
-        raise WikiError(f"{path} を読めない: {e}") from e
+    for left in range(24, -1, -1):
+        try:
+            return json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError) as e:  # RecursionError は、深すぎる入れ子
+            if not isinstance(e, PermissionError) or not left:
+                raise WikiError(f"{path} を読めない: {e}") from e
+            time.sleep(0.02)  # Windows では、ほかのプロセスが置き換えている一瞬だけ、読めない
+    raise AssertionError
 
 
 def patiently(action: Callable[[], Any]) -> None:

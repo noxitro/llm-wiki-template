@@ -7,6 +7,7 @@ import shutil
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from helpers import MARK, WikiTest, World, evidence, git, page, section, swapped
@@ -457,6 +458,26 @@ class FolderTest(WikiTest):
                 t.join()
             self.assertEqual(got[3:], ["ok"] * 4)
             self.assertEqual({r["path"][-1] for r in settings.show()["folders"]} & set("abcd"), set("abcd"))
+
+    def test_reading_while_the_file_is_replaced(self) -> None:
+        """Windows では、ほかのプロセスが置き換えている一瞬だけ、読むのを断られる。少し待って読み直す。"""
+        path, real, tries = self.a.home / "some.json", Path.read_text, []
+        common.write_json(path, {"n": 1})
+
+        def busy(times: int):
+            def read(this: Path, *args, **kwargs) -> str:
+                tries.append(this)
+                if len(tries) <= times:
+                    raise PermissionError(13, "Permission denied")
+                return real(this, *args, **kwargs)
+            return read
+        with mock.patch.object(Path, "read_text", busy(3)), mock.patch("time.sleep"):
+            self.assertEqual(common.read_json(path), {"n": 1})
+        self.assertEqual(len(tries), 4)
+        tries.clear()
+        with mock.patch.object(Path, "read_text", busy(1000)), mock.patch("time.sleep"), self.assertRaises(common.WikiError) as caught:
+            common.read_json(path)  # ずっと読めないなら、理由を言って止まる
+        self.assertIsInstance(caught.exception.__cause__, PermissionError)
 
     def test_back_to_the_usual_keeps_the_folder_in_use(self) -> None:
         self.add("--folder", str(self.a.project.parent), "--off")
