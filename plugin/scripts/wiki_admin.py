@@ -261,6 +261,8 @@ def _own(args: argparse.Namespace, repo: Repo, tree: Tree, person: dict, notes: 
     accept = getattr(args, "accept", "")
     if accept and args.file:
         raise WikiError("--file と --accept は、別々に使う")
+    if accept == "latest" and not words:  # 自動の実行では、決まりがあるかを先に調べずに動かす
+        return "\n".join([*head, "", "この wiki だけの決まりは無いので、認めるものも無い"])
     if accept:
         if not words or accept not in (custom.mark(words), "latest"):
             raise WikiError("見せたときから、決まりが変わっている。もう一度 `wiki-rules` で見せて、人に確かめる" if words else "この wiki だけの決まりは無いので、認めるものも無い")
@@ -292,10 +294,12 @@ def _own(args: argparse.Namespace, repo: Repo, tree: Tree, person: dict, notes: 
     if not args.yes:
         return "\n".join([*head, "この wiki を使う全員に効く。" + ("" if new else "中身が空なので、ファイルを消す。"), "", *changes, "", DRY])
     done = _publish(repo, person, notes, {"op": "own", "path": name, "text": new, "before": now_text})
-    # 書いた本人は、いま見せたものを認めたことになる
+    # 書いた本人は、いま見せたものを認めたことになる。ただし、見せていない分(ほかの人が書いた決まりや種類)が残っているなら、それも見てから認めてもらう
     mine = custom.words_of(custom.rules_in(tree) if name == WIKI_CONFIG else text, after)
-    if mine:
+    if mine and custom.accepted(person, repo.url, words):
         setup.accept_words(repo.url, custom.mark(mine))
+    elif mine:
+        notes.append("この wiki には、まだこの人に見せていない決まりがある。`wiki-rules` で全文を見せて、人に確かめてもらう")
     return done
 
 

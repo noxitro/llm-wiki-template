@@ -357,9 +357,10 @@ OKF より狭くしている所もあります。`title`・`description`・`stat
 
 重なったページを 1 つにまとめるのは、この見直しのときと、人がページを指して頼んだときだけです。ふだんの作業の中で、AI が自分からまとめることはありません。残す方はスクリプトが決め、`common/` にある方、確定している方、確かめた人の多い方、先に書かれた方の順に見ます。別々の scope のページは、似ていてもまとめません。置き場所(`common/` か scope のフォルダか)が違っていたページも、見直しで移します。
 
-定期的に動かすかどうか、どこで動かすかは、使う側で決めてください。GitHub Actions で動かす見本が [examples/wiki-maintain.yml](examples/wiki-maintain.yml) にあります。**非公開で、書ける人を絞った、別のリポジトリに置いてください。**
+定期的に動かすかどうか、どこで動かすかは、使う側で決めてください。GitHub Actions で動かす見本が [examples/wiki-maintain.yml](examples/wiki-maintain.yml) にあります。週に 1 回、先に機械で点検し、見直すページがあるときだけ AI を動かします(1 回 10 件、使う金額の上限つき)。**非公開で、書ける人を絞ったリポジトリに置いてください。**
 
-- ページのリポジトリには置きません。大勢が直接 push できるので、そこに鍵を使うワークフローを置くと、だれでも書き換えて鍵を使えてしまいます。
+- 書けるのが自分だけなら、ページのリポジトリにそのまま置けます。ほかの人も push できるなら、別のリポジトリに置きます。ページのリポジトリに置くと、だれでもワークフローを書き換えて、鍵を使えてしまいます。
+- `wiki.rules.md` や足した種類があるなら、その中身は、人の確認なしに、見直す AI への指示になります。push できる人を絞っておいてください。
 - 公開のリポジトリには置きません。実行の記録に、ページの名前と直した内容が出ます。このリポジトリの fork も公開になるので、そこにも置きません。
 
 ## 根拠を消す
@@ -374,7 +375,9 @@ OKF より狭くしている所もあります。`title`・`description`・`stat
 | GitHub Copilot CLI | `copilot plugin update llm-wiki` |
 | 管理者の設定で配ったもの | `autoUpdate` を付けていれば自動で届く([まとめて入れる](#組織でまとめて入れる管理する人向け)) |
 
-ページの形が変わる更新があったとき、古い版のプラグインは、読めますが、更新するまで書けません。
+ページの形が変わる更新があったとき、古い版のプラグインは、読めますが、更新するまで書けません。ページのリポジトリの番号(`wiki/index.md` の `x-llm-wiki-format`)は、新しい版で scope・`wiki.config.json`・`wiki.rules.md` のどれかを足すか変えたときに上がります。
+
+1.2 までの版で書いたページには、1.3 で無くなった種類(`Recipe`・`QA`)や、見出しの無いものがあり、点検のエラーになります(読むのと探すのは、そのままできます)。`wiki-lint` で見直すと、AI が種類を選び直し、見出しを付けます。
 
 ## 決まりや設定を変える
 
@@ -388,7 +391,7 @@ OKF より狭くしている所もあります。`title`・`description`・`stat
 
 | 設定 | 意味 |
 | --- | --- |
-| `types` | ページの種類と、その説明(`about`)、必ず書く見出し(`headings`)。書いた順に、上から当てはめる |
+| `types` | ページの種類と、その説明(`about`)、必ず書く見出し(`headings`)。上から順に見て、最初に当てはまったものを選ぶ |
 | `confirm_by` | 確かめた記録を、だれの分から数えるか(`other`・`self`)。[ページの状態](#ページの状態)を参照 |
 | `min_verifications` | 確定に要る、確かめた記録の数(1 以上)。変えると、公開済みのページの状態も、読むときに決め直される |
 | `valid_days` | 確かめてから要再確認になるまでの日数。短くすると、公開済みのページにも効く |
@@ -407,7 +410,7 @@ OKF より狭くしている所もあります。`title`・`description`・`stat
 
 | ファイル | 中身 |
 | --- | --- |
-| `wiki.config.json` | 上の表のうち、変えたい設定だけ。変えられるのは `types`・`confirm_by`・`min_verifications`・`valid_days`・`max_page_lines`・`max_contradictions`・`max_evidence_chars`・`max_tags`・`max_keywords`・`similar_threshold`・`maintain_items`・`maintain_samples`・`maintain_recheck_days`。`types` は種類ごとに重なり、`null` で外せる |
+| `wiki.config.json` | 上の表のうち、変えたい設定だけ。変えられるのは `types`・`confirm_by`・`min_verifications`・`valid_days`・`max_page_lines`・`max_contradictions`・`max_evidence_chars`・`max_tags`・`max_keywords`・`similar_threshold`・`maintain_items`・`maintain_samples`・`maintain_recheck_days`。`types` は種類ごとに重なり、足した種類は既定の種類より先に当てはめられ、`null` で外せる |
 | `wiki.rules.md` | AI に守らせたい決まり(「この作業では、このページを先に見る」など)。プラグインの決まりの後ろに足される。8,000 文字まで |
 
 ```json

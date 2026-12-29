@@ -77,6 +77,8 @@ class Session:
             self.config, self._unsure = custom.config_in(self._tree, self.config), ""
             self._rules = custom.rules_in(self._tree)
             self._words = custom.words_of(self._rules, self.config)
+            if not custom.accepted(self.person, self.url, self._words):  # 見出しも、AI が読む文章になる
+                self.config = {**self.config, "unseen": [*custom.own_types(self.config)]}
         except Unreadable as e:  # 読むのは、プラグインの設定で続ける。書くのは止める
             self._unsure = str(e)
 

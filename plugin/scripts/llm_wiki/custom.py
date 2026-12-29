@@ -23,7 +23,7 @@ _known: dict[str, str] = {}
 
 
 def overlay(config: dict, text: str) -> tuple[dict, list[str]]:
-    """プラグインの設定に重ねた設定と、使えない所。types は種類ごとに重ね、null の種類は外す。"""
+    """プラグインの設定に重ねた設定と、使えない所。types は種類ごとに重ね、足した種類は既定の前に置き、null の種類は外す。"""
     base = config.get("base", config)
     if len(text.encode("utf-8", "replace")) > MAX_CONFIG_BYTES:
         return config, [f"大きすぎる({MAX_CONFIG_BYTES // 1024} KB まで)"]
@@ -38,7 +38,9 @@ def overlay(config: dict, text: str) -> tuple[dict, list[str]]:
         return config, [f"`{one_line(unknown[0])[:40]}` は、wiki ごとには変えられない(変えられるのは {'、'.join(KEYS)})"]
     merged = {**base, **given}
     if isinstance(given.get("types"), dict):
-        merged["types"] = {k: v for k, v in {**base["types"], **given["types"]}.items() if v is not None}
+        # 上から当てはめるので、足した種類を先に置く(既定の最後は「どれにも当てはまらなければ、これ」)
+        added = {k: v for k, v in given["types"].items() if k not in base["types"]}
+        merged["types"] = {k: v for k, v in {**added, **base["types"], **given["types"]}.items() if v is not None}
     wrong = config_problems(merged)
     return (config, wrong) if wrong else ({**merged, "base": base}, [])
 
@@ -73,10 +75,15 @@ def rules_in(tree: Tree) -> str:
     return (_read(tree, WIKI_RULES, "この wiki の決まりを確かめられない。") or "").replace("\r\n", "\n").strip()
 
 
+def own_types(config: dict) -> dict[str, dict]:
+    """この wiki で足すか変えた種類。"""
+    before = config.get("base", config)["types"]
+    return {k: v for k, v in config["types"].items() if v != before.get(k)}
+
+
 def words_of(rules: str, config: dict) -> str:
     """AI が指示として読む、この wiki だけの文章の全部(決まりと、足すか変えた種類の説明)。人に見せて、認めてもらう単位。"""
-    before = config.get("base", config)["types"]
-    kinds = [f"- 種類 `{k}`: {v['about']}(見出し: {'、'.join(v['headings']) or '自由'})" for k, v in config["types"].items() if v != before.get(k)]
+    kinds = [f"- 種類 `{k}`: {v['about']}(見出し: {'、'.join(v['headings']) or '自由'})" for k, v in own_types(config).items()]
     return "\n\n".join(filter(None, [rules, "\n".join(kinds)]))
 
 

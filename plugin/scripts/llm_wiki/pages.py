@@ -353,7 +353,7 @@ def own_check_counts(doc: Doc, at: datetime, session: str, config: dict) -> bool
         return False
     info = doc.get("generated")
     wrote_in = text_of(info.get(X_SESSION)) if isinstance(info, dict) else ""
-    return at > written and session != wrote_in if session and wrote_in else at - written >= ANOTHER_WORK
+    return at >= written and session != wrote_in if session and wrote_in else at - written >= ANOTHER_WORK
 
 
 def confirmed(doc: Doc, config: dict) -> dict[str, datetime]:

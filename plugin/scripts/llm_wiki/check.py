@@ -364,7 +364,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     kind = text_of(doc.get("type"))
     if not kind:
         return [*out, Finding(WARN, where, "type が無いので、ページとして扱わない")]
-    if kind not in config["types"]:
+    if kind not in config["types"] and text_of(doc.get("status")) != "deprecated":  # 移した後の案内だけのページは、種類が使われなくなっても残る
         error(f"type「{kind}」は一覧に無い(使えるのは {' / '.join(config['types'])})")
 
     title, description = text_of(doc.get("title")), text_of(doc.get("description"))
@@ -412,7 +412,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     if "\n" in when or len(when) > RECHECK_MAX:
         error(f"recheck_when は、{RECHECK_MAX} 文字までの 1 行で書く")
     out += _check_sources(where, doc, exists)
-    out += _check_headings(where, doc, config["types"].get(kind))
+    out += _check_headings(where, doc, config["types"].get(kind), kind in config.get("unseen", ()))
     out += _check_body(where, doc, title, config)
     out += _check_links(where, path, doc.body, exists)
     return out
@@ -502,12 +502,14 @@ def _check_sources(where: str, doc: Doc, exists: Callable[[str], bool]) -> list[
     return out
 
 
-def _check_headings(where: str, doc: Doc, rule: dict | None) -> list[Finding]:
-    """種類ごとに、必ず書く見出しがあり、その下が空でないか。ほかの見出しを足すのは自由。"""
+def _check_headings(where: str, doc: Doc, rule: dict | None, unseen: bool) -> list[Finding]:
+    """種類ごとに、必ず書く見出しがあり、その下が空でないか。ほかの見出しを足すのは自由。unseen: 人がまだ見ていない決まりの見出しなので、中身を出さない。"""
     found, wanted = pages.sections(doc.body), rule["headings"] if rule else []
     kind = text_of(doc.get("type"))
     missing = [h for h in wanted if h not in found]
     empty = [h for h in wanted if h in found and not found[h]]
+    if unseen and (missing or empty):
+        return [Finding(ERROR, where, f"{kind} に要る見出しが無いか、その下が空(見出しは、人がこの wiki の決まりを確かめた後に出る)")]
     return [*([Finding(ERROR, where, f"{kind} に要る見出しが無い: {'、'.join(f'`## {h}`' for h in missing)}。分かっていないことは、推測で埋めずに「分かっていない」と書く")] if missing else []),
             *([Finding(ERROR, where, f"見出しの下が空: {'、'.join(f'`## {h}`' for h in empty)}")] if empty else [])]
 

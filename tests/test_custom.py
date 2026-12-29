@@ -67,6 +67,25 @@ class ConfirmTest(WikiTest):
         self.assertNotIn('"two"', text)  # 番号そのものは残さない
         self.assertEqual(self.a.wiki("lint").count("ERROR"), 0)
 
+    def test_both_can_wait_for_the_same_submit(self) -> None:
+        """書いた分と確かめた分を、まとめて出しても、確かめた記録が残る。"""
+        a = self.world.pc("carol", submit="manual")
+        a.work = "one"
+        a.approve(a.save(evidence("w"), page("common/late", title="後で出す話", keywords="late", body="**要点**: 要る。[^w]")))
+        a.now, a.work = "2026-12-24T10:00:00Z", "two"
+        a.save(evidence("again", body="> build\nok"), section("verify", "common/late", base=a.base("common/late"), evidence="again"))
+        a.now = "2026-12-25T10:00:00Z"
+        a.wiki("submit")
+        text = self.world.read("wiki/common/late.md")
+        self.assertIn('status: "stable"', text)
+        self.assertTrue([f for f in self.world.files() if "/again-" in f])
+
+    def test_a_page_can_move_after_the_condition_changed(self) -> None:
+        self.again("2026-12-22T11:00:00Z", "two")
+        self.world.seed({CONFIG: "{}"})
+        self.assertState(self.a.save(section("move", "common/build/foo", base=self.a.base("common/build/foo"), to="common/moved/foo")), "published")
+        self.assertIn('status: "draft"', self.world.read("wiki/common/moved/foo.md"))
+
     def test_without_the_mark_a_day_must_pass(self) -> None:
         self.assertIn("書いたのと同じ作業", self.again("2026-12-23T09:59:00Z", ""))
         self.assertState(self.again("2026-12-23T10:01:00Z", ""), "published")
@@ -90,6 +109,36 @@ class RecheckTest(WikiTest):
         a.write(section("page", "common/build/foo", base=a.base("common/build/foo"), recheck_when=""))
         self.assertNotIn("recheck-when", self.world.read("wiki/common/build/foo.md"))
         self.assertState(a.save(evidence("b", body="> x\ny"), page("common/x", title="別の話", keywords="zzz", body="**要点**: 要る。[^b]", recheck_when="あ" * 201)), "errors")
+
+
+    def test_checking_again_before_the_end_of_the_term(self) -> None:
+        """きっかけの出来事が起きたら、期限の前でも、確かめ直した記録が残る。"""
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        a.write(evidence(), page(recheck_when="foo 4.0 が出たとき"))
+
+        def check(now: str, name: str) -> str:
+            b.now = now
+            base = b.base("common/build/foo")
+            return b.save(evidence(name, body=f"> build\n{name}"), section("verify", "common/build/foo", base=base, evidence=name), section("seen", "common/build/foo", base=base))
+        self.assertState(check("2026-12-22T11:00:00Z", "one"), "published")
+        self.assertIn("足さない", check("2026-12-22T12:00:00Z", "two"))
+        b.now = "2027-02-28T10:00:00Z"
+        self.assertIn("確かめ直すきっかけ", b.wiki("maintain"))
+        self.assertState(check("2027-02-28T10:00:00Z", "three"), "published")
+        self.assertIn('stale_after: "2027-08', self.world.read("wiki/common/build/foo.md"))
+        self.assertNotIn("確かめ直すきっかけ", b.wiki("maintain"))
+
+    def test_what_an_older_version_left_can_go_out(self) -> None:
+        a = self.world.pc("alice", submit="manual")
+        self.world.pc("bob").write(evidence(), page())
+        a.approve(a.save(section("page", "common/build/foo", base=a.base("common/build/foo"), description="直した説明。")))
+        for path in (a.repo.dir / "outbox").glob("*.json"):  # 前の版には、この項目が無い
+            change = json.loads(path.read_text(encoding="utf-8"))
+            for op in change["ops"]:
+                op["base"].pop("recheck_when")
+            path.write_text(json.dumps(change), encoding="utf-8")
+        a.wiki("submit")
+        self.assertIn("直した説明。", self.world.read("common/build/foo"))
 
 
 class OwnTest(WikiTest):
@@ -118,6 +167,31 @@ class OwnTest(WikiTest):
         self.assertIn("`## 影響`", self.assertState(self.a.save(evidence(), page(type="Incident")), "errors"))
         # 足した種類の説明も、AI への指示になる
         self.assertState(self.b.wiki("guide", "ingest"), "rules_changed")
+
+    def test_words_nobody_showed_stay_unaccepted(self) -> None:
+        """設定か決まりの片方を書いただけで、見せていないもう片方まで認めたことにしない。"""
+        self.world.seed({RULES: "- 見せていない決まり。\n"})
+        self.b.admin("wiki-config", "--file", self.file('{"valid_days": 90}'), "--yes")
+        self.assertNotIn("見せていない決まり", self.b.wiki("guide", "query"))
+        self.world.seed({RULES: "", CONFIG: json.dumps({"types": {"Finding": {"about": "見せていない説明", "headings": ["見せていない見出し"]}}})})
+        self.b.admin("wiki-rules", "--file", self.file("- 自分の決まり。"), "--yes")
+        self.assertState(self.b.wiki("guide", "ingest"), "rules_changed")
+        self.world.seed({"wiki/common/x.md": "---\ntype: Finding\n---\n# x\n"})
+        self.assertNotIn("見せていない", self.b.wiki("lint"))
+        self.assertIn("決まりを確かめた後に出る", self.b.wiki("lint"))
+
+    def test_a_new_type_comes_before_the_usual_ones(self) -> None:
+        got, _ = custom.overlay(common.load_config(), json.dumps({"types": {"Trap": {"about": "変えた", "headings": []}, "Incident": {"about": "起きた障害", "headings": []}}}))
+        self.assertEqual([*got["types"]], ["Incident", "Trap", "Decision", "Playbook", "Finding"])
+
+    def test_the_number_goes_up_with_the_first_change(self) -> None:
+        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("x-llm-wiki-format: 2", "x-llm-wiki-format: 1")})
+        self.a.admin("wiki-rules", "--file", self.file("- 決まり。"), "--yes")
+        self.assertIn("x-llm-wiki-format: 2", self.world.read("wiki/index.md"))
+
+    def test_accepting_nothing_is_fine(self) -> None:
+        self.assertIn("認めるものも無い", self.a.admin("wiki-rules", "--accept", "latest", "--yes"))
+        self.assertEqual(self.a.code, 0)
 
     def test_wrong_settings_do_not_get_in(self) -> None:
         for bad in ('{"push_attempts": 1}', '{"valid_days": 0}', "[]", "{", '{"types": {"x": {"about": "a", "headings": []}}}', '{"types": {"Finding": {"about": "a", "headings": ["## x"]}}}',

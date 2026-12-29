@@ -178,7 +178,7 @@ export const to = (place = '', params = {}, at = '') => `/${encodeURIComponent(w
 export const headingId = name => `h-${name}`;
 export const pageUrl = (path, at = '', params = {}) => path.startsWith('raw/') ? to(path) : to(`page/${path}`, params, at && headingId(at));
 
-/** GitHub にあるページの、チームのだれでも開ける URL。GitHub に無い wiki では空。 */
+/** GitHub にあるページの、ほかの人にも渡せる URL。GitHub に無い wiki では空。 */
 export const github = path => /^github\.[^/]+\/[^/]+\/[^/]+$/.test(wiki.key) ? `https://${wiki.key}/blob/HEAD/wiki/${encoded(path)}.md` : '';
 
 /** 検索の書き方で、項目に値を付ける。書き方の記号として読まれる値(空白、括弧、`-legacy`、`/W4/`、`line:1`)は、引用符で囲む。 */

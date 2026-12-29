@@ -15,7 +15,7 @@ from typing import Iterable
 
 from . import pages
 from .check import Refusal, merge_problem
-from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED,
+from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, FORMAT, HIDDEN_RE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED,
                      X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, parse_time, resource_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, Unreadable, run_git
@@ -326,7 +326,7 @@ class Applier:
         current = snapshot(doc, path, self.tree)
         text = pages.one_sentence_per_line(pages.rewrite_links(op["text"], path, self.tree.__contains__, follow=self._live)) if op.get("text") is not None else base["text"]
         mine = {**base, **op["fields"], "text": text}
-        merged = {name: _merge_value(base[name], current[name], mine[name], path) for name in (*TEXT_FIELDS, "valid_days")}
+        merged = {name: _merge_value(base.get(name, ""), current[name], mine.get(name, ""), path) for name in (*TEXT_FIELDS, "valid_days")}  # 前の版が残した分には、後から足した項目が無い
         merged["text"] = merge_text(base["text"], current["text"], text, self.tree.repo.dir)
         if merged["text"] is None:
             raise Conflict("text", path)
@@ -374,12 +374,14 @@ class Applier:
         at = max(self.saved_at, written) if written and written <= self.now + CLOCK_SKEW else self.saved_at
         mark = self.change.get("session") or ""
         if self.change["user"].lower() in pages.authors_of(doc) and not pages.own_check_counts(doc, at, mark, self.config):
-            why = "書いたのと同じ作業の中なので、確かめた記録は足さない。後の別の作業で確かめたときに足す" if self.config["confirm_by"] == "self" else \
+            why = "書いたのと同じ作業の中か、別の作業だと確かめられないので、確かめた記録は足さない。後の別の作業で確かめたときに足す" if self.config["confirm_by"] == "self" else \
                 "今の文章を書いた本人なので、確かめた記録は足さない(見直しの作業なら、代わりに seen を渡す)"
             self.outcome.notes.append(f"{short(path)}: {why}")
             return
         status, stale_after = pages.expected_status(doc, self.config)
-        if status == "stable" and not pages.is_stale(stale_after, self.now):
+        last = max(pages.counted(doc, self.config), default=None)
+        happened = doc.get(X_RECHECK_WHEN) and last and at - last >= pages.ANOTHER_WORK  # きっかけの出来事が起きて、期限の前に確かめ直した分
+        if status == "stable" and not pages.is_stale(stale_after, self.now) and not happened:
             self.outcome.notes.append(f"{short(path)}: すでに確定していて期限内なので、足さない")
             return
         event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {})}
@@ -391,7 +393,9 @@ class Applier:
         doc = self._open(op)
         if target in self.tree:
             raise Conflict("exists", target)
-        self._write(target, Doc(doc.fields, pages.rewrite_links(doc.body, target, self.tree.__contains__, old_source=path), doc.raw))
+        moved = Doc(doc.fields, pages.rewrite_links(doc.body, target, self.tree.__contains__, old_source=path), doc.raw)
+        pages.settle(moved, self.config)  # 確定の条件が後から変わっていると、書いてある状態が、今の決まりに合わない
+        self._write(target, moved)
         self._guide(path, doc, target, text_of(doc.get("title")))
 
     def _retire(self, op: dict) -> None:
@@ -455,6 +459,17 @@ class Applier:
             doc.body = doc.body.rstrip("\n") + f"\n* [{name}]({name}/) - {op['description']}\n"
         self.tree.write(index, doc.render())
         self.outcome.touched += [op["path"], index]
+        self._renumber()
+
+    def _renumber(self) -> None:
+        """管理の操作のついでに、ページの形の番号を今の版に上げる(古い版が、今の決まりを知らずに書かないように)。"""
+        index = f"{BUNDLE}/{INDEX}"
+        doc = load(self.tree, index)
+        if doc is not None and isinstance(doc.get(X_FORMAT), int) and doc.get(X_FORMAT) < FORMAT:
+            doc.set(X_FORMAT, FORMAT)
+            self.tree.write(index, doc.render())
+            self.outcome.touched.append(index)
+            self.outcome.notes.append(f"ページの形の番号を {FORMAT} に上げた。古い版のプラグインからは、更新するまで書けなくなる(読むのは続けられる)")
 
     def _own(self, op: dict) -> None:
         """この wiki だけの設定か決まりを、まるごと書き換える(text が None なら消す)。見せたときから変わっていれば止まる。"""
@@ -465,6 +480,7 @@ class Applier:
             raise Conflict("text", path)
         self.tree.remove(path) if op["text"] is None else self.tree.write(path, op["text"])
         self.outcome.touched.append(path)
+        self._renumber()
 
     def _init(self, op: dict) -> None:
         for path, text in op["files"].items():
@@ -511,7 +527,7 @@ def text_mark(doc: Doc) -> str:
     日時で比べると、自分のまだ公開していない書き込みの上に重ねた操作が、当て直すたびに「変わった」とみなされる。
     """
     title = text_of(doc.get("title"))
-    parts = [*(text_of(doc.get(key)) for key in TEXT_FIELDS.values()), pages.clean_text(doc.body, title)]
+    parts = [*(text_of(doc.get(key)) for key in TEXT_FIELDS.values() if key != X_RECHECK_WHEN or doc.get(key)), pages.clean_text(doc.body, title)]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8", "replace")).hexdigest()[:16]
 
 

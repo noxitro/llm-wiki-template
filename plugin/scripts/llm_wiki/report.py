@@ -281,7 +281,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     collect((p, alike_to(p), merge(p)) for p in oldest(earlier))
     waiting = [p for p in oldest(live) if live[p]["status"] == "draft" and (written := parse_time(live[p]["updated"])) and now - written > recheck]
     collect((p, "下書きのまま、だれも確かめていない", check(p, "確かめて verify。確かめられなければ seen")) for p in waiting)
-    collect((p, "確かめ直すきっかけが書いてある", "show で recheck_when を読み、もう起きたかを確かめる(版の一覧などを見る)。起きていれば、確かめ直して verify か page。まだなら seen")
+    collect((p, "確かめ直すきっかけが書いてある", "show で recheck_when を読み、もう起きたかを確かめる(版の一覧などを見る)。起きていれば、確かめ直して、合っていれば verify と seen、違っていれば page。まだなら seen")
             for p in oldest(live) if live[p]["recheck_when"] and (written := parse_time(live[p]["updated"])) and now - written > recheck)
     # 「見た」印を付けられず、片付くまで挙がり続けるので、最後にする
     collect(((p, "ページの形になっていない(探しても出ない)", "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable if p not in reasons), skip_seen=False)
