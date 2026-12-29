@@ -62,7 +62,7 @@ def broken(path: Path) -> str:
             raise
         return str(e)
     fits = isinstance(data, dict) and all(isinstance(data.get(k) or "", str) for k in ("user", "email", "submit", "wiki", "write")) and isinstance(data.get("wikis") or [], list) \
-        and isinstance(data.get("rules") or {}, dict) and data.get("write") in (None, "", *WRITES) and isinstance(data.get("everywhere") or False, bool) \
+        and data.get("write") in (None, "", *WRITES) and isinstance(data.get("everywhere") or False, bool) \
         and isinstance(data.get("folders") or [], list) and all(map(_folder_fits, data.get("folders") or []))
     return "" if fits and all(isinstance(u, str) for u in data.get("wikis") or []) else f"{path} の形が違う"
 
@@ -126,13 +126,6 @@ def set_up_person(user: str, url: str, submit: str, email: str = "", default: bo
                 patiently(lambda: os.replace(person_file(), person_backup()))
             write_json(person_file(), person)
         return person
-
-
-def accept_words(url: str, mark: str) -> None:
-    """この wiki だけの決まりのうち、この人が見て認めた版を残す。"""
-    with _alone():
-        person = load_person()
-        write_json(person_file(), {**person, "rules": {**(person.get("rules") or {}), wiki_key(url): mark}})
 
 
 def named_wiki(person: dict, name: str) -> str:

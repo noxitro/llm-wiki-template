@@ -28,9 +28,9 @@ BUNDLE = "wiki"
 RAW = "raw"
 COMMON = "common"
 INDEX = "index.md"
-# その wiki だけの設定と決まり。バンドルの外に置く(ページではないので)
+# `rules` ブランチに置く、その wiki だけの決まり(custom.py)。確定の条件と、方針のフォルダ
 WIKI_CONFIG = "wiki.config.json"
-WIKI_RULES = "wiki.rules.md"
+POLICY_DIR = "rules"
 RESERVED = ("index.md", "log.md")
 
 EVIDENCE_TYPE = "Evidence"

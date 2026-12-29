@@ -11,12 +11,14 @@ export type WikiSettings = {
   folders: FolderRule[]
   names: Record<string, string>
   mark: string
-  choices: { write: string[][]; everywhere: string[][]; submit: string[][] }
+  choices: { write: string[][]; everywhere: string[][]; submit: string[][]; confirm_by: string[][] }
   told?: string[]
   kept?: string[]
 }
-/** 1 つの wiki の様子。words は、AI が指示として読む、この wiki だけの文章。 */
-export type WikiState = { wiki: string; started: boolean; scopes: string[]; words: string; mark: string; accepted: boolean; waiting: boolean; problem: string; unread?: boolean }
+/** この wiki だけの決まり。policies は、方針のある scope だけ。marks は、書き換えるときに渡す、見ていた中身の印(ファイルごと)。 */
+export type WikiRules = { confirm_by: string; min_verifications: number; policies: Record<string, string>; marks: Record<string, string>; problems: string[] }
+/** 1 つの wiki の様子。rules は、まだ始めていないか、読めなければ null。 */
+export type WikiState = { wiki: string; started: boolean; scopes: string[]; rules: WikiRules | null; waiting: boolean; problem: string; unread?: boolean }
 /** プロジェクトの設定と、書くと変わるファイル。 */
 export type WikiProject = { folder: string; exists: boolean; problem: string; notes: string[]; changed: string[]; foreign: boolean; was?: string; wiki: string; scope: string; write: string }
 /** 変えたい所だけ。 */

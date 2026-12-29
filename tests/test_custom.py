@@ -1,16 +1,15 @@
-"""種類ごとの見出し・確定の条件・確かめ直すきっかけと、その wiki だけの設定と決まり。"""
+"""種類ごとの見出し・確定の条件・確かめ直すきっかけ。"""
 from __future__ import annotations
 
 import json
-import re
 import unittest
 
-from helpers import WikiTest, evidence, git, page, section
-from llm_wiki import common, custom, pages
+from helpers import WikiTest, evidence, page, section
+from llm_wiki import common, pages
 from llm_wiki.frontmatter import Doc
 
 FOUND = "**要点**: bar.lib が要る。[^log]\n\n## 分かったこと\n\nbar.lib が要る。[^log]\n\n## 当てはまる条件\n\nfoo 3.2[^log]"
-CONFIG, RULES = common.WIKI_CONFIG, common.WIKI_RULES
+CONFIG = common.WIKI_CONFIG
 
 
 class HeadingTest(WikiTest):
@@ -47,7 +46,7 @@ class ConfirmTest(WikiTest):
 
     def setUp(self) -> None:
         super().setUp()
-        self.world.seed({CONFIG: json.dumps({"confirm_by": "self"})})
+        self.world.rules({CONFIG: json.dumps({"confirm_by": "self"})})
         self.a = self.world.pc("alice")
         self.a.work = "one"
         self.a.write(evidence(), page())
@@ -55,6 +54,21 @@ class ConfirmTest(WikiTest):
     def again(self, now: str, work: str) -> str:
         self.a.now, self.a.work = now, work
         return self.a.save(evidence("again", body="> build\nok"), section("verify", "common/build/foo", base=self.a.base("common/build/foo"), evidence="again"))
+
+    def test_the_same_person_counts_once(self) -> None:
+        """min_verifications は、記録の数ではなく、確かめた人の数。"""
+        self.world.rules({CONFIG: json.dumps({"confirm_by": "self", "min_verifications": 2})})
+        for now, work in (("2026-12-23T11:00:00Z", "two"), ("2026-12-24T11:00:00Z", "three")):
+            self.assertState(self.again(now, work), "published")
+        text = self.world.read("wiki/common/build/foo.md")
+        self.assertEqual(len(self.world.doc("common/build/foo").get("verified")), 2)
+        self.assertIn('status: "draft"', text)
+        for name in ("ingest", "maintain"):
+            self.assertIn("2 人分の記録が要る", self.a.guide(name))
+        b = self.world.pc("bob")
+        b.now, b.work = "2026-12-25T11:00:00Z", "four"
+        b.save(evidence("other", body="> build\nok"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="other"))
+        self.assertIn('status: "stable"', self.world.read("wiki/common/build/foo.md"))
 
     def test_the_same_work_does_not_count(self) -> None:
         self.assertIn("書いたのと同じ作業", self.again("2026-12-22T11:00:00Z", "one"))
@@ -82,7 +96,7 @@ class ConfirmTest(WikiTest):
 
     def test_a_page_can_move_after_the_condition_changed(self) -> None:
         self.again("2026-12-22T11:00:00Z", "two")
-        self.world.seed({CONFIG: "{}"})
+        self.world.rules({CONFIG: "{}"})
         self.assertState(self.a.save(section("move", "common/build/foo", base=self.a.base("common/build/foo"), to="common/moved/foo")), "published")
         self.assertIn('status: "draft"', self.world.read("wiki/common/moved/foo.md"))
 
@@ -92,7 +106,7 @@ class ConfirmTest(WikiTest):
         self.assertIn('status: "stable"', self.world.read("wiki/common/build/foo.md"))
 
     def test_the_default_still_needs_another_person(self) -> None:
-        self.world.seed({CONFIG: "{}"})
+        self.world.rules({CONFIG: "{}"})
         self.assertIn("書いた本人", self.again("2026-12-24T10:00:00Z", "two"))
 
 
@@ -139,111 +153,6 @@ class RecheckTest(WikiTest):
             path.write_text(json.dumps(change), encoding="utf-8")
         a.wiki("submit")
         self.assertIn("直した説明。", self.world.read("common/build/foo"))
-
-
-class OwnTest(WikiTest):
-    """その wiki だけの設定と決まり。"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.a, self.b = self.world.pc("alice"), self.world.pc("bob")
-
-    def file(self, text: str) -> str:
-        path = self.world.dir / "own.txt"
-        path.write_text(text, encoding="utf-8")
-        return str(path)
-
-    def there(self, name: str) -> bool:
-        return name in git("ls-tree", "--name-only", "main", cwd=self.world.remote).split()
-
-    def test_a_type_is_added_for_this_wiki_only(self) -> None:
-        path = self.file(json.dumps({"types": {"Incident": {"about": "起きた障害", "headings": ["影響"]}, "Finding": None}}))
-        seen = self.a.admin("wiki-config", "--file", path)
-        self.assertIn("まだ何も変えていない", seen)
-        self.assertFalse(self.there(CONFIG))
-        self.assertIn("公開した", self.a.admin("wiki-config", "--file", path, "--yes"))
-        self.assertIn("`Incident`: 起きた障害。見出しは `## 影響`", self.a.guide("ingest"))  # 書いた本人は、もう見ている
-        self.assertNotIn("`Finding`:", self.a.guide("ingest"))
-        self.assertIn("`## 影響`", self.assertState(self.a.save(evidence(), page(type="Incident")), "errors"))
-        # 足した種類の説明も、AI への指示になる
-        self.assertState(self.b.wiki("guide", "ingest"), "rules_changed")
-
-    def test_words_nobody_showed_stay_unaccepted(self) -> None:
-        """設定か決まりの片方を書いただけで、見せていないもう片方まで認めたことにしない。"""
-        self.world.seed({RULES: "- 見せていない決まり。\n"})
-        self.b.admin("wiki-config", "--file", self.file('{"valid_days": 90}'), "--yes")
-        self.assertNotIn("見せていない決まり", self.b.wiki("guide", "query"))
-        self.world.seed({RULES: "", CONFIG: json.dumps({"types": {"Finding": {"about": "見せていない説明", "headings": ["見せていない見出し"]}}})})
-        self.b.admin("wiki-rules", "--file", self.file("- 自分の決まり。"), "--yes")
-        self.assertState(self.b.wiki("guide", "ingest"), "rules_changed")
-        self.world.seed({"wiki/common/x.md": "---\ntype: Finding\n---\n# x\n"})
-        self.assertNotIn("見せていない", self.b.wiki("lint"))
-        self.assertIn("決まりを確かめた後に出る", self.b.wiki("lint"))
-
-    def test_a_new_type_comes_before_the_usual_ones(self) -> None:
-        got, _ = custom.overlay(common.load_config(), json.dumps({"types": {"Trap": {"about": "変えた", "headings": []}, "Incident": {"about": "起きた障害", "headings": []}}}))
-        self.assertEqual([*got["types"]], ["Incident", "Trap", "Decision", "Playbook", "Finding"])
-
-    def test_the_number_goes_up_with_the_first_change(self) -> None:
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("x-llm-wiki-format: 2", "x-llm-wiki-format: 1")})
-        self.a.admin("wiki-rules", "--file", self.file("- 決まり。"), "--yes")
-        self.assertIn("x-llm-wiki-format: 2", self.world.read("wiki/index.md"))
-
-    def test_accepting_nothing_is_fine(self) -> None:
-        self.assertIn("認めるものも無い", self.a.admin("wiki-rules", "--accept", "latest", "--yes"))
-        self.assertEqual(self.a.code, 0)
-
-    def test_wrong_settings_do_not_get_in(self) -> None:
-        for bad in ('{"push_attempts": 1}', '{"valid_days": 0}', "[]", "{", '{"types": {"x": {"about": "a", "headings": []}}}', '{"types": {"Finding": {"about": "a", "headings": ["## x"]}}}',
-                    '{"types": {"Trap": null, "Finding": null, "Decision": null, "Playbook": null}}', '{"confirm_by": "nobody"}'):
-            with self.subTest(bad):
-                self.assertState(self.a.admin("wiki-config", "--file", self.file(bad), "--yes"), "errors")
-
-    def test_broken_settings_pushed_by_hand_are_named_and_not_used(self) -> None:
-        self.world.seed({CONFIG: '{"valid_days": "多め"}'})
-        self.assertRegex(self.a.wiki("lint"), r"wiki\.config\.json.*valid_days")
-        self.a.write(evidence(), page())
-
-    def test_rules_are_used_only_after_the_person_accepts_them(self) -> None:
-        self.assertIn("公開した", self.a.admin("wiki-rules", "--file", self.file("- ビルドの話は common/build を先に見る。"), "--yes"))
-        for name in ("query", "ingest", "maintain", "review"):
-            self.assertIn("common/build を先に見る", self.a.guide(name))
-        for reply in (self.b.wiki("guide", "ingest"), self.b.save(evidence(), page())):
-            self.assertState(reply, "rules_changed")
-        reading = self.b.wiki("guide", "query")
-        self.assertIn("まだこの人に見せていない", reading)
-        self.assertNotIn("common/build を先に見る", reading)
-        self.assertIn("0 ページ", self.b.wiki("list"))  # 読むのは続けられる
-        shown = self.b.admin("wiki-rules")
-        self.assertIn("common/build を先に見る", shown)
-        mark = re.search(r"--accept (\w+)", shown).group(1)
-        self.b.admin("wiki-rules", "--accept", mark)
-        self.assertState(self.b.wiki("guide", "ingest"), "rules_changed")  # --yes を付けるまでは、見せるだけ
-        self.b.admin("wiki-rules", "--accept", mark, "--yes")
-        self.assertIn("common/build を先に見る", self.b.guide("ingest"))
-        self.b.write(evidence(), page())
-        # 中身が変わったら、もう一度。前の印では認められない
-        self.a.admin("wiki-rules", "--file", self.file("- 別の決まり。"), "--yes")
-        self.assertState(self.b.wiki("guide", "ingest"), "rules_changed")
-        self.assertIn("決まりが変わっている", self.b.admin("wiki-rules", "--accept", mark, "--yes"))
-
-    def test_an_empty_file_takes_the_rules_away(self) -> None:
-        self.a.admin("wiki-rules", "--file", self.file("- 決まり。"), "--yes")
-        self.a.admin("wiki-rules", "--file", self.file(""), "--yes")
-        self.assertFalse(self.there(RULES))
-        self.assertIn("今の wiki", self.b.wiki("guide", "ingest"))
-
-    def test_secrets_and_hidden_letters_are_refused(self) -> None:
-        for bad in ("a\u202eb", "x" * (custom.MAX_RULES + 1), "ghp_" + "a1B2" * 9):
-            self.assertState(self.a.admin("wiki-rules", "--file", self.file(bad), "--yes"), "errors")
-
-    def test_settings_for_the_wiki_keep_the_rest(self) -> None:
-        base = common.load_config()
-        got, wrong = custom.overlay(base, '{"valid_days": 30}')
-        self.assertEqual((wrong, got["valid_days"], got["types"]), ([], 30, base["types"]))
-        again, _ = custom.overlay(got, '{"max_tags": 3}')  # 重ね直しても、前の分は残らない
-        self.assertEqual((again["valid_days"], again["max_tags"]), (base["valid_days"], 3))
-        self.assertEqual(set(custom.KEYS) - set(base), set())
 
 
 class DocTest(unittest.TestCase):

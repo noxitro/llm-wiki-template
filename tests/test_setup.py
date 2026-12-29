@@ -9,7 +9,7 @@ from unittest import mock
 
 from helpers import MARK, WikiTest, World, evidence, git, page, section
 from llm_wiki import report, setup
-from llm_wiki.common import WikiError
+from llm_wiki.common import FORMAT, WikiError
 from llm_wiki.repo import Repo
 from test_check import FAKE_KEY
 
@@ -35,14 +35,17 @@ class EmptyTest(WikiTest):
         a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url, "--yes")
         self.assertEqual(json.loads((a.home / ".llm-wiki.json").read_text(encoding="utf-8")), {"user": "alice", "email": NOREPLY, "submit": "auto", "write": "auto", "wikis": [self.world.url]})
         self.assertIn("まだ何も変えていない", a.admin("init-wiki"))
-        a.admin("init-wiki", "--yes")
+        a.admin("init-wiki", "--confirm-by", "self", "--yes")
         self.assertEqual(self.world.files(), ["README.md", "wiki/common/.gitkeep", "wiki/index.md"])
-        self.assertIn("もうある", a.admin("init-wiki", "--yes"))
+        self.assertIn("もうある", a.admin("init-wiki", "--confirm-by", "self", "--yes"))
         self.assertIn("無い", a.admin("setup-project", "--scope", "render", "--yes"))
         self.assertIn("まだ何も変えていない", a.admin("add-scope", "render", "--description", "描画"))
         self.assertIn("公開した", a.admin("add-scope", "render", "--description", "描画", "--yes"))
         self.assertEqual(a.admin("scopes").split(), ["wiki:", self.world.url, "common", "render"])
         self.assertIn("render", self.world.read("wiki/index.md"))
+        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace(f"x-llm-wiki-format: {FORMAT}", "x-llm-wiki-format: 1")})
+        a.admin("add-scope", "net", "--description", "通信", "--yes")
+        self.assertIn(f"x-llm-wiki-format: {FORMAT}", self.world.read("wiki/index.md"), "中身を足すと、ページの形の番号も今のものになる")
         self.assertIn("まだ何も変えていない", a.admin("setup-project", "--scope", "render"))
         self.assertFalse((a.project / ".llm-wiki.json").exists())
         a.admin("setup-project", "--scope", "render", "--yes")
@@ -61,7 +64,7 @@ class EmptyTest(WikiTest):
                 a = world.pc("alice")
                 a.wiki("search", "x")
                 (a.repo.git_dir / name).write_bytes(b"")
-                self.assertIn("公開した", a.admin("init-wiki", "--yes"))
+                self.assertIn("公開した", a.admin("init-wiki", "--confirm-by", "self", "--yes"))
                 self.assertIn("wiki/index.md", world.files())
 
     def test_an_empty_repository_is_explained(self) -> None:
@@ -90,7 +93,7 @@ class EmptyTest(WikiTest):
     def test_refused_first_contents_are_not_sent_at_every_search(self) -> None:
         a = self.world.pc("alice")
         with mock.patch.object(Repo, "push", return_value="! [remote rejected] main -> main (pre-receive hook declined)") as push:
-            self.assertIn("push が通らなかった", a.admin("init-wiki", "--yes"))
+            self.assertIn("push が通らなかった", a.admin("init-wiki", "--confirm-by", "self", "--yes"))
             push.reset_mock()
             self.assertIn("まだ空", a.wiki("search", "x"))
             a.fetch_interval = 20
@@ -129,7 +132,7 @@ class EmptyTest(WikiTest):
                 self.assertIn("先に init-wiki で", self.assertState(a.admin("scopes"), "not_set_up"))
                 self.assertIn("まだ空", self.assertState(a.save(evidence("three"), page("common/three", title="三", keywords="three", body="**要点**: 三。[^three]")), "not_set_up"))
                 self.assertNotIn("もうある", a.admin("init-wiki"))
-                self.assertIn("公開した", a.admin("init-wiki", "--yes"))
+                self.assertIn("公開した", a.admin("init-wiki", "--confirm-by", "self", "--yes"))
                 self.assertIn("wiki/render/two.md", self.world.files())  # 出せずに残っていた分は、最初の中身の後に出る
                 self.assertIn("公開した", a.admin("add-scope", "render", "--description", "描画", "--yes"))  # その分が、フォルダを先に作っていても
                 self.assertIn("](render/)", self.world.read("wiki/index.md"))
@@ -145,7 +148,7 @@ class EmptyTest(WikiTest):
             for args in orders:
                 with self.subTest(files=files, args=args):
                     self.assertIn("先に init-wiki で", self.assertState(a.admin(*args), "not_set_up"))
-        a.admin("init-wiki", "--yes")
+        a.admin("init-wiki", "--confirm-by", "self", "--yes")
         self.assertIn("公開した", a.admin(*orders[-1]))
         self.assertEqual(a.admin("scopes").split()[2:], ["common", "render"])
 
@@ -202,7 +205,7 @@ class SetupTest(WikiTest):
         other = self.other()
         self.assertIn(f"`init-wiki --wiki {other}`", a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", other, "--yes"))
         self.assertIn(f"wiki: {self.world.url}\n最初の中身は、もうある", a.admin("init-wiki"))
-        self.assertIn(f"公開した({other})", a.admin("init-wiki", "--wiki", other, "--yes"))
+        self.assertIn(f"公開した({other})", a.admin("init-wiki", "--wiki", other, "--confirm-by", "self", "--yes"))
 
     def test_what_was_left_is_told_when_the_wiki_is_registered_again(self) -> None:
         a = self.world.pc("alice")
@@ -628,8 +631,8 @@ class PurgeTest(WikiTest):
         self.world.seed({path: None for path in self.world.files()})
         a = self.world.pc("alice")
         with mock.patch.object(Repo, "push", return_value="error: failed to push some refs"):
-            self.assertIn("push が通らなかった", a.admin("init-wiki", "--yes"))
-            self.assertIn("まだ公開できていない", a.admin("init-wiki", "--yes"))
+            self.assertIn("push が通らなかった", a.admin("init-wiki", "--confirm-by", "self", "--yes"))
+            self.assertIn("まだ公開できていない", a.admin("init-wiki", "--confirm-by", "self", "--yes"))
             # 上に重ねた分も、一緒に待つ
             self.assertIn("push が通らなかった", a.admin("add-scope", "gpu", "--description", "計算", "--yes"))
             self.assertIn("もうある。ただし、まだ公開できていない", a.admin("add-scope", "gpu", "--description", "計算", "--yes"))

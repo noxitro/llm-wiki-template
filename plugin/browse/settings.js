@@ -79,6 +79,10 @@ const idOf = (kind, name) => `${kind}-${name.replace(/[^\w-]+/g, '-')}`;
 const field = (name, title, hint, props) => h('div', { class: 'item' }, h('label', { for: idOf('in', name) }, title),
   h('input', { type: 'text', id: idOf('in', name), value: typed[name] ?? '', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-describedby': hint ? idOf('what', name) : null, data: { same: `in-${name}` }, on: { input: event => { typed[name] = event.target.value; } }, ...props }),
   hint ? h('p', { class: 'soft', id: idOf('what', name) }, hint) : null);
+/** 選んでから、ボタンで送る欄。 */
+const picker = (name, title, rows, value, pick, hint) => h('div', { class: 'item' }, h('label', { for: idOf('in', name) }, title),
+  h('select', { id: idOf('in', name), required: true, disabled: !!busy, 'aria-describedby': hint ? idOf('what', name) : null, data: { same: `in-${name}` }, on: { change: event => { pick(event.target.value); draw(); } } }, options(rows, value)),
+  hint ? h('p', { class: 'soft', id: idOf('what', name) }, hint) : null);
 const form = (act, ...inside) => h('form', { class: 'lines-form', on: { submit: event => { event.preventDefault(); act(); } } }, inside);
 
 /** 選んだ設定を書いて、結果を画面に出す。ほかの所で変わっていたら、書かずに今の設定を出し直す。 */
@@ -165,8 +169,7 @@ const urlForm = first => form(register,
 
 function oneWiki(url, i) {
   const { state, failed: why } = about.get(url) ?? {};
-  const [init, accept, scope] = ['init', 'accept', 'scope'].map(name => `${name} ${url}`);
-  const waiting = state?.started && !state.accepted;
+  const [init, scope] = ['init', 'scope'].map(name => `${name} ${url}`);
   return h('li', null,
     h('p', { class: 'place' }, label(url), now.wikis.length > 1 && !i ? h('span', { class: 'soft' }, 'いつもの wiki') : null),
     !state && !why ? h('p', { class: 'soft' }, '様子を確かめています…') : null,
@@ -174,14 +177,11 @@ function oneWiki(url, i) {
     state?.problem ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, `最新を取り込めないので、手元の分で見せています(${state.problem})。`)) : null,
     why || state?.problem ? h('p', null, h('button', { type: 'button', class: 'small', data: { same: `again ${url}` }, on: { click: () => { about.set(url, {}); draw(); look(url); } } }, 'もう一度確かめる')) : null,
     state && !state.started ? [h('p', null, 'このリポジトリは、まだ空です。最初の中身(目次と、common のフォルダ)を入れると、書き始められます。'),
-      h('p', null, button(init, '最初の中身を入れる', '入れています…', () => act(init, url, { do: 'init' }, '最初の中身を入れました。')))] : null,
+      form(() => act(init, url, { do: 'init', confirm_by: typed[init] ?? '' }, '最初の中身を入れました。'),
+        picker(init, CONFIRM, [...(typed[init] ? [] : [['', '選んでください']]), ...now.choices.confirm_by], typed[init] ?? '', value => { typed[init] = value; }, confirmHint(typed[init]) ?? '書いたばかりのページは「下書き」です。どうなったら「確定」にするかを決めます(後から変えられます)。'),
+        button(init, '最初の中身を入れる', '入れています…'))] : null,
     trouble(init),
     state?.waiting ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, '最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。続くときは、このリポジトリに書き込む権限があるかを確かめてください。')) : null,
-    waiting ? [h('p', null, 'この wiki だけの決まりがあります。AI への指示になるので、中身を読んで、使ってよければ押してください。押すまで、AI はこの wiki に書けません。'),
-      h('pre', { class: 'record', tabindex: '0', 'aria-label': `${label(url)} だけの決まり` }, h('code', null, state.words)),
-      h('p', null, button(accept, 'この決まりを使う', '確かめています…', () => act(accept, url, { do: 'accept', mark: state.mark }, 'この決まりを使います。')))] : null,
-    trouble(accept),
-    state?.started && state.words && !waiting ? h('details', null, h('summary', null, 'この wiki だけの決まり(認めてあります)'), h('pre', { class: 'record', tabindex: '0' }, h('code', null, state.words))) : null,
     state?.started ? h('p', { class: 'soft' }, `scope: ${state.scopes.join('、')}`) : null,
     state?.started ? h('details', { open: opened.has(scope), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete'](scope); } } }, h('summary', { data: { same: `open ${scope}` } }, 'scope を足す'),
       h('p', { class: 'soft' }, 'scope は、知見が通じる範囲です。common は、だれにでも当てはまるもの。ほかは、プロジェクトごとに 1 つ足せます(足さずに、common だけでも使えます)。'),
@@ -192,7 +192,72 @@ function oneWiki(url, i) {
         document.getElementById(idOf('in', `name ${url}`))?.focus();
       }),
       field(`name ${url}`, '足す scope の名前', '英小文字・数字・ハイフン。wiki を読める人全員に見えます。', { required: true }), field(`what ${url}`, '説明(1 行)', null, { required: true, maxlength: 200 }),
-      button(scope, 'scope を足す', '足しています…'), trouble(scope))) : null);
+      button(scope, 'scope を足す', '足しています…'), trouble(scope))) : null,
+    state?.rules ? [confirmForm(url, state.rules), policyForm(url, state)] : null);
+}
+
+// ---------------------------------------------------------------------------
+// wiki の決まり(管理者が変え、この wiki を使う全員に効く)
+// ---------------------------------------------------------------------------
+
+const CONFIRM = 'ページが確定になる条件';
+const CONFIG = 'wiki.config.json';
+const confirmHint = value => now.choices.confirm_by.find(([v]) => v === value)?.[2];
+const drafts = {};  // 書きかけの条件と方針。mark は、書き始めたときに見ていた中身の印
+
+function confirmForm(url, rules) {
+  const name = `confirm ${url}`;
+  const mine = drafts[name] ?? rules;
+  const pick = part => { drafts[name] = { confirm_by: mine.confirm_by, min_verifications: mine.min_verifications, mark: drafts[name]?.mark ?? rules.marks[CONFIG] ?? '', ...part }; };  // 印は、選び始めたときのもの
+  const missed = failed[`init ${url}`] && !rules.marks[CONFIG];  // 最初の中身だけが入って、条件を書けていない。今の値と同じものを選んでも、書けるようにする
+  const changed = missed || mine.confirm_by !== rules.confirm_by || mine.min_verifications !== rules.min_verifications;
+  const counts = [...new Set([1, 2, 3, rules.min_verifications])].sort((a, b) => a - b);
+  return form(() => !busy && act(name, url, { do: 'confirm', confirm_by: mine.confirm_by, min_verifications: mine.min_verifications, mark: mine.mark ?? '' }, '確定の条件を変えました。この wiki を使う全員に効きます。').then(done => {  // ほかの操作の間は、送らず、選んだものも捨てない
+    if (done) delete failed[`init ${url}`];  // 最初の中身を入れたときに書けなかった知らせは、もう古い
+    delete drafts[name];  // できなかったときも、今の条件を出し直す
+    draw();
+  }),
+  picker(name, CONFIRM, now.choices.confirm_by, mine.confirm_by, value => pick({ confirm_by: value }), confirmHint(mine.confirm_by)),
+  picker(`count ${url}`, '確定に要る、確かめた人の数', counts.map(n => [String(n), `${n} 人`]), String(mine.min_verifications), value => pick({ min_verifications: Number(value) }), '同じ人が何度確かめても、1 人と数えます。'),
+  changed ? [h('p', { class: 'soft' }, 'この wiki を使う全員に効きます。'), button(name, '確定の条件を変える', '変えています…')] : null, trouble(name));
+}
+
+/** 方針の要点(見出しでない、初めの行)。 */
+const gist = text => text.split('\n').map(line => line.replace(/^[\s>*+-]+/, '')).filter(line => line && !line.startsWith('#')).slice(0, 2).join(' / ');
+
+function policyForm(url, { rules, scopes }) {
+  const name = `policy ${url}`;
+  const written = Object.entries(rules.policies);
+  const scope = scopes.includes(typed[name]) ? typed[name] : written[0]?.[0] ?? 'common';
+  const key = `${name} ${scope}`;
+  const [there, mark] = [rules.policies[scope] ?? '', rules.marks[`rules/${scope}.md`] ?? ''];
+  const mine = drafts[key];
+  const beaten = mine && mine.mark !== mark;  // 書いている間に、ほかの人が変えた。今の中身を見せてから、入れ替えてもらう
+  return [
+    written.length ? [h('p', null, '書くことと書かないこと'), h('ul', null, written.map(([s, text]) => h('li', null, `${s}: ${gist(text)}`)))] : null,
+    rules.problems.map(line => h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, line))),
+    h('details', { open: opened.has(name), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete'](name); } } }, h('summary', { data: { same: `open ${name}` } }, '書くことと書かないことを決める(任意)'),
+      h('p', { class: 'soft' }, '決めなくても使えます。決めると、AI は「書かないこと」に当たる知見を書かなくなります。この wiki を使う全員に効きます。'),
+      form(() => {
+        const sent = drafts[key]?.text ?? there;  // 打っても描き直さないので、送るときの下書きを読む
+        act(name, url, { do: 'policy', name: scope, text: sent, mark: beaten ? mark : drafts[key]?.mark ?? mark }, '保存しました。この wiki を使う全員に効きます。').then(done => {
+          if (!done) return;
+          if ((drafts[key]?.text ?? sent) === sent) delete drafts[key];
+          else drafts[key].mark = about.get(url)?.state?.rules?.marks[`rules/${scope}.md`] ?? '';  // 送った後に打った続きは残す
+          draw();
+        });
+      },
+      scopes.length > 1 ? picker(name, 'どのページのことか', scopes.map(s => [s, s === 'common' ? 'すべてのページ(common)' : `${s} に置くページ`]), scope, value => { typed[name] = value; }) : null,
+      beaten ? [h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, '書いている間に、ほかの人が変えました。今の中身は次のとおりです。保存すると、下の欄の文章と入れ替わります。')),
+        h('pre', { class: 'record', tabindex: '0', 'aria-label': `${scope} の今の中身` }, h('code', null, there || '(消されました)'))] : null,
+      h('div', { class: 'item' }, h('label', { for: idOf('in', key) }, '書くことと、書かないこと'),
+        h('textarea', { id: idOf('in', key), rows: 8, maxlength: 4000, value: mine?.text ?? there, 'aria-describedby': idOf('what', key), data: { same: `in-${key}` }, on: { input: event => {
+          drafts[key] = { mark, ...drafts[key], text: event.target.value };
+          typed[name] = scope;  // ほかの scope に方針が増えても、書いている欄を替えない
+        } } }),
+        h('p', { class: 'soft', id: idOf('what', key) }, '4000 文字まで。全部消して保存すると、方針が無くなります。')),
+      button(name, '保存する', '保存しています…'), trouble(name))),
+  ];
 }
 const opened = new Set();  // 開いてある折り畳み
 

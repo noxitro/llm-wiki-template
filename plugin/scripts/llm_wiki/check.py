@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple
 
 from . import pages
-from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, NOT_READ, RAW, SLUG_RE, STATUSES, WIKI_CONFIG, WIKI_RULES, WINDOWS_RESERVED,
+from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, NOT_READ, POLICY_DIR, RAW, SLUG_RE, STATUSES, WIKI_CONFIG, WINDOWS_RESERVED,
                      X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_RECHECK_WHEN, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
                      one_line, parse_time, path_of_resource, scope_of, short, some_of, visible)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, text_of
@@ -412,7 +412,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     if "\n" in when or len(when) > RECHECK_MAX:
         error(f"recheck_when は、{RECHECK_MAX} 文字までの 1 行で書く")
     out += _check_sources(where, doc, exists)
-    out += _check_headings(where, doc, config["types"].get(kind), kind in config.get("unseen", ()))
+    out += _check_headings(where, doc, config["types"].get(kind))
     out += _check_body(where, doc, title, config)
     out += _check_links(where, path, doc.body, exists)
     return out
@@ -502,14 +502,12 @@ def _check_sources(where: str, doc: Doc, exists: Callable[[str], bool]) -> list[
     return out
 
 
-def _check_headings(where: str, doc: Doc, rule: dict | None, unseen: bool) -> list[Finding]:
-    """種類ごとに、必ず書く見出しがあり、その下が空でないか。ほかの見出しを足すのは自由。unseen: 人がまだ見ていない決まりの見出しなので、中身を出さない。"""
+def _check_headings(where: str, doc: Doc, rule: dict | None) -> list[Finding]:
+    """種類ごとに、必ず書く見出しがあり、その下が空でないか。ほかの見出しを足すのは自由。"""
     found, wanted = pages.sections(doc.body), rule["headings"] if rule else []
     kind = text_of(doc.get("type"))
     missing = [h for h in wanted if h not in found]
     empty = [h for h in wanted if h in found and not found[h]]
-    if unseen and (missing or empty):
-        return [Finding(ERROR, where, f"{kind} に要る見出しが無いか、その下が空(見出しは、人がこの wiki の決まりを確かめた後に出る)")]
     return [*([Finding(ERROR, where, f"{kind} に要る見出しが無い: {'、'.join(f'`## {h}`' for h in missing)}。分かっていないことは、推測で埋めずに「分かっていない」と書く")] if missing else []),
             *([Finding(ERROR, where, f"見出しの下が空: {'、'.join(f'`## {h}`' for h in empty)}")] if empty else [])]
 
@@ -668,8 +666,10 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
             out.append(Finding(ERROR, visible(path), "名前に、表示できない文字がある。管理者が wiki_admin.py purge で消す"))
         elif broken:
             out.append(Finding(ERROR, path, "Windows で作れない名前のファイルがある。管理者が wiki_admin.py purge で消す"))
-        elif path not in ("README.md", WIKI_CONFIG, WIKI_RULES) and parts[0] not in (BUNDLE, ".github"):
-            out.append(Finding(WARN, path, f"ページのリポジトリには README.md・{WIKI_CONFIG}・{WIKI_RULES}・.github/・wiki/ だけを置く"))
+        elif path == WIKI_CONFIG or parts[0] == POLICY_DIR and len(parts) > 1:
+            out.append(Finding(WARN, path, "ここにあっても使っていない。この wiki だけの決まりは、`rules` ブランチに置く(管理者が、設定の画面か wiki_admin.py の wiki-config と wiki-rules で書く)"))
+        elif path != "README.md" and parts[0] not in (BUNDLE, ".github"):
+            out.append(Finding(WARN, path, "このブランチには README.md・.github/・wiki/ だけを置く"))
         elif parts[0] == BUNDLE and not path.endswith(".md") and not parts[-1].startswith("."):
             out.append(Finding(WARN, path, "wiki/ の中に .md でないファイルがある"))
         elif is_evidence(path) and path.endswith(".md") and not pages.EVIDENCE_RESOURCE_RE.match(path[len(BUNDLE):]):

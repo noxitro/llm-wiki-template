@@ -15,23 +15,25 @@ const NOW = {
     write: [['auto', '自動', '聞かずに書く'], ['propose', '提案', '聞いてから書く']],
     everywhere: [['off', 'プロジェクトだけ', ''], ['on', 'PC 全体', '']],
     submit: [['auto', '書き終わるたび', ''], ['manual', '頼んだとき', '']],
+    confirm_by: [['other', '別の人', '別の人が確かめる'], ['self', '別の作業', '本人でもよい']],
   },
 }
 
-/** コマンドの代わり。動かされた引数と、渡された変更を残す。 */
+/** コマンドの代わり。動かされた引数と、渡された変更を残す。answers の関数は、動いている間に呼ぶ。 */
 function python(on: Parameters<Parameters<typeof test>[1]>[1], told: string[] = [], opened = 'ブラウザで開いた: http://127.0.0.1:20000/notes/', answers: Record<string, unknown> = {}) {
   const ran: { argv: readonly string[]; set: unknown }[] = []
   let now = { ...NOW }
   on('session.cwd', () => ({ value: '/work/here' }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     if (e.argv.includes('browse')) {
       ran.push({ argv: e.argv, set: null })
       return { value: { exitCode: 0, stdout: opened, stderr: '' } }
     }
     const set = e.init?.stdin ? JSON.parse(e.init.stdin) : null
     ran.push({ argv: e.argv, set })
-    const answer = answers[set?.do ?? (e.argv.includes('--file') ? '' : 'look')]
+    const given = answers[set?.do ?? (e.argv.includes('--file') ? '' : 'look')]
+    const answer = typeof given === 'function' ? await given() : given
     if (answer) return { value: { exitCode: 0, stdout: typeof answer === 'string' ? answer : JSON.stringify(answer), stderr: '' } }
     if (set?.write && e.argv.includes('--yes')) now = { ...now, write: set.write }
     return { value: { exitCode: 0, stdout: JSON.stringify({ ...now, told: set?.submit ? told : [] }), stderr: '' } }
@@ -89,11 +91,11 @@ test('ためた分が公開されるときは、先に確かめる', async ($, o
 })
 
 const URL = 'https://github.com/example/notes'
-const STATE = { wiki: URL, started: true, scopes: ['common', 'tool'], words: '', mark: '', accepted: true, waiting: false, problem: '' }
+const STATE = { wiki: URL, started: true, scopes: ['common', 'tool'], rules: { confirm_by: 'other', min_verifications: 1, policies: {}, marks: { 'wiki.config.json': 'c1' }, problems: [] }, waiting: false, problem: '' }
 const HERE = { folder: '/work/here', exists: false, problem: '', notes: [], changed: [], foreign: false, wiki: '', scope: '', write: '' }
 
 test('まだ設定していなければ、URL を聞いて、つなぐ', async ($, on) => {
-  const answers: Record<string, unknown> = { look: { ready: false, problem: '', choices: NOW.choices }, register: 'つながらない', wiki: { ...STATE, started: false }, project: HERE, init: STATE }
+  const answers: Record<string, unknown> = { look: { ready: false, problem: '', choices: NOW.choices }, register: 'つながらない', wiki: { ...STATE, started: false, rules: null }, project: HERE, init: STATE }
   const ran = python(on, [], '', answers)
   await $.command.run({ command: 'wiki-settings', args: '' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -104,22 +106,107 @@ test('まだ設定していなければ、URL を聞いて、つなぐ', async (
   answers.register = { ...NOW, wikis: [URL], wiki: URL }
   await ui.press({ key: 'register' })
   expect(await ui.find({ type: 'Text', text: /使えるようになりました/ })).toBeDefined()
+  await ui.select({ key: `init by ${URL}`, value: 'self' })
   await ui.press({ key: `init ${URL}` })
-  expect(ran.at(-1)?.set).toEqual({ do: 'init', wiki: URL })
+  expect(ran.at(-1)?.set).toEqual({ do: 'init', wiki: URL, confirm_by: 'self' })
   expect(await ui.find({ type: 'Text', text: /scope: common、tool/ })).toBeDefined()
   await ui.unmount()
 })
 
-test('決まりは、全文を見せてから認める', async ($, on) => {
-  const waiting = { ...STATE, words: '先に tool を見る', mark: 'w1', accepted: false }
-  const ran = python(on, [], '', { look: { ...NOW, wikis: [URL] }, wiki: waiting, project: HERE, accept: { ...waiting, accepted: true } })
+test('確定の条件は、選んだだけでは書かず、ボタンで書く', async ($, on) => {
+  const after = { ...STATE, rules: { ...STATE.rules, confirm_by: 'self', marks: { 'wiki.config.json': 'c2' } } }
+  const ran = python(on, [], '', { look: { ...NOW, wikis: [URL] }, wiki: STATE, project: HERE, confirm: after })
+  for (const surface of SURFACES) {
+    await $.command.run({ command: 'wiki-settings', args: '' })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'check' })
+    expect(await ui.find({ key: `save confirm ${URL}` })).toBeUndefined()
+    if (surface === 'mobile') await ui.press({ key: `confirm ${URL} self` })
+    else await ui.select({ key: `confirm ${URL}`, value: 'self' })
+    expect(ran.at(-1)?.set).toEqual({ do: 'project', folder: '/work/here' })
+    await ui.press({ key: `save confirm ${URL}` })
+    expect(ran.at(-1)?.set).toEqual({ do: 'confirm', wiki: URL, confirm_by: 'self', min_verifications: 1, mark: 'c1' })
+    expect(await ui.find({ key: `save confirm ${URL}` })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('方針は、畳んだ中で書く。無ければ、何も言わない', async ($, on) => {
+  const answers: Record<string, unknown> = { look: { ...NOW, wikis: [URL] }, wiki: STATE, project: HERE, policy: 'state: conflict\n\nほかの人が変えた' }
+  const ran = python(on, [], '', answers)
+  for (const surface of SURFACES.filter(one => one !== 'mobile')) {
+    answers.wiki = STATE
+    answers.policy = 'state: conflict\n\nほかの人が変えた'
+    await $.command.run({ command: 'wiki-settings', args: '' })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'check' })
+    expect(await ui.find({ type: 'Text', text: /書くことと書かないこと|方針/ })).toBeUndefined()
+    const key = `policy text ${URL} common`
+    expect(await ui.find({ key })).toBeUndefined()
+    await ui.press({ key: `policy ${URL}` })
+    // 書いている間に、ほかの人が変えていたら、今の中身を見せてから、入れ替えてもらう
+    answers.wiki = { ...STATE, rules: { ...STATE.rules, policies: { common: '# 方針\n\n- 先の人の文章' }, marks: { 'rules/common.md': 'p2' } } }
+    await ui.input({ key, text: '- 書かない: 見積もり' })
+    expect(ran.filter(one => (one.set as { do?: string } | null)?.do === 'policy').at(-1)?.set).toEqual({ do: 'policy', wiki: URL, name: 'common', text: '- 書かない: 見積もり', mark: '' })
+    expect(await ui.find({ type: 'Text', text: /ほかの人が変えました.*先の人の文章/s })).toBeDefined()
+    answers.policy = { ...STATE, rules: { ...STATE.rules, policies: { common: '- 書かない: 見積もり' }, marks: { 'rules/common.md': 'p3' } } }
+    await ui.press({ key: `save policy ${URL}` })
+    expect(ran.at(-1)?.set).toEqual({ do: 'policy', wiki: URL, name: 'common', text: '- 書かない: 見積もり', mark: 'p2' })
+    expect(await ui.find({ type: 'Text', text: /書くことと書かないこと\(common\): 書かない: 見積もり/ })).toBeDefined()
+    await ui.press({ key: `policy ${URL}` })
+    await ui.unmount()
+  }
+})
+
+test('携帯のアプリでは、打つ欄が出ないので、方針はブラウザで決めてもらう', async ($, on) => {
+  const written = { ...STATE, rules: { ...STATE.rules, policies: { common: '- 書かない: 見積もり' } } }
+  python(on, [], '', { look: { ...NOW, wikis: [URL] }, wiki: written, project: HERE })
+  await $.command.run({ command: 'wiki-settings', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  await ui.press({ key: 'check' })
+  expect(await ui.find({ key: `policy ${URL}` })).toBeUndefined()
+  expect(await ui.find({ key: `save policy ${URL}` })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /ブラウザの設定で決めます/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /書かない: 見積もり/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('方針を書いている間に、ほかの scope の方針が増えても、書いている欄は替わらない', async ($, on) => {
+  const answers: Record<string, unknown> = { look: { ...NOW, wikis: [URL] }, wiki: STATE, project: HERE, policy: 'state: git_error\n\n出せない' }
+  const ran = python(on, [], '', answers)
   await $.command.run({ command: 'wiki-settings', args: '' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'check' })
-  expect(await ui.find({ type: 'Text', text: /先に tool を見る/ })).toBeDefined()
-  await ui.press({ key: `accept ${URL}` })
-  expect(ran.at(-1)?.set).toEqual({ do: 'accept', wiki: URL, mark: 'w1' })
-  expect(await ui.find({ key: `accept ${URL}` })).toBeUndefined()
+  await ui.press({ key: `policy ${URL}` })
+  answers.wiki = { ...STATE, rules: { ...STATE.rules, policies: { tool: '- 道具の方針' }, marks: { 'rules/tool.md': 't1' } } }
+  await ui.input({ key: `policy text ${URL} common`, text: '- 共通の下書き' })
+  expect(await ui.find({ key: `policy text ${URL} tool` })).toBeUndefined()
+  await ui.press({ key: `save policy ${URL}` })
+  expect(ran.filter(one => (one.set as { do?: string } | null)?.do === 'policy').at(-1)?.set).toEqual({ do: 'policy', wiki: URL, name: 'common', text: '- 共通の下書き', mark: '' })
+  await ui.unmount()
+})
+
+test('方針を保存している間に打った続きは、残る', async ($, on) => {
+  const key = `policy text ${URL} common`
+  const saved = (text: string, mark: string) => ({ ...STATE, rules: { ...STATE.rules, policies: { common: text }, marks: { 'rules/common.md': mark } } })
+  const answers: Record<string, unknown> = { look: { ...NOW, wikis: [URL] }, wiki: STATE, project: HERE }
+  const ran = python(on, [], '', answers)
+  await $.command.run({ command: 'wiki-settings', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'check' })
+  await ui.press({ key: `policy ${URL}` })
+  answers.policy = async () => {
+    await new Promise(done => setTimeout(done, 100))
+    return saved('- 前半', 'p1')
+  }
+  await ui.input({ key, text: '- 前半', kind: 'change' })
+  const saving = ui.press({ key: `save policy ${URL}` })
+  await new Promise(done => setTimeout(done, 30))
+  await Promise.all([saving, ui.input({ key, text: '- 前半と続き', kind: 'change' })])
+  expect(await ui.find({ type: 'Text', text: /ほかの人が変えました/ })).toBeUndefined()
+  answers.policy = saved('- 前半と続き', 'p2')
+  await ui.press({ key: `save policy ${URL}` })
+  expect(ran.at(-1)?.set).toEqual({ do: 'policy', wiki: URL, name: 'common', text: '- 前半と続き', mark: 'p1' })
   await ui.unmount()
 })
 

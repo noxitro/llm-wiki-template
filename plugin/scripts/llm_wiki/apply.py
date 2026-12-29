@@ -471,17 +471,6 @@ class Applier:
             self.outcome.touched.append(index)
             self.outcome.notes.append(f"ページの形の番号を {FORMAT} に上げた。古い版のプラグインからは、更新するまで書けなくなる(読むのは続けられる)")
 
-    def _own(self, op: dict) -> None:
-        """この wiki だけの設定か決まりを、まるごと書き換える(text が None なら消す)。見せたときから変わっていれば止まる。"""
-        path = op["path"]
-        if path in self.tree and self.tree.read(path) is None:
-            raise Unreadable([path])
-        if (self.tree.read(path) if path in self.tree else None) != op["before"]:
-            raise Conflict("text", path)
-        self.tree.remove(path) if op["text"] is None else self.tree.write(path, op["text"])
-        self.outcome.touched.append(path)
-        self._renumber()
-
     def _init(self, op: dict) -> None:
         for path, text in op["files"].items():
             if path not in self.tree:

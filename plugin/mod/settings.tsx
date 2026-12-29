@@ -2,7 +2,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { FolderRule, WikiChange, WikiProject, WikiSettings, WikiState } from '../types'
+import type { FolderRule, WikiChange, WikiProject, WikiRules, WikiSettings, WikiState } from '../types'
 
 const NAME = 'wiki-settings'  // 同じ名前のスキルをプラグインに置くと、登録を断られる
 const TITLE = 'LLM Wiki の設定'
@@ -73,19 +73,20 @@ async function change($: EngineInterface, set: WikiChange, sure = false): Promis
   await update($, asking, () => null)
 }
 
-/** 時間のかかる操作。動いている間は、そう出す。だめなら理由を出す。 */
-async function act($: EngineInterface, doing: string, work: () => Promise<string>): Promise<void> {
+/** 時間のかかる操作。動いている間は、そう出す。だめなら理由を出して、false を返す。 */
+async function act($: EngineInterface, doing: string, work: () => Promise<string>): Promise<boolean> {
   await update($, said, () => doing)
-  let after: string
+  let [after, done] = ['', true]
   try {
     after = await work()
   } catch (error) {
-    after = String((error as Error).message)
+    [after, done] = [String((error as Error).message), false]
   }
   await update($, said, () => after)
+  return done
 }
 
-const UNREAD = { started: false, unread: true, scopes: [], words: '', mark: '', accepted: true, waiting: false }
+const UNREAD = { started: false, unread: true, scopes: [], rules: null, waiting: false }
 
 /** wiki の様子と、いまのフォルダのプロジェクトの設定を確かめる。通信するので、開いたときには動かさない。 */
 async function check($: EngineInterface, wikis: string[]): Promise<void> {
@@ -95,6 +96,10 @@ async function check($: EngineInterface, wikis: string[]): Promise<void> {
   const here = folder ? await ask<WikiProject>($, { do: 'project', folder }).catch(() => null) : null
   await update($, project, () => here && (here.foreign ? { ...here, was: here.wiki, wiki: '', scope: '' } : { ...here, wiki: here.wiki || wikis[0] || '' }))
 }
+
+const CONFIRM = 'ページが確定になる条件'
+/** 方針の要点(見出しでない、初めの行)。 */
+const gist = (text: string): string => text.split('\n').map(line => line.replace(/^[\s>*+-]+/, '')).filter(line => line && !line.startsWith('#')).slice(0, 2).join(' / ')
 
 const begin = ($: EngineInterface) => act($, 'つないでいます…', async () => {
   const { url = '', user = '' } = await read($, typed)
@@ -214,20 +219,79 @@ export const register: Register = on => {
     )
     const here = await $.session.cwd()
     const [found, plan] = [await read($, states), await read($, project)]
+    const words = await read($, typed)
+    const type = (part: Record<string, string>) => update($, typed, all => ({ ...all, ...part }))
+    const hint = (by: string) => now.choices.confirm_by.find(([v]) => v === by)?.[2] ?? ''
+    /** 確定の条件。全員に効くので、選んだだけでは書かない。 */
+    const confirm = (url: string, rules: WikiRules) => {
+      const [by, count] = [words[`by ${url}`] || rules.confirm_by, Number(words[`count ${url}`] || rules.min_verifications)]
+      const counts = [...new Set([1, 2, 3, rules.min_verifications])].sort((a, b) => a - b).map(n => ({ value: String(n), label: `${n} 人` }))
+      const clear = () => type({ [`by ${url}`]: '', [`count ${url}`]: '' })
+      const save = async () => {
+        await alter($, '変えています…', '確定の条件を変えました。この wiki を使う全員に効きます。', { do: 'confirm', wiki: url, confirm_by: by, min_verifications: count, mark: rules.marks['wiki.config.json'] ?? '' })
+        await clear()  // できなかったときも、今の条件を出し直す
+      }
+      return <Box flexDirection="column">
+        {Pick(`confirm ${url}`, CONFIRM, named(now.choices.confirm_by), by, picked => type({ [`by ${url}`]: picked }))}
+        <Text dimColor>{hint(by)}</Text>
+        {Pick(`count ${url}`, '確定に要る、確かめた人の数', counts, String(count), picked => type({ [`count ${url}`]: picked }))}
+        <Text dimColor>同じ人が何度確かめても、1 人と数えます。</Text>
+        {(by !== rules.confirm_by || count !== rules.min_verifications) && <Box gap={2}><Button key={`save confirm ${url}`} onPress={save}>確定の条件を変える(全員に効く)</Button><Button key={`leave confirm ${url}`} onPress={clear}>やめる</Button></Box>}
+      </Box>
+    }
+    /** 書くこと・書かないことの方針。決めないのがふつうなので、畳んでおく。 */
+    const policy = ({ wiki: url, scopes }: WikiState, rules: WikiRules) => {
+      const written = Object.entries(rules.policies)
+      const picked = words[`policy ${url}`] ?? ''
+      const scope = scopes.includes(picked) ? picked : written[0]?.[0] ?? 'common'
+      const [text, seen] = [`policy text ${url} ${scope}`, `policy mark ${url} ${scope}`]
+      const mark = rules.marks[`rules/${scope}.md`] ?? ''
+      const beaten = words[text] !== undefined && words[seen] !== mark  // 書いている間に、ほかの人が変えた
+      const latest = async () => (await read($, states)).find(one => one.wiki === url)?.rules?.marks[`rules/${scope}.md`] ?? ''
+      const typing = async (value: string) => {
+        const from = await latest()  // 保存できた直後の、まだ描き直していない欄からも来る
+        await update($, typed, all => ({ ...all, [`policy ${url}`]: scope, [text]: value, [seen]: all[seen] ?? from }))  // scope も残す(ほかの scope に方針が増えても、書いている欄を替えない)
+      }
+      const save = async (value: string) => {
+        await typing(value)
+        const done = await alter($, '保存しています…', '保存しました。この wiki を使う全員に効きます。', { do: 'policy', wiki: url, name: scope, text: value, mark: beaten ? mark : words[seen] ?? mark })
+        if (!done) return  // 書いた文章を残す
+        const saved = await latest()
+        await update($, typed, all => {
+          if (all[text] !== value) return { ...all, [seen]: saved }  // 送った後に打った続きは残す
+          const { [text]: _text, [seen]: _seen, ...rest } = all
+          return rest
+        })
+      }
+      const bare = e.surface === 'mobile'  // 携帯のアプリには、打つ欄が出ないことがある
+      const open = !bare && words[`open ${url}`] === '1'
+      return <Box flexDirection="column">
+        {written.map(([name, body]) => <Text dimColor>{`書くことと書かないこと(${name}): ${gist(body)}`}</Text>)}
+        {rules.problems.map(line => <Text color="warning">{line}</Text>)}
+        {bare ? <Text dimColor>書くことと書かないこと(任意)は、ブラウザの設定で決めます。</Text>
+          : <Box><Button key={`policy ${url}`} onPress={() => type({ [`open ${url}`]: open ? '' : '1' })}>{open ? '閉じる' : '書くことと書かないことを決める(任意)'}</Button></Box>}
+        {open && <Box flexDirection="column">
+          <Text dimColor>決めなくても使えます。決めると、AI は「書かないこと」に当たる知見を書かなくなります。空にして保存すると、無くなります。</Text>
+          {scopes.length > 1 && Pick(`policy scope ${url}`, 'どのページのことか', scopes.map(name => ({ value: name, label: name === 'common' ? 'すべてのページ(common)' : `${name} に置くページ` })), scope, name => type({ [`policy ${url}`]: name }))}
+          {beaten && <Text color="warning">{`書いている間に、ほかの人が変えました。今の中身は次のとおりです。保存すると、下の文章と入れ替わります。\n${rules.policies[scope] ?? '(消されました)'}`}</Text>}
+          <Input key={text} label="書くことと、書かないこと" rows={6} value={words[text] ?? rules.policies[scope] ?? ''} submitLabel="保存" onInput={typing} onSubmit={save} />
+          <Box><Button key={`save policy ${url}`} onPress={() => save(words[text] ?? rules.policies[scope] ?? '')}>保存する(全員に効く)</Button></Box>
+        </Box>}
+      </Box>
+    }
     const wiki = (one: WikiState) => (
       <Box flexDirection="column">
         <Text>{now.names[one.wiki] ?? one.wiki}</Text>
         {one.problem !== '' && <Text color="warning">{one.unread ? one.problem : `最新を取り込めないので、手元の分で見せています(${one.problem})。`}</Text>}
         {one.waiting && <Text color="warning">最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。</Text>}
         {one.unread ? null : one.started ? <Text dimColor>{`scope: ${one.scopes.join('、')}`}</Text> : <Box flexDirection="column">
-          <Text>このリポジトリは、まだ空です。最初の中身を入れると、書き始められます。</Text>
-          <Box><Button key={`init ${one.wiki}`} onPress={() => alter($, '入れています…', '最初の中身を入れました。', { do: 'init', wiki: one.wiki })}>最初の中身を入れる</Button></Box>
+          <Text>このリポジトリは、まだ空です。確定の条件を選んで、最初の中身を入れると、書き始められます。</Text>
+          {Pick(`init by ${one.wiki}`, CONFIRM, [...(words[`init ${one.wiki}`] ? [] : [{ value: '-', label: '選んでください' }]), ...named(now.choices.confirm_by)], words[`init ${one.wiki}`] || '-', by => type({ [`init ${one.wiki}`]: by === '-' ? '' : by }))}
+          <Text dimColor>{hint(words[`init ${one.wiki}`] ?? '')}</Text>
+          <Box><Button key={`init ${one.wiki}`} onPress={() => alter($, '入れています…', '最初の中身を入れました。', { do: 'init', wiki: one.wiki, confirm_by: words[`init ${one.wiki}`] ?? '' })}>最初の中身を入れる</Button></Box>
         </Box>}
-        {one.started && !one.accepted && <Box flexDirection="column">
-          <Text color="warning">この wiki だけの決まりがあります。AI への指示になるので、中身を読んで、使ってよいかを決めてください。認めるまで、AI はこの wiki に書けません。</Text>
-          <Text>{one.words}</Text>
-          <Box><Button key={`accept ${one.wiki}`} onPress={() => alter($, '確かめています…', 'この決まりを使います。', { do: 'accept', wiki: one.wiki, mark: one.mark })}>この決まりを使う</Button></Box>
-        </Box>}
+        {one.rules && confirm(one.wiki, one.rules)}
+        {one.rules && policy(one, one.rules)}
       </Box>
     )
     const mine = found.find(one => one.wiki === plan?.wiki)

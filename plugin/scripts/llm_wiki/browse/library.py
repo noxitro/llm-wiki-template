@@ -13,6 +13,7 @@ from typing import Callable, Iterable
 
 from .. import pages
 from ..common import BUNDLE, COMMON, INDEX, X_USER, is_evidence, one_line, path_of_resource, reveal, scope_of, short
+from ..custom import KEYS
 from ..frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from ..publish import layers_of
 from ..repo import is_page
@@ -105,7 +106,7 @@ class Library:
         self._link()
         self.states = {p: self._state(page) for p, page in self.pages.items()}
         # 期限は時間がたつだけで切れ、取り寄せられなかった中身は後から届き、読む人の登録も変わるので、読む位置だけからは作らない
-        self.version = hashlib.sha256(json.dumps([self.tree.commit, sorted(self.states.items()), sorted(self.absent), self.heading, session.registered, session.user]).encode()).hexdigest()[:12]
+        self.version = hashlib.sha256(json.dumps([self.tree.commit, sorted(self.states.items()), sorted(self.absent), self.heading, session.registered, session.user, [self.config[k] for k in KEYS]]).encode()).hexdigest()[:12]
 
     def _state(self, page: Page) -> str:
         if page.source is None:
