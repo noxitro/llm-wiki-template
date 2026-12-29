@@ -22,13 +22,15 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import Iterator, NamedTuple
+from typing import Callable, Iterator, NamedTuple
+from urllib.parse import quote
 
-from .. import settings
+from .. import manage, settings
 from ..common import NO_WINDOW, PLUGIN_ROOT, WikiError, home, patiently, read_json, write_json
 from ..repo import Busy, file_lock
 from . import server
@@ -259,8 +261,9 @@ def serve(asked: str) -> None:
         site = _bind(ports, server.load_assets(), shelf.answer)
         usual = ports[0] if ports else site.server_port
         shelf.moved = usual if usual != site.server_port else 0
-        site.failing = shelf.failing
-        site.change = lambda asked: settings.change(asked.get("set"), str(asked.get("mark") or ""), yes=asked.get("yes") is True)
+        cut = threading.Event()
+        site.failing = lambda: shelf.failing() or cut.is_set()
+        site.change = _changing(cut)
         site.open = lambda: _open_from(site)
         state = {"instance": instance, "version": version(), "build": build(), "root": str(PLUGIN_ROOT), "pid": os.getpid(), "port": site.server_port, "usual": usual, "secret": site.secret, "env": _around(site.secret)}
         mine = os.stat(folder() / ALIVE)
@@ -341,11 +344,32 @@ def _launch(url: str) -> bool:
         return False
 
 
-def panel() -> str:
+def panel(folder_there: str = "") -> str:
     """設定の画面を、ほかのアプリの枠の中に出すための URL(開けるのは 1 回だけ)。"""
     patiently(lambda: folder().mkdir(parents=True, exist_ok=True, mode=0o700))
     state = ensure()
-    return f"http://{server.HOST}:{state['port']}{server.PANEL}#ticket={server.make_ticket(state['secret'], 'open', 600)}"
+    return f"http://{server.HOST}:{state['port']}{server.PANEL}#ticket={server.make_ticket(state['secret'], 'open', 600)}{_about(folder_there)}"
+
+
+def _about(place: str) -> str:
+    """設定の画面の「プロジェクトで使う」に、初めから入れておくフォルダ。"""
+    return f"&folder={quote(place, safe='')}" if place else ""
+
+
+def _changing(cut: threading.Event) -> Callable[[dict], dict]:
+    """設定の画面から頼まれたことを行う。wiki につながらなかったら cut を立てる(環境を直して開き直したとき、古い環境のサーバーを使い続けないように)。"""
+    def change(asked: dict) -> dict:
+        try:
+            got = settings.handle(asked)
+        except manage.Unreachable:
+            cut.set()
+            raise
+        if asked.get("do") == "wiki" and got["problem"]:
+            cut.set()
+        elif asked.get("do") in ("register", "wiki"):
+            cut.clear()
+        return got
+    return change
 
 
 def _open_from(site: server.Server) -> dict:
@@ -360,7 +384,7 @@ def _opened(state: dict) -> int:
     return pong.opened if pong else 0
 
 
-def show(path: str, browser: bool = True) -> str:
+def show(path: str, browser: bool = True, project: str = "") -> str:
     """サーバーを用意して、path(`/<wiki>/page/…`)をブラウザで開く。返すのは、人と AI に見せる文。"""
     patiently(lambda: folder().mkdir(parents=True, exist_ok=True, mode=0o700))
     state = ensure()
@@ -368,7 +392,7 @@ def show(path: str, browser: bool = True) -> str:
     place = f"http://{server.HOST}:{state['port']}{path}"
 
     def ticketed(seconds: int) -> str:
-        return f"{place}#ticket={server.make_ticket(state['secret'], 'open', seconds)}"
+        return f"{place}#ticket={server.make_ticket(state['secret'], 'open', seconds)}{_about(project)}"
 
     where = _screenless()
     if where:

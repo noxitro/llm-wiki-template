@@ -613,7 +613,7 @@ def check_evidence(path: str, text: str, config: dict, now: datetime, published:
 def check_index(text: str | None) -> list[Finding]:
     where = f"{BUNDLE}/{INDEX}"
     if text is None:
-        return [Finding(ERROR, where, "wiki/index.md が無い(セットアップの init-wiki で作る)")]
+        return [Finding(ERROR, where, "wiki/index.md が無い(設定の画面か init-wiki で作る)")]
     try:
         doc = Doc.parse(text)
     except YamlError as e:
@@ -731,4 +731,4 @@ def scope_problem(path: str, scopes: list[str]) -> str | None:
     scope = scope_of(path)
     if scope in scopes:
         return None
-    return f"scope のフォルダ「{scope}」が無い(今あるのは {', '.join(scopes) or 'なし'})。増やせるのはセットアップの add-scope だけ"
+    return f"scope のフォルダ「{scope}」が無い(今あるのは {', '.join(scopes) or 'なし'})。増やせるのは、人が設定の画面か add-scope で足したときだけ"

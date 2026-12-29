@@ -248,4 +248,4 @@ def hint() -> str:
         where = [called for path, called in places() if _ours(path)]
     if where:
         return f"次からは、{'か'.join(where)}の「{NAME}」で開ける(AI を使わない)"
-    return f"次からは、端末で `{command()}` を動かしても開ける(AI を使わない)。ダブルクリックで開くアイコンも、wiki-setup スキルの `launcher` で置ける"
+    return f"次からは、端末で `{command()}` を動かしても開ける(AI を使わない)。ダブルクリックで開くアイコンも、設定の画面で置ける"

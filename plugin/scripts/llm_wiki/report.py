@@ -230,10 +230,10 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
 
     def fix(path: str, message: str) -> str:
         if "wiki_admin.py purge" in message:
-            return "人に伝える(消せるのは、wiki-setup スキルの purge)"
+            return "人に伝える(消せるのは、wiki-manage スキルの purge)"
         misplaced = check_page_path(path, config)
         if misplaced and path in unreadable:  # 名前のために page も、中身のために move も retire もできない
-            return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-setup スキルの purge)"
+            return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-manage スキルの purge)"
         return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
 
     def alike_to(path: str) -> str:

@@ -267,7 +267,7 @@ class SetupTest(WikiTest):
                 file.write_text(bad, encoding="utf-8")
                 self.assertRegex(a.wiki("search", "x"), "作り直す|bad_url")
                 told = a.admin("setup-project", "--scope", "render", "--wiki", self.world.url, "--yes")
-                self.assertRegex(told, r"- \.llm-wiki\.json: (今の中身は使えないので、作り直す|wiki と scope と)")
+                self.assertRegex(told, r"- \.llm-wiki\.json: (今の中身は使えないので、作り直す|wiki・scope・書き方だけ)")
                 self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {"wiki": self.world.url, "scope": "render"})
 
     def test_setting_up_a_project_again_keeps_or_tells(self) -> None:

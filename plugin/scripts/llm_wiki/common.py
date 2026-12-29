@@ -302,6 +302,11 @@ def reveal(text: str) -> str:
     return HIDDEN_RE.sub(lambda m: visible(m.group()), text)
 
 
+def one_plain_line(text: str) -> bool:
+    """欄に打たれた 1 行として扱えるか(全角の空白は通す)。"""
+    return not HIDDEN_RE.search(text) and not re.search("[\t\n\u2028\u2029]", text)
+
+
 def resource_of(path: str) -> str:
     """リポジトリのパスを、バンドルのルートからのパスにする(`/common/build/foo.md`)。"""
     return path[len(BUNDLE):]

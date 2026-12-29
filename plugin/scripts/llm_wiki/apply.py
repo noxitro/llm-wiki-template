@@ -444,7 +444,7 @@ class Applier:
         doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
         self._write(op["path"], doc)
 
-    # -- セットアップと後始末(wiki_admin.py からだけ)
+    # -- 使い始めと後始末(wiki_admin.py と設定の画面からだけ)
 
     def _scope(self, op: dict) -> None:
         name, index = op["name"], f"{BUNDLE}/{INDEX}"

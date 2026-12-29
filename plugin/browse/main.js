@@ -96,12 +96,13 @@ function stop(error) {
     locked: ['サーバーが入れ替わったか、別のブラウザで開いた画面です。もう一度開くと、使えます。'],
     stopped: ['しばらく使わないと、自分で止まります。もう一度開くと、使えます。'],
     failed: ['ネットワークにつながっているかと、このリポジトリを読む権限があるかを確かめてください。GitHub なら、端末で gh auth login と gh auth setup-git を動かすと、直ることがあります。'],
-    none: ['AI に「wiki の設定をして」と頼むと、使い始められます。設定が済んだら、もう一度開いてください。'],
+    none: ['設定の画面で、使う wiki を決めると、読めるようになります。'],
   };
   const how = HOW[error.kind];
   frame = null;
   fill(app, h('main', { id: 'main', class: 'alone', tabindex: -1 }, h('h1', null, icon('here'), 'LLM Wiki'), h('div', { class: 'empty', role: 'alert' }, h('p', { class: 'empty-title' }, error.message), how?.map(t => h('p', null, t)),
     ['locked', 'stopped'].includes(error.kind) ? [h('p', null, `開くには、${DOOR}の「LLM Wiki」を使うか、端末で次を動かします。`), h('pre', { class: 'record' }, h('code', null, AGAIN_BY))] : null,
+    error.kind === 'none' ? h('p', null, h('a', { class: 'button', href: '/app/settings.html' }, '設定の画面を開く')) : null,
     error.detail ? h('pre', { class: 'record' }, h('code', null, error.detail)) : null, others(error.id),
     h('button', { type: 'button', on: { click: () => location.reload() } }, '読み直す'))));
   if (!(error instanceof Problem)) console.error(error);

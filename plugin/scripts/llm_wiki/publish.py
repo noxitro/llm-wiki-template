@@ -35,7 +35,7 @@ LAYERS = "Wiki-Layers"
 _CHANGE_ID = r"[0-9]{14}-[0-9a-z]{8,12}"
 _BASE_RE = re.compile(r"^(u?)([0-9a-f]{40}(?:[0-9a-f]{24})?)((?:\+" + _CHANGE_ID + ")*)$")
 OUTDATED = "プラグインが古いので、この wiki には書けない。人に、プラグインの更新を頼む"
-EMPTY = "wiki がまだ空。先に、人が wiki-setup スキルで最初の中身を作る"
+EMPTY = "wiki がまだ空。先に、人が wiki-manage スキルで最初の中身を作る"
 NOT_FETCHED = "この PC には、wiki の中身をまだ取り込めていない(空なのかどうかは分からない)。つながるときに、もう一度動かす"
 
 
