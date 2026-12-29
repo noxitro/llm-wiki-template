@@ -345,7 +345,12 @@ def status(session: Session) -> str:
         f"まだ出していない書き込み: {len(waiting)} 件" + ("(登録していないので、出さずに残してある。要らなければ `discard <番号>` で消す)" if waiting and not session.registered else ""),
         *(f"- {(c.get('draft') or {}).get('id') or c['id']}: {names_of(c)}" for c in waiting),
     ]
-    return "\n".join([*lines, "", *left_behind(session, 0)]).rstrip()
+    return "\n".join([*lines, *_old_guides(session), "", *left_behind(session, 0)]).rstrip()
+
+
+def _old_guides(session: Session) -> list[str]:
+    old = setup.old_guides(session.person)
+    return [f"- PC 全体で使うための案内が、前の版のまま({'、'.join(old)})。人に 1 行で伝え、頼まれたら `wiki-setup` スキルで置き直す(`wiki_admin.py settings --everywhere on --yes`)"] if old else []
 
 
 CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記録を付けたとき", "self": "書いたときとは別の作業で、確かめた記録を付けたとき(書いた本人でもよい)"}
@@ -354,7 +359,7 @@ GUIDES = {"query": ("query",), "ingest": ("ingest", "schema"), "review": ("revie
 
 WRITES = {"auto": "自動。書いてよいかは聞かない。中身に迷った所だけを、下書きの前に聞く", "ask": "頼まれたときだけ書く",
           "propose": "提案。新しいページは、先に聞かずに下書きを `save` に渡す。人に選んでもらうよう `state: ask` が返るので、中身に迷った所も、そこで一緒に聞く"}
-ASKED = "人に頼まれた。「頼まれて書くとき」の手順で進める"
+ASKED = "人に頼まれた。資料や作業を渡されたなら「頼まれて書くとき」、まとめる・決着させるなら `guide maintain`、直す・記録を足すなら「手順」の 2 から"
 
 
 def guide(session: Session, name: str, asked: bool = False) -> str:
@@ -385,7 +390,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     scopes, mark = "、".join(f"`{s}/`" for s in allowed), new_mark()
     live = [
         "# 今の wiki", "",
-        *([f"- 書き方: {ASKED if asked else WRITES[session.write]}"] if name == "ingest" else []),
+        *([f"- 書き方: {ASKED if asked else WRITES[session.write]}", *_old_guides(session)] if name == "ingest" else []),
         f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
         *session.kinds(),
