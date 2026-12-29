@@ -250,7 +250,10 @@ def change_rules(repo: Repo, person: dict, path: str, text: str, mark: str | Non
         problem = repo.sync()
         if problem:
             raise WikiError(f"最新を取り込めないので、何も変えていない: {problem}", state="git_error")
-        there = started(Tree(repo, repo.tip())).scopes()  # 決まりのブランチを、ページのブランチより先に作らない
+        main = Tree(repo, repo.tip())
+        if HOME_PAGE not in main and HOME_PAGE in Tree(repo, repo.view()):
+            raise WikiError("最初の中身を、まだ公開できていない(この PC に残してある)。確定の条件と方針は、公開できた後に決める", state="git_error")
+        there = started(main).scopes()  # 決まりのブランチを、ページのブランチより先に作らない
         scope = custom.scope_of_policy(path)
         if text and scope and scope not in (COMMON, *there):  # 消すのは、scope が無くなった後でもできる
             raise WikiError(f"公開済みの scope に「{scope}」は無い。今あるのは: {', '.join(there)}", state="errors")

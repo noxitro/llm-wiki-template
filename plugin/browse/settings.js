@@ -209,9 +209,10 @@ function confirmForm(url, rules) {
   const name = `confirm ${url}`;
   const mine = drafts[name] ?? rules;
   const pick = part => { drafts[name] = { confirm_by: mine.confirm_by, min_verifications: mine.min_verifications, mark: drafts[name]?.mark ?? rules.marks[CONFIG] ?? '', ...part }; };  // 印は、選び始めたときのもの
-  const changed = mine.confirm_by !== rules.confirm_by || mine.min_verifications !== rules.min_verifications;
+  const missed = failed[`init ${url}`] && !rules.marks[CONFIG];  // 最初の中身だけが入って、条件を書けていない。今の値と同じものを選んでも、書けるようにする
+  const changed = missed || mine.confirm_by !== rules.confirm_by || mine.min_verifications !== rules.min_verifications;
   const counts = [...new Set([1, 2, 3, rules.min_verifications])].sort((a, b) => a - b);
-  return form(() => act(name, url, { do: 'confirm', confirm_by: mine.confirm_by, min_verifications: mine.min_verifications, mark: mine.mark }, '確定の条件を変えました。この wiki を使う全員に効きます。').then(done => {
+  return form(() => !busy && act(name, url, { do: 'confirm', confirm_by: mine.confirm_by, min_verifications: mine.min_verifications, mark: mine.mark ?? '' }, '確定の条件を変えました。この wiki を使う全員に効きます。').then(done => {  // ほかの操作の間は、送らず、選んだものも捨てない
     if (done) delete failed[`init ${url}`];  // 最初の中身を入れたときに書けなかった知らせは、もう古い
     delete drafts[name];  // できなかったときも、今の条件を出し直す
     draw();

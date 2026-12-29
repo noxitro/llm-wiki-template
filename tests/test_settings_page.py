@@ -137,6 +137,19 @@ class PageTest(WikiTest):
         self.ask(pc, yes=True, do="scope", wiki=url, name="tool", description="道具")
         self.assertFalse(self.ask(pc, do="wiki", wiki=url)["waiting"])
 
+    def test_the_condition_after_the_first_contents_waited(self) -> None:
+        """最初の中身を公開できずに手元にあるとき。条件を選ぶと、まずそれを出す。出せないうちは、そう伝える。"""
+        a, url = self.fresh(), self.empty()
+        self.ask(a, yes=True, do="register", wiki=url, user="mio")
+        remote = self.world.dir / "empty.git"
+        git("config", "receive.hideRefs", "refs/heads/main", cwd=remote)
+        self.refused(a, yes=True, do="init", wiki=url, confirm_by="self")
+        for asked in ({"do": "confirm", "confirm_by": "self", "mark": ""}, {"do": "policy", "name": "common", "text": "- 方針", "mark": ""}):
+            self.assertIn("最初の中身を、まだ公開できていない", self.refused(a, wiki=url, yes=True, **asked))
+        git("config", "receive.hideRefs", "refs/none", cwd=remote)
+        got = self.ask(a, yes=True, do="confirm", wiki=url, confirm_by="self", mark="")
+        self.assertEqual((got["waiting"], got["rules"]["confirm_by"]), (False, "self"))
+
     def test_a_project_of_another_wiki_is_pointed_out(self) -> None:
         pc = self.world.pc("mio")
         theirs = "https://example.com/team/wiki.git"
