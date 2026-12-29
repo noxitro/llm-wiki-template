@@ -98,11 +98,11 @@ def registered(person: dict, url: str) -> str | None:
 
 
 def set_up_person(user: str, url: str, submit: str, email: str = "", default: bool = False, dry_run: bool = False) -> dict:
-    """url が空なら、登録した wiki はそのまま。wikis の先頭が、プロジェクトの設定が無い所で使う wiki(既定)。"""
+    """url と submit が空なら、今のまま。wikis の先頭が、プロジェクトの設定が無い所で使う wiki(既定)。"""
     url = check_url(url, trusted=True) if url else ""
     if not USER_RE.match(user):
         raise WikiError(f"GitHub のユーザー名として使えない: {user}")
-    if submit not in SUBMITS:
+    if submit and submit not in SUBMITS:
         raise WikiError(f"出すときは {' か '.join(SUBMITS)}")
     if email and not re.match(r"^[^\s@<>]+@users\.noreply\.github\.com$", email):
         raise WikiError("メールアドレスは、GitHub の noreply の形(<番号>+<ユーザー名>@users.noreply.github.com)だけを使える")
@@ -116,9 +116,13 @@ def set_up_person(user: str, url: str, submit: str, email: str = "", default: bo
             wikis.insert(place, url)
         # 別の名前に変えるときに、前の人のアドレスを引き継がない
         kept = person.get("email") if (person.get("user") or "").lower() == user.lower() else ""
-        person.update({"write": person.get("write") or "auto", "user": user, "email": email or kept or f"{user}@users.noreply.github.com", "submit": submit, "wikis": wikis})
+        person.update({"write": person.get("write") or "auto", "user": user, "email": email or kept or f"{user}@users.noreply.github.com", "submit": submit or person.get("submit") or "auto", "wikis": wikis})
+        lost = broken(person_file())
+        there = {str(path): _hash(text) for path, text in person_guides().items() if _text(path) == text} if lost else {}
+        if there:  # 設定を作り直しても、PC 全体の案内が残っていれば、AI は使い続ける。設定もそれに合わせる
+            person.update({"everywhere": True, "guides": there})
         if not dry_run:
-            if broken(person_file()):
+            if lost:
                 patiently(lambda: os.replace(person_file(), person_backup()))
             write_json(person_file(), person)
         return person
@@ -269,11 +273,14 @@ def save_settings(wanted: dict, mark: str = "", dry_run: bool = False) -> tuple[
         for path in away:  # 消せなければ、設定も変えない(もう一度選べば、やり直せる)
             remove_file(path)
         folders = [{k: v for k, v in rule.items() if v or v is False} for rule in new["folders"]]
-        write_json(person_file(), {**{k: v for k, v in person.items() if k != "guides"}, **new, "folders": folders, **({"guides": placed} if placed else {})})
+        ready = {**{k: v for k, v in person.items() if k != "guides"}, **new, "folders": folders}
+        if put:  # 置けたものだけを、置いたことにする(途中で止まっても、次に変えたときに置き直せる)
+            write_json(person_file(), {**ready, "guides": person.get("guides") or {}})
         for path, text, aside in put:
             if aside:
                 patiently(lambda path=path, aside=aside: os.replace(path, aside))
             write_text(path, text)
+        write_json(person_file(), {**ready, **({"guides": placed} if placed else {})})
         return new, changed, kept
 
 
@@ -285,7 +292,7 @@ def _place(placed: dict, already: bool, changed: list[str]) -> Todo:
     for path, text in person_guides().items():
         there, name = _text(path), str(path)
         ours = not path.exists() or there is not None and (there == text or placed.get(name) == _hash(there))
-        if already and not ours:
+        if already and not ours and name in placed:  # 置いた後に、人が直した
             continue
         aside = None if ours else _aside(path)
         put.append((path, text, aside))
@@ -300,14 +307,14 @@ def _place(placed: dict, already: bool, changed: list[str]) -> Todo:
 def _clear(placed: dict, before: bool, changed: list[str]) -> Todo:
     """置いた案内を、全部片付ける。置き場所は環境変数で変わるので、今の置き場所だけでなく、覚えてある所も見る。"""
     away, kept = [], []
-    now = {str(path): text for path, text in person_guides().items()} if before else {}
+    now = {str(path): text for path, text in person_guides().items()}
     for name in dict.fromkeys([*now, *placed]):
         path = Path(name)
         there = _text(path)
         if path.exists() and there is not None and (there == now.get(name) or placed.get(name) == _hash(there)):
             away.append(path)
             changed.append(f"{path}: 消す")
-        elif path.exists():
+        elif path.exists() and (before or name in placed):
             kept.append(f"{path} は、手で直してあるので残す。AI が wiki を使い続けるので、要らなければ人が消す")
         placed.pop(name, None)
     return [], away, kept

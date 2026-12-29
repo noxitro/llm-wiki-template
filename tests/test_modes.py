@@ -309,6 +309,22 @@ class FolderTest(WikiTest):
             for t in threads:
                 t.join()
             self.assertEqual(sorted(got), ["conflict", "conflict", "ok"])
+            # 印の無い、別々のフォルダの変更は、どれも残る
+            mark = ""
+            threads = [threading.Thread(target=send, args=({"folder": {"path": str(self.a.project / name), "off": True}},)) for name in "abcd"]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(got[3:], ["ok"] * 4)
+            self.assertEqual({r["path"][-1] for r in settings.show()["folders"]} & set("abcd"), set("abcd"))
+
+    def test_back_to_the_usual_keeps_the_folder_in_use(self) -> None:
+        self.add("--folder", str(self.a.project.parent), "--off")
+        with mock.patch("llm_wiki.setup.home", lambda: self.a.home):
+            here = str(self.a.project)
+            settings.change({"folder": {"path": here, "write": "ask"}})
+            self.assertEqual([r["used"] for r in settings.change({"folder": {"path": here, "write": ""}})["folders"]], [False, True])
 
 
 class EverywhereTest(WikiTest):
@@ -351,6 +367,30 @@ class EverywhereTest(WikiTest):
                 self.assertTrue(settings.show()["everywhere"])  # 消せなければ、設定も変えない
                 self.assertEqual(settings.change({"everywhere": False})["changed"], ["everywhere: true → false", f"{one}: 消す"])
         self.assertFalse(one.exists())
+
+    def test_guides_that_could_not_be_placed_are_placed_the_next_time(self) -> None:
+        a = self.world.pc("alice")
+        guide = a.home / "one.md"
+        guide.write_text("自分で書いた案内", encoding="utf-8")
+        with mock.patch("llm_wiki.setup.home", lambda: a.home), mock.patch("llm_wiki.setup.person_guides", lambda: {guide: text}):
+            text = "案内"
+            with mock.patch("llm_wiki.setup.write_text", side_effect=PermissionError()), self.assertRaises(PermissionError):
+                settings.change({"everywhere": True})
+            settings.change({"everywhere": True})
+            self.assertEqual((guide.read_text(encoding="utf-8"), guide.with_name("one.md.bak").read_text(encoding="utf-8")), ("案内", "自分で書いた案内"))
+            text = "新しい版の案内"
+            with mock.patch("llm_wiki.setup.write_text", side_effect=PermissionError()), self.assertRaises(PermissionError):
+                settings.change({"write": "propose"})
+            self.assertEqual(settings.change({"everywhere": False})["kept"], [])
+            self.assertFalse(guide.exists())
+
+    def test_a_broken_setting_keeps_the_guides_in_step(self) -> None:
+        a = self.world.pc("alice")
+        a.admin("settings", "--everywhere", "on", "--yes")
+        a.home.joinpath(".llm-wiki.json").write_text("{", encoding="utf-8")
+        self.assertIn("PC 全体(AI への案内が残っている", a.admin("setup-user", "--user", "alice", "--email", "alice@users.noreply.github.com", "--wiki", self.world.url, "--yes"))
+        a.admin("settings", "--everywhere", "off", "--yes")
+        self.assertFalse((a.home / ".claude/rules/llm-wiki.md").exists())
 
     def test_a_project_without_a_scope(self) -> None:
         a = self.world.pc("alice")

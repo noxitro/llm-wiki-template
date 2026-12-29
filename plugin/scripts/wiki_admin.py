@@ -312,13 +312,15 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         url = check_url(args.wiki, trusted=True) if args.wiki else ""
         empty = _reach(url) if url else False
         def write(dry_run: bool = False) -> dict:
-            return setup.set_up_person(user, url, args.submit or person.get("submit") or "auto", email, args.default, dry_run)
+            return setup.set_up_person(user, url, args.submit, email, args.default, dry_run)
         after = write(dry_run=True)
         first, *others = after["wikis"]
         lines = [f"書く場所: {setup.person_file()}", *([f"今の設定は読めない({problem})。元の中身を {setup.person_backup().name} に残して、作り直す。ほかの wiki も登録していたなら、後でもう一度登録する"] if problem else []),
                  f"wiki: {first}" + ("(既定。プロジェクトの設定が無い所では、これを使う)" if others else ""), *(f"wiki: {u}" for u in others),
                  f"残す名前: {after['user']} <{after['email']}>", f"出すとき: {'頼んだとき' if after['submit'] == 'manual' else '書き終わるたび'}"]
         lines.append(f"新しいページの書き方: {setup.WRITE_NAMES[after['write']]}")
+        if problem:
+            lines.append(f"自分から使う所: {'PC 全体(AI への案内が残っているので、そのまま使う)' if after.get('everywhere') else '設定を置いたプロジェクトだけ'}")
         if before and wiki_key(before[0]) != wiki_key(first):
             lines.append(f"注意: プロジェクトの設定が無い所で使う wiki が、{before[0]} から {first} に替わる")
         if before and url and wiki_key(url) not in map(wiki_key, before):

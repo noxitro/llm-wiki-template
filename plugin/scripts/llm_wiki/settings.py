@@ -29,9 +29,19 @@ def show(person: dict | None = None) -> dict:
 def change(wanted: object, mark: str = "", yes: bool = True) -> dict:
     """変えたい所だけを受け取る。folder は 1 つのフォルダの設定(書いた項目だけを変える)、forget は設定を消すフォルダ。
 
-    mark は、見せたときの印。その後に変わっていれば、書かずに止まる。yes でなければ、何が変わるかを答えるだけ。
+    mark は、見せたときの印。その後に変わっていれば、書かずに止まる(渡さなければ、読み直してやり直す)。yes でなければ、何が変わるかを答えるだけ。
     """
-    now = show()
+    for left in range(9, -1, -1):
+        try:
+            return _change(show(), wanted, mark, yes)
+        except WikiError as e:
+            if mark or e.state != "conflict" or not left:
+                raise
+    raise AssertionError
+
+
+def _change(now: dict, wanted: object, mark: str, yes: bool) -> dict:
+    mark = mark or now["mark"]
     if not isinstance(wanted, dict):
         raise WikiError("変えたい設定を、名前と値の組で書く", state="errors")
     wanted = dict(wanted)
@@ -45,7 +55,10 @@ def change(wanted: object, mark: str = "", yes: bool = True) -> dict:
         rules = [{k: v for k, v in r.items() if k in ("path", "wiki", "write", "off")} for r in now["folders"]]
         at = next((i for i, r in enumerate(rules) if setup.same_folder(r["path"], path)), len(rules))
         old = rules[at:at + 1]
-        wanted["folders"] = [*rules[:at], *([] if rule is None else [{**(old[0] if old else {}), **rule, "path": old[0]["path"] if old else path}]), *rules[at + 1:]]
+        new = [] if rule is None else [{**(old[0] if old else {}), **rule, "path": old[0]["path"] if old else path}]
+        wanted["folders"] = [*rules[:at], *new, *rules[at + 1:]]
+        if new and old and "off" not in rule and now["folders"][at]["used"] and setup.folder_rule({"folders": wanted["folders"]}, Path(new[0]["path"])).get("off"):
+            new[0]["off"] = False  # 「使わない」フォルダの下で、wiki や書き方をいつものに戻しても、使い続ける
     after, changed, kept = setup.save_settings(wanted, mark, dry_run=True)
     save = (lambda: setup.save_settings(wanted, mark)) if yes else None
     told = switched(after["wikis"], [], after["submit"] == "manual", save) if after["submit"] != now["submit"] else []

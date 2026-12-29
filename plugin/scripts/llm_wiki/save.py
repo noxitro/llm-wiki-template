@@ -491,7 +491,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         draft.data["asked"] = True
     if session.write == "propose" and not (draft.data.get("asked") or draft.data["maintain"]):  # 途中で止まっても、続きをする所の書き方で決めない
         draft.data["propose"] = True
-    if asked or pick is not None:
+    if pick is not None:
         draft.reading = False
     if more:
         draft.store("more")

@@ -1490,9 +1490,10 @@ class RefusedTest(PublishCase):
             self.assertState(a.approve(bad), "pending")
             self.assertState(a.approve(good), "published")
         for _ in range(2):
-            got = self.assertState(a.save_again(bad.id), "errors")
-            self.assertIn("前に出せなかった理由: サーバーが受け取らなかった", got)
-            self.assertIn("だめな方", got)
+            for args in ((), ("--asked",)):  # 頼まれた印を付けても、読むだけなら同じ
+                got = self.assertState(a.wiki("save", "--id", bad.id, *args, stdin=""), "errors")
+                self.assertIn("前に出せなかった理由: サーバーが受け取らなかった", got)
+                self.assertIn("だめな方", got)
         self.assertState(a.approve(a.save(evidence(body="<伏せ字>"), draft=bad.id)), "published")
 
     def test_an_admin_change_can_be_cancelled_by_its_number(self) -> None:
