@@ -2,12 +2,15 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { WikiChange, FolderRule, WikiSettings } from '../types'
+import type { FolderRule, WikiChange, WikiProject, WikiSettings, WikiState } from '../types'
 
-const NAME = 'wiki-settings'
+const NAME = 'wiki-settings'  // 同じ名前のスキルをプラグインに置くと、登録を断られる
 const TITLE = 'LLM Wiki の設定'
 const shown = atom({ plugin: 'llm-wiki', key: 'settings' } as const, null, { shape: 'settings-1' })
 const said = atom({ plugin: 'llm-wiki', key: 'said' } as const, '', { shape: 'said-1' })
+const states = atom({ plugin: 'llm-wiki', key: 'states' } as const, [], { shape: 'states-1' })
+const project = atom({ plugin: 'llm-wiki', key: 'project' } as const, null, { shape: 'project-1' })
+const typed = atom({ plugin: 'llm-wiki', key: 'typed' } as const, {}, { shape: 'typed-1' })
 const asking = atom({ plugin: 'llm-wiki', key: 'asking' } as const, null, { shape: 'asking-1' })
 
 /** wiki_admin.py を動かす。Python の名前は PC によって違う。 */
@@ -25,17 +28,22 @@ async function admin($: EngineInterface, args: string[], stdin = ''): Promise<st
   throw new Error(last)
 }
 
-async function call($: EngineInterface, args: string[], stdin?: string): Promise<WikiSettings> {
+async function call<T = WikiSettings>($: EngineInterface, args: string[], stdin?: string): Promise<T> {
   const out = await admin($, ['wiki_admin.py', 'settings', '--json', ...args], stdin)
   if (!out.startsWith('{')) throw new Error(out.replace(/^state: \S+\s*/, ''))
-  return JSON.parse(out) as WikiSettings
+  return JSON.parse(out) as T
 }
+
+/** 画面から頼む操作 1 つ。頼み方と返事は、ブラウザの画面と同じ。 */
+const ask = <T,>($: EngineInterface, asked: Record<string, unknown>, yes = false): Promise<T> => call<T>($, ['--file', '-', ...(yes ? ['--yes'] : [])], JSON.stringify(asked))
 
 const load = async ($: EngineInterface): Promise<void> => {
   try {
     const now = await call($, [])
     await update($, shown, () => now)
     await update($, said, () => '')
+    await update($, states, () => [])
+    await update($, project, () => null)
   } catch (error) {
     await update($, shown, () => null)
     await update($, said, () => String((error as Error).message))
@@ -65,9 +73,78 @@ async function change($: EngineInterface, set: WikiChange, sure = false): Promis
   await update($, asking, () => null)
 }
 
+/** 時間のかかる操作。動いている間は、そう出す。だめなら理由を出す。 */
+async function act($: EngineInterface, doing: string, work: () => Promise<string>): Promise<void> {
+  await update($, said, () => doing)
+  let after: string
+  try {
+    after = await work()
+  } catch (error) {
+    after = String((error as Error).message)
+  }
+  await update($, said, () => after)
+}
+
+const UNREAD = { started: false, unread: true, scopes: [], words: '', mark: '', accepted: true, waiting: false }
+
+/** wiki の様子と、いまのフォルダのプロジェクトの設定を確かめる。通信するので、開いたときには動かさない。 */
+async function check($: EngineInterface, wikis: string[]): Promise<void> {
+  const found = await Promise.all(wikis.map(wiki => ask<WikiState>($, { do: 'wiki', wiki }).catch((error): WikiState => ({ ...UNREAD, wiki, problem: String((error as Error).message) }))))  // 1 つを読めなくても、ほかは出す
+  await update($, states, () => found)
+  const folder = await $.session.cwd()
+  const here = folder ? await ask<WikiProject>($, { do: 'project', folder }).catch(() => null) : null
+  await update($, project, () => here && (here.foreign ? { ...here, was: here.wiki, wiki: '', scope: '' } : { ...here, wiki: here.wiki || wikis[0] || '' }))
+}
+
+const begin = ($: EngineInterface) => act($, 'つないでいます…', async () => {
+  const { url = '', user = '' } = await read($, typed)
+  const after = await ask<WikiSettings & { wiki: string }>($, { do: 'register', wiki: url, user }, true)
+  await update($, shown, () => after)
+  await check($, after.wikis)
+  return ['使えるようになりました。', ...(after.told ?? []).map(line => `${line}。`)].join('')
+})
+
+/** wiki を変える操作。返事は、変わった後の様子。 */
+const alter = ($: EngineInterface, doing: string, done: string, asked: Record<string, unknown> & { wiki: string }) => act($, doing, async () => {
+  const put = (after: WikiState) => update($, states, all => all.map(one => one.wiki === after.wiki ? after : one))
+  let after: WikiState & { told?: string[] }
+  try {
+    after = await ask<WikiState & { told?: string[] }>($, asked, true)
+  } catch (error) {
+    await ask<WikiState>($, { do: 'wiki', wiki: asked.wiki }).then(put, () => {})  // この PC にだけ残ったか、ほかの人が決まりを変えたか。今の様子を出し直す
+    throw error
+  }
+  await put(after)
+  return [done, ...(after.told ?? []).map(line => `${line}。`)].join('')
+})
+
+/** プロジェクトの設定。まず、変わるファイルを見せる。 */
+const place = ($: EngineInterface, yes: boolean) => act($, yes ? '書いています…' : '確かめています…', async () => {
+  const now = await read($, project)
+  if (!now) return ''
+  const after = await ask<WikiProject>($, { do: 'project', folder: now.folder, wiki: now.wiki, scope: now.scope, write: now.write }, yes)
+  await update($, project, () => yes ? { ...after, changed: [] } : { ...after, was: now.was })
+  return yes ? '書きました。変わったファイルをコミットすると、ほかの人にも同じ設定が効きます。' : after.changed.length ? '' : '今の設定と同じなので、書くものはありません。'
+})
+
+/** 同じ設定の画面を、ブラウザで開く。 */
+const wide = ($: EngineInterface) => act($, 'ブラウザで開いています…', () => admin($, ['wiki.py', 'settings']))
+
+/** 読む画面を、いつものブラウザで開く。このフォルダに決めた wiki が開く。 */
+async function browse($: EngineInterface): Promise<void> {
+  await update($, said, () => 'ブラウザで開いています…')
+  let out: string
+  try {
+    out = await admin($, ['wiki.py', 'browse', '--clicked'])
+  } catch (error) {
+    out = String((error as Error).message)
+  }
+  await update($, said, () => out.replace(/^state: \S+\s*/, ''))
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: NAME, description: 'LLM Wiki の設定(書き方・使う所・フォルダごとの wiki)を変える' })
+    await $.command.register({ name: NAME, description: 'LLM Wiki を使い始める・ブラウザで開く・設定(wiki・書き方・使う所・プロジェクト)を変える' })
     return next(e)
   })
 
@@ -78,14 +155,46 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: NAME }, async ($, e) => {
-    const { Box, Button, Select, Text } = $.ui.resolve(e)
+    const { Box, Button, Input, Text } = $.ui.resolve(e)
     const [now, message, wish] = [await read($, shown), await read($, said), await read($, asking)]
     if (!now) return <Box flexDirection="column" gap={1}><Text>{message || '読み込んでいます…'}</Text><Button key="again" onPress={() => load($)}>もう一度読む</Button></Box>
 
+    if (!now.ready) {
+      const words = await read($, typed)
+      const field = (key: string, label: string, placeholder: string) => <Input key={key} label={label} placeholder={placeholder} value={words[key] ?? ''} submitLabel="つなぐ"
+        onInput={text => update($, typed, all => ({ ...all, [key]: text }))} onSubmit={async text => {
+          await update($, typed, all => ({ ...all, [key]: text }))
+          await begin($)
+        }} />
+      return <Box flexDirection="column" gap={1}>
+        <Text bold>LLM Wiki を使い始める</Text>
+        <Text>AI が作業の中で確かめた知見を、この wiki に溜めます。これから、作業で得た記録(コマンドの出力など)を、ここへ送るようになります。</Text>
+        {now.problem ? <Text color="warning">{`今の設定を読めないので、作り直します(元の中身は、名前を変えて残します)。${now.problem}`}</Text> : null}
+        {field('url', 'ページのリポジトリの URL', 'https://github.com/<持ち主>/<名前>')}
+        {field('user', 'GitHub のユーザー名', 'gh にログインしていれば、空のまま')}
+        {message !== '' && <Text color="suggestion">{message}</Text>}
+        <Box gap={2}>
+          <Button key="register" onPress={() => begin($)}>つないで始める</Button>
+          <Button key="wide" onPress={() => wide($)}>ブラウザで設定する</Button>
+        </Box>
+      </Box>
+    }
+
+    /** 選ぶ欄。携帯のアプリには無いことがあるので、ボタンで並べる。 */
+    const Pick = (key: string, label: string, options: { value: string; label: string }[], value: string, onSelect: (value: string) => unknown) => {
+      if (e.surface === 'mobile') {
+        return <Box flexDirection="column">
+          <Text>{label}</Text>
+          <Box gap={1} flexWrap="wrap">{options.map(one => <Button key={`${key} ${one.value}`} onPress={() => onSelect(one.value)}>{one.value === value ? `✓ ${one.label}` : one.label}</Button>)}</Box>
+        </Box>
+      }
+      const { Select } = $.ui.resolve(e)
+      return <Select key={key} label={label} options={options} value={value} onSelect={onSelect} />
+    }
     const named = (rows: string[][]) => rows.map(([value = '', label = '']) => ({ value, label }))
     const choice = (name: 'write' | 'everywhere' | 'submit', title: string, value: string, set: (value: string) => WikiChange) => (
       <Box flexDirection="column">
-        <Select key={name} label={title} options={named(now.choices[name])} value={value} onSelect={picked => change($, set(picked))} />
+        {Pick(name, title, named(now.choices[name]), value, picked => change($, set(picked)))}
         <Text dimColor>{now.choices[name].find(([v]) => v === value)?.[2] ?? ''}</Text>
       </Box>
     )
@@ -94,18 +203,38 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text>{rule.path}</Text>
         <Box gap={2} flexWrap="wrap">
-          {rule.used && now.wikis.length > 1 && <Select key={`wiki ${rule.path}`} label="wiki" options={[{ value: '-', label: rule.above?.wiki ? `上のフォルダと同じ(${now.names[rule.above.wiki] ?? rule.above.wiki})` : 'いつもの wiki' }, ...wikis]} value={rule.wiki || '-'}
-            onSelect={wiki => change($, { folder: { path: rule.path, wiki: wiki === '-' ? '' : wiki } })} />}
-          {rule.used && <Select key={`write ${rule.path}`} label="書き方" options={[{ value: '-', label: rule.above?.write ? `上のフォルダと同じ(${now.choices.write.find(([v]) => v === rule.above?.write)?.[1] ?? ''})` : 'いつもの書き方' }, ...named(now.choices.write)]} value={rule.write || '-'}
-            onSelect={write => change($, { folder: { path: rule.path, write: write === '-' ? '' : write } })} />}
+          {rule.used && now.wikis.length > 1 && Pick(`wiki ${rule.path}`, 'wiki', [{ value: '-', label: rule.above?.wiki ? `上のフォルダと同じ(${now.names[rule.above.wiki] ?? rule.above.wiki})` : 'いつもの wiki' }, ...wikis], rule.wiki || '-',
+            wiki => change($, { folder: { path: rule.path, wiki: wiki === '-' ? '' : wiki } }))}
+          {rule.used && Pick(`write ${rule.path}`, '書き方', [{ value: '-', label: rule.above?.write ? `上のフォルダと同じ(${now.choices.write.find(([v]) => v === rule.above?.write)?.[1] ?? ''})` : 'いつもの書き方' }, ...named(now.choices.write)], rule.write || '-',
+            write => change($, { folder: { path: rule.path, write: write === '-' ? '' : write } }))}
           <Button key={`off ${rule.path}`} onPress={() => change($, { folder: { path: rule.path, off: rule.used } })}>{rule.used ? '使わないことにする' : '使うことにする'}</Button>
           <Button key={`forget ${rule.path}`} onPress={() => change($, { forget: rule.path })}>設定を消す</Button>
         </Box>
       </Box>
     )
     const here = await $.session.cwd()
+    const [found, plan] = [await read($, states), await read($, project)]
+    const wiki = (one: WikiState) => (
+      <Box flexDirection="column">
+        <Text>{now.names[one.wiki] ?? one.wiki}</Text>
+        {one.problem !== '' && <Text color="warning">{one.unread ? one.problem : `最新を取り込めないので、手元の分で見せています(${one.problem})。`}</Text>}
+        {one.waiting && <Text color="warning">最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。</Text>}
+        {one.unread ? null : one.started ? <Text dimColor>{`scope: ${one.scopes.join('、')}`}</Text> : <Box flexDirection="column">
+          <Text>このリポジトリは、まだ空です。最初の中身を入れると、書き始められます。</Text>
+          <Box><Button key={`init ${one.wiki}`} onPress={() => alter($, '入れています…', '最初の中身を入れました。', { do: 'init', wiki: one.wiki })}>最初の中身を入れる</Button></Box>
+        </Box>}
+        {one.started && !one.accepted && <Box flexDirection="column">
+          <Text color="warning">この wiki だけの決まりがあります。AI への指示になるので、中身を読んで、使ってよいかを決めてください。認めるまで、AI はこの wiki に書けません。</Text>
+          <Text>{one.words}</Text>
+          <Box><Button key={`accept ${one.wiki}`} onPress={() => alter($, '確かめています…', 'この決まりを使います。', { do: 'accept', wiki: one.wiki, mark: one.mark })}>この決まりを使う</Button></Box>
+        </Box>}
+      </Box>
+    )
+    const mine = found.find(one => one.wiki === plan?.wiki)
+    const set = (part: Partial<WikiProject>) => update($, project, now => now && { ...now, ...part, changed: [] })
     return (
       <Box flexDirection="column" gap={1}>
+        <Box><Button key="browse" onPress={() => browse($)}>wiki をブラウザで開く</Button></Box>
         {message !== '' && <Text color="suggestion">{message}</Text>}
         {wish && <Box flexDirection="column">
           {wish.told.map(line => <Text color="warning">{line}</Text>)}
@@ -117,7 +246,23 @@ export const register: Register = on => {
         {choice('write', '新しいページの書き方', now.write, write => ({ write }))}
         {choice('everywhere', 'AI が自分から使う所', now.everywhere ? 'on' : 'off', value => ({ everywhere: value === 'on' }))}
         {choice('submit', 'いつ公開するか', now.submit, submit => ({ submit }))}
-        {now.wikis.length > 1 && <Select key="default" label="いつもの wiki" options={wikis} value={now.wikis[0]} onSelect={url => change($, { wikis: [url, ...now.wikis.filter(u => u !== url)] })} />}
+        {now.wikis.length > 1 && Pick('default', 'いつもの wiki', wikis, now.wikis[0] ?? '', url => change($, { wikis: [url, ...now.wikis.filter(u => u !== url)] }))}
+        <Text bold>使う wiki と、このプロジェクトの設定</Text>
+        {found.map(wiki)}
+        {plan && (mine?.started || plan.was) && <Box flexDirection="column">
+          <Text>{plan.folder}</Text>
+          <Text dimColor>{[plan.exists ? 'もう設定があります。' : 'まだ設定がありません。', plan.problem && `今の設定は使えません(${plan.problem})。`, ...plan.notes.map(line => `${line}。`)].join('')}</Text>
+          {plan.was && <Text color="warning">{`今の設定の wiki(${plan.was})は、この PC に登録していません。使ってよいリポジトリなら、先にブラウザの設定で足してください。ここで別の wiki を選ぶと、このプロジェクトを使う全員の設定が替わります。`}</Text>}
+          {(now.wikis.length > 1 || plan.was) ? Pick('project wiki', 'wiki', plan.wiki ? wikis : [{ value: '-', label: '選んでください' }, ...wikis], plan.wiki || '-', wiki => set({ wiki: wiki === '-' ? '' : wiki, scope: '' })) : <Text>{`wiki: ${now.names[plan.wiki] ?? plan.wiki}`}</Text>}
+          {mine?.started && Pick('project scope', 'scope', [{ value: '-', label: '決めない(common だけを使う)' }, ...new Set([...(mine?.scopes ?? []), plan.scope].filter(name => name && name !== 'common'))].map(one => typeof one === 'string' ? { value: one, label: one } : one), plan.scope || '-', scope => set({ scope: scope === '-' ? '' : scope }))}
+          {mine?.started && Pick('project write', '新しいページの書き方', [{ value: '-', label: 'それぞれの人の設定に従う' }, ...named(now.choices.write)], plan.write || '-', write => set({ write: write === '-' ? '' : write }))}
+          {plan.changed.map(line => <Text>{line}</Text>)}
+          {mine?.started && <Box>{plan.changed.length ? <Button key="write files" onPress={() => place($, true)}>このとおりに書く</Button> : <Button key="preview" onPress={() => place($, false)}>書くファイルを見る</Button>}</Box>}
+        </Box>}
+        <Box gap={2} flexWrap="wrap">
+          <Button key="check" onPress={() => act($, '確かめています…', () => check($, now.wikis).then(() => ''))}>{found.length ? 'もう一度確かめる' : '今の様子を見る'}</Button>
+          <Button key="wide" onPress={() => wide($)}>wiki や scope を足す(ブラウザで設定する)</Button>
+        </Box>
         <Text bold>フォルダごとの設定(その下にも効く)</Text>
         {now.folders.map(folder)}
         {here && !now.folders.some(rule => rule.path === here) && <Button key="here" onPress={() => change($, { folder: { path: here } })}>{`このフォルダを足す(${here})`}</Button>}

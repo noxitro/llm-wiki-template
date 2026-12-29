@@ -38,7 +38,7 @@ class Session:
         # どれも無ければ、登録した wiki の先頭(既定)
         url = chosen or self.project.get("wiki") or next(iter(self.person.get("wikis") or []), "")
         if not url:
-            raise WikiError("この PC でも、このプロジェクトでも、まだ wiki を使う設定をしていない。人に頼まれていれば wiki-setup スキルで設定する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
+            raise WikiError("この PC でも、このプロジェクトでも、まだ wiki を使う設定をしていない。人に頼まれていれば wiki-manage スキルで設定する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
         # このプロジェクトの scope。設定の無いプロジェクトでは None
         self.scope = setup.project_scope(self.project)
         mine = setup.registered(self.person, url)
@@ -125,7 +125,7 @@ class Session:
         lines = [] if self.registered else [f"注意: この人が登録していない wiki({wiki_key(self.url)})を、プロジェクトの設定に従って読んでいる。書くことはできない"]
         missing = self._missing()
         if missing:
-            lines.append(f"注意: {NOT_FETCHED}" if missing == NOT_FETCHED else "注意: wiki がまだ空。使い始めるときは、人が wiki-setup スキルで最初の中身を作る")
+            lines.append(f"注意: {NOT_FETCHED}" if missing == NOT_FETCHED else "注意: wiki がまだ空。使い始めるときは、人が wiki-manage スキルで最初の中身を作る")
         if self._outdated():
             lines.append(f"注意: {OUTDATED}")
         return "\n".join(lines)
@@ -167,7 +167,7 @@ class Session:
 
     def require_writable(self) -> None:
         if not self.registered or not self.user:
-            raise WikiError(f"この人は、まだ {wiki_key(self.url)} に書く設定をしていない。人に頼まれて書いているなら、wiki-setup スキルを案内する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
+            raise WikiError(f"この人は、まだ {wiki_key(self.url)} に書く設定をしていない。人に頼まれて書いているなら、wiki-manage スキルを案内する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
         missing = self._missing()
         if missing:
             raise WikiError(missing, state="git_error" if missing == NOT_FETCHED else "not_set_up")

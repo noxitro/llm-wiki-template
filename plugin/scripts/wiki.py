@@ -64,7 +64,7 @@ def open_session(args: argparse.Namespace) -> Session:
 
 def browse(args: argparse.Namespace) -> str:
     """人がブラウザで読むための画面。動かし続けるサーバーは裏に残し、このコマンドは、すぐに戻る。"""
-    from llm_wiki.browse import process, wikis  # ほかのコマンドでは要らないので、ここで読む
+    from llm_wiki.browse import process, server, wikis  # ほかのコマンドでは要らないので、ここで読む
     if args.serve:
         process.serve(args.serve)
         return ""
@@ -77,9 +77,9 @@ def browse(args: argparse.Namespace) -> str:
     try:
         session = Session(local=True, url=setup.named_wiki(setup.load_person(), args.wiki) if args.wiki else "")
     except WikiError as e:
-        if args.clicked and e.state == "not_set_up":
-            raise WikiError("この PC では、まだ、使う wiki を決めていません。AI に「wiki のセットアップをして」と頼んでください。") from e
-        raise
+        if e.state != "not_set_up":
+            raise
+        return "まだ使う wiki を決めていないので、設定の画面を出す。人が画面で決めれば、読めるようになる\n" + process.show(server.PANEL, browser=not args.no_open, project=setup.project_root(Path.cwd()))
     place = f"/{wikis.place_of(session).id}/"
     text = process.show(place + (f"page/{quote(short(page_path(args.page)))}" if args.page else ""), browser=not args.no_open)
     launcher.prepare()
@@ -93,7 +93,8 @@ def settings_page(args: argparse.Namespace) -> str:
         if args.panel:
             raise WikiError(reason)
         return f"{reason}。設定は、`wiki_admin.py settings` でも変えられる"
-    return process.panel() if args.panel else process.show(server.PANEL, browser=not args.no_open)
+    here = setup.project_root(Path(args.folder or Path.cwd()))
+    return process.panel(here) if args.panel else process.show(server.PANEL, browser=not args.no_open, project=here)
 
 
 def run(session: Session, args: argparse.Namespace) -> str:
@@ -178,8 +179,9 @@ def parser() -> argparse.ArgumentParser:
     p = add("history", "だれが何を書いたかの履歴")
     p.add_argument("page", nargs="?")
     p.add_argument("--count", type=int, default=20)
-    p = add("settings", "人が設定(書き方・使う所・フォルダごとの wiki)を変える画面を開く")
+    p = add("settings", "人が設定する画面を開く(使い始める・wiki を足す・書き方・使う所・プロジェクト)")
     p.add_argument("--no-open", action="store_true", help="ブラウザを開かず、URL だけを出す")
+    p.add_argument("--folder", default="", help="「プロジェクトで使う」に入れておくフォルダ(省くと、今いる所)")
     p.add_argument("--panel", action="store_true", help=argparse.SUPPRESS)
     p = add("browse", "人がブラウザで読むための画面を開く")
     p.add_argument("page", nargs="?", default="", help="最初に開くページ(省くと、入口)")
