@@ -19,8 +19,8 @@ from .frontmatter import Doc, YamlError, strings_of, text_of
 from .repo import Repo, Tree
 
 T = TypeVar("T")
-# 語の分け方や表の形を変えたら上げる(古い索引は作り直す)
-INDEX_VERSION = "7"
+# 語の分け方・表の形・状態の決め方(pages.py)を変えたら上げる(古い索引は作り直す)
+INDEX_VERSION = "9"
 # 列の重さ(題名 / keywords とタグ / description / 本文)
 WEIGHTS = {"title": 10.0, "terms": 8.0, "description": 4.0, "body": 1.0}
 COLUMNS = tuple(WEIGHTS)
@@ -140,6 +140,7 @@ def meta_of(path: str, text: str, config: dict) -> tuple[dict, Doc] | None:
             "tags": strings_of(doc.get("tags")),
             "keywords": strings_of(doc.get(X_KEYWORDS)),
             **pages.standing(doc, config),
+            "auto_until": pages.auto_until(doc, config),
             "superseded_by": text_of(doc.get("superseded_by")),
             "confidence": text_of(doc.get(X_CONFIDENCE)),
             "updated": format_time(written) if written else "",

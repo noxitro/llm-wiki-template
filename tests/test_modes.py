@@ -266,7 +266,8 @@ class WriteTest(ProposeCase):
         self.setting(b, write="propose")
         given = (evidence("again", body="> build\nok"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="again"), *TWO)
         reply = b.wiki("save", "--id", self.assertState(b.save(*given), "ask").id, "--later", stdin="")
-        self.assertIn("(common/two)は、候補", self.assertState(reply, "published"))
+        self.assertIn("(common/two)は、候補", self.assertState(reply, "review"))
+        self.assertState(b.approve(reply), "published")
         self.assertIn('status: "stable"', self.world.read("common/build/foo"))
         # 選ばれないまま日がたっても、消すのは新しいページだけ
         base = b.base("common/build/foo")

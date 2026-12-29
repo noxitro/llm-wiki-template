@@ -31,7 +31,7 @@ from typing import Callable, Iterator, NamedTuple
 from urllib.parse import quote
 
 from .. import manage, settings
-from ..common import NO_WINDOW, PLUGIN_ROOT, WikiError, home, patiently, read_json, write_json
+from ..common import NO_WINDOW, PLUGIN_ROOT, WikiError, home, patiently, plugin_version, read_json, write_json
 from ..repo import Busy, file_lock
 from . import server
 
@@ -44,10 +44,6 @@ _QUIET = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": s
 
 def folder() -> Path:
     return home() / ".llm-wiki" / "browse"
-
-
-def version() -> str:
-    return str((read_json(PLUGIN_ROOT / ".claude-plugin" / "plugin.json") or {}).get("version") or "0")
 
 
 def build() -> str:
@@ -147,7 +143,7 @@ def _in_turn() -> Iterator[None]:
 def _newer(other: str) -> bool:
     def numbers(text: str) -> list[int]:
         return [int(n) for n in re.findall(r"\d+", text)[:4]]
-    return numbers(other) > numbers(version())
+    return numbers(other) > numbers(plugin_version())
 
 
 def _usable(state: dict) -> bool:
@@ -265,7 +261,7 @@ def serve(asked: str) -> None:
         site.failing = lambda: shelf.failing() or cut.is_set()
         site.change = _changing(cut)
         site.open = lambda: _open_from(site)
-        state = {"instance": instance, "version": version(), "build": build(), "root": str(PLUGIN_ROOT), "pid": os.getpid(), "port": site.server_port, "usual": usual, "secret": site.secret, "env": _around(site.secret)}
+        state = {"instance": instance, "version": plugin_version(), "build": build(), "root": str(PLUGIN_ROOT), "pid": os.getpid(), "port": site.server_port, "usual": usual, "secret": site.secret, "env": _around(site.secret)}
         mine = os.stat(folder() / ALIVE)
 
         def keep() -> None:

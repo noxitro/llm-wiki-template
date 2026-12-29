@@ -33,6 +33,7 @@
 - 設定は、画面だけで済むようにする(AI のトークンを使わせない)。スキル(`wiki-manage`)は画面を開くだけにし、会話での設定は、画面を出せない所のために残す。スキルに、画面のコマンドと同じ名前(`wiki-settings`)を付けない(Claude Code がコマンドの方を登録しなくなる)。
 - 枠の中に出せるのは、設定の画面だけ(そこから読む画面へは、`/api/open` で、いつものブラウザに開く)。画面とサーバーは、HTML の文字列を作らず、外のファイルを読まない(CSP と Trusted Types で止まる)。`plugin/browse/` を直したら、`wiki.py browse` をもう一度動かすと、新しいサーバーに入れ替わる。
 - `open.pyw` は、古い版が PC に残ったまま動く。変えたら `OPENER` の番号を上げる。
-- `plugin/` を変えたら 2 つの `plugin.json` の `version` を上げる(上げないと、入れてある人に届かない)。
+- `plugin/` を変えたら、2 つの `plugin.json` の `version` を `main` より上げる(上げないと、入れてある人に届かず、PR の検査も通らない)。先に別の PR が入ったら、`main` を取り込んで、もう一度上げる。
 - テスト: `python tests/run.py`(同時に動かす。語を渡すと、名前に含むものだけ)。マニフェストの検査: `claude plugin validate .` と `claude plugin validate plugin`。pane のテスト: `claude plugin test plugin`
+- `main` にマージする条件にするテストは、`test.yml` の `passed` 1 つだけ(GitHub の設定で必須にする)。ジョブを足したら、`passed` の `needs` と判定にも足す。`passed` の名前は変えず、`test.yml` に `paths` の絞り込みを付けない(検査が始まらず、マージできないまま待ち続ける)。
 - 機能を変えたら README.md(日本語)を同じ変更で直す。

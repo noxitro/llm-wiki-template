@@ -17,6 +17,7 @@ ERROR, WARN = "ERROR", "WARN"
 TITLE_MAX, DESCRIPTION_MAX, KEYWORD_MAX, RECHECK_MAX, DEPTH_MAX = 120, 400, 80, 200, 4
 AS_CODE = "コードや記号のことなら、バッククォート(`)で囲む"
 IN_FUTURE = "未来の日時"
+NO_TAGS = "タグが無い(1 個以上付ける。置くフォルダと同じ名前は、数に入らない)"
 
 
 class Finding(NamedTuple):
@@ -399,6 +400,8 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
         out += _check_links(where, path, doc.body, exists)
         return out
 
+    if not tags:
+        out.append(Finding(WARN if published else ERROR, where, NO_TAGS))
     if text_of(doc.get(X_CONFIDENCE)) not in CONFIDENCES:
         error(f"確度({X_CONFIDENCE})は {' か '.join(CONFIDENCES)}")
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", text_of(doc.get(X_CREATED))):

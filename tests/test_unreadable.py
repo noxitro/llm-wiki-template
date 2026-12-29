@@ -434,15 +434,14 @@ class SendTest(WriteCase):
         self.b.wiki("search", "x")
         self.assertEqual([s["title"] for s in self.world.doc(foo).get("sources")], ["ビルドの出力", "影の出力"])
         self.a.write(page(base=self.a.base(foo), body=point + text))
-        self.assertState(self.b.approve(second, token), "published")
+        self.assertState(self.b.approve(self.assertState(self.b.approve(second, token), "review")), "published")
         self.assertEqual([s["title"] for s in self.world.doc(foo).get("sources")], ["ビルドの出力", "影の出力"])
 
     def test_a_draft_is_kept_when_the_answer_never_comes(self) -> None:
         """つながったまま返事が来ず、時間切れになっても、下書きの番号を返し、審査に通った分は残して後で出す。"""
-        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
         mine = self.b.save(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None))
         token = self.b.review(mine)
-        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: bar.lib が要る。[^{stem}]\n\n- alice の行。[^{stem}]"))
+        self.assertState(self.a.save(page(base=self.a.base("common/build/foo"), body=None, tags="msvc, alice")), "published")
         with self.world.silent("common/build/foo"):
             told = self.assertState(self.b.save(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]")), "errors")
             self.assertIn(f"`save --id {told.id}` だけを動かす", told)
@@ -452,7 +451,7 @@ class SendTest(WriteCase):
         self.assertEqual(len(self.b.outbox()), 1)
         self.b.repo.update_state(retry_after=0)
         self.b.wiki("search", "x")
-        for text in ("alice の行", "bob の説明。"):
+        for text in ('"alice"', "bob の説明。"):
             self.assertIn(text, self.world.read("common/build/foo"))
 
     def test_the_format_that_was_not_read(self) -> None:
@@ -486,7 +485,13 @@ class SendTest(WriteCase):
         self.assertIn("wiki/common/two.md", self.world.files())
 
 
-class WaitingTest(WriteCase):
+class WaitingCase(WriteCase):
+    def tagged(self) -> None:
+        """alice が、文章でない所だけを直す。bob の審査に通った文章は変わらないので、後でそのまま出せる。"""
+        self.assertState(self.a.save(page(base=self.a.base("common/build/foo"), body=None, tags="msvc, alice")), "published")
+
+
+class WaitingTest(WaitingCase):
     def test_what_was_written_together_is_not_gone(self) -> None:
         """まだ公開していない書き込みの、1 ページだけを重ねられないとき、一緒に書いた新しいページを「無い」と言わない。"""
         base, stem = self.b.base("common/build/foo"), self.world.doc("common/build/foo").get("sources")[0]["id"]
@@ -495,7 +500,7 @@ class WaitingTest(WriteCase):
         with mock.patch.object(Repo, "push", return_value="error: 403"):
             self.assertState(self.b.approve(reply, token), "pending")
         two, raw = self.b.base("common/two"), re.findall(r"raw/2026/12/22/two-[0-9a-f]{8}", self.b.wiki("show", "common/two"))[:1]
-        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: bar.lib が要る。[^{stem}]\n\n- alice の行。[^{stem}]"))
+        self.tagged()
         note = f"注意: まだ公開していない書き込みを、今のページに重ねられない({LOST})。次のページは、その書き込みの前の形か、無いように見える: common/build/foo、common/two。"
         with self.world.out_of_reach("common/build/foo"):
             told = self.b.wiki("show", "common/two")
@@ -515,7 +520,7 @@ class WaitingTest(WriteCase):
             self.assertEqual(len(self.b.outbox()), 1)
         self.b.repo.update_state(retry_after=0)
         self.assertNotIn("重ねられない", self.b.wiki("show", "common/two"))
-        self.assertIn("alice の行", self.world.read("common/build/foo"))
+        self.assertIn('"alice"', self.world.read("common/build/foo"))
         self.assertIn("wiki/common/two.md", self.world.files())
 
     def test_only_what_stands_on_it_is_held_back(self) -> None:
@@ -575,10 +580,10 @@ class WaitingTest(WriteCase):
 
     def test_what_was_just_published_is_not_gone(self) -> None:
         """1 件ずつ公開している途中に、別のセッションが読む。もう公開した分も、読む位置には、まだ無い。"""
-        foo, stem = "common/build/foo", self.world.doc("common/build/foo").get("sources")[0]["id"]
+        foo = "common/build/foo"
         self.pending(evidence("two"), page(base=self.b.base(foo), description="bob の説明。", body=None), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
         self.pending(evidence("three"), page("common/three", title="起動で落ちる", keywords="boot", body="**要点**: 起動。[^three]"))
-        self.a.write(page(base=self.a.base(foo), body=f"**要点**: alice の文。[^{stem}]"))
+        self.tagged()
         with self.world.out_of_reach(foo):
             self.assertIn("無いように見える: common/build/foo、common/two。", self.b.wiki("show", foo))
         self.b.repo.update_state(retry_after=0)
@@ -639,6 +644,10 @@ class WaitingTest(WriteCase):
             for args in (("common/two",), ("common/new",), ("common/new", "--yes")):
                 self.assertIn(f"そのまま残る、このページの根拠: {entry['resource'][1:-3]}(", self.b.admin("purge", *args))
         self.assertEqual(self.b.outbox(), [])
+
+
+class WaitingLaterTest(WaitingCase):
+    """重ねられない書き込みがあるときの続き。根拠・消えたページ・番号と日時。"""
 
     def test_the_evidence_a_later_writing_added(self) -> None:
         """前の書き込みは重ねて読めて、その上に重ねた書き込みだけを読めないときも、後の方が足した公開済みの根拠を、黙っていない。"""
@@ -701,14 +710,14 @@ class WaitingTest(WriteCase):
 
     def test_a_page_named_by_its_old_name(self) -> None:
         """まとめる先を前の名前で書いても、自分の未公開の書き込みを読めないだけなのに、ほかの人とぶつかったと言わない。"""
-        foo, stem = "common/build/foo", self.world.doc("common/build/foo").get("sources")[0]["id"]
+        foo = "common/build/foo"
         for name, title, word in (("old", "影がちらつく", "shadow"), ("three", "影がちらつく(起動時)", "shadow")):
             self.a.write(evidence(name), page(f"common/{name}", title=title, keywords=word, tags="render", body=f"**要点**: 影。[^{name}]", different_from="common/old" if name == "three" else ""))
         self.assertState(self.a.save(section("move", "common/old", base=self.a.base("common/old"), to="common/new")), "published")
         new = self.world.doc("common/new").get("sources")[0]["id"]
         self.pending(page(base=self.b.base(foo), description="bob の説明。", body=None), page("common/new", base=self.b.base("common/new"), title="影がちらつく", body=f"**要点**: bob の影。[^{new}]"))
         three, kept = self.b.base("common/three"), self.b.base("common/new")
-        self.a.write(page(base=self.a.base(foo), body=f"**要点**: alice の文。[^{stem}]"))
+        self.tagged()
         told = []
         with self.world.out_of_reach(foo):
             for to in ("common/new", "common/old"):
@@ -762,14 +771,13 @@ class WaitingTest(WriteCase):
     def test_a_page_written_together_does_not_change_either(self) -> None:
         """一緒に書いた別のページを、ほかの人が直した。下が変わっていないページの、番号と日時は変わらない。"""
         self.a.write(evidence("three"), page("common/three", title="起動で落ちる", keywords="boot", body="**要点**: 起動。[^three]"))
-        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
         self.pending(*(page(name, base=self.b.base(name), description="bob の説明。", body=None) for name in ("common/build/foo", "common/three")))
         first = {name: self.b.base(name) for name in ("common/build/foo", "common/three")}
-        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{stem}]"))
+        self.tagged()
         self.b.now = "2026-12-22T10:40:00Z"
         self.b.repo.update_state(retry_after=0)
         with mock.patch.object(Repo, "push", return_value="error: 403"):
-            self.assertIn("alice の文", self.b.wiki("show", "common/build/foo"))
+            self.assertRegex(self.b.wiki("show", "common/build/foo"), r"tags: .*alice")
             self.assertEqual({name for name in first if self.b.base(name) != first[name]}, {"common/build/foo"})
 
     def test_a_clock_that_was_ahead(self) -> None:

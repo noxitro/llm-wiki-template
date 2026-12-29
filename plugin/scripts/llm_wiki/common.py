@@ -56,6 +56,7 @@ X_FORMAT = X + "format"
 X_PURGED = X + "purged"
 X_RECHECK_WHEN = X + "recheck-when"
 X_SESSION = X + "session"
+X_AUTO = X + "auto"
 
 # これより大きいページは、中身を読まない(点検と検索が 1 件のために止まらないように)
 MAX_PAGE_BYTES = 64 * 1024
@@ -94,7 +95,7 @@ def plain_failures() -> Iterator[None]:
 # ---------------------------------------------------------------------------
 
 # 数の設定と、いちばん小さい値
-_LEAST = {"min_verifications": 1, "valid_days": 1, "max_pages_per_save": 1, "max_page_lines": 1, "max_contradictions": 0, "max_evidence_chars": 1, "max_name_length": 1, "max_tags": 0,
+_LEAST = {"min_verifications": 1, "valid_days": 1, "max_pages_per_save": 1, "max_page_lines": 1, "max_contradictions": 0, "max_evidence_chars": 1, "max_name_length": 1, "max_tags": 1,
           "max_keywords": 0, "search_results": 1, "search_other_scopes": 0, "max_reviews": 1, "candidate_days": 1, "push_attempts": 1, "fetch_interval_seconds": 0, "maintain_items": 1, "maintain_samples": 0,
           "maintain_recheck_days": 0}
 
@@ -142,6 +143,23 @@ def work_mark() -> str:
     """いまの作業(AI のセッション)を見分ける印。番号そのものは残さない。分からないハーネスでは空。"""
     number = next((v for k in ("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID") if (v := os.environ.get(k))), "")
     return hashlib.sha256(number.encode("utf-8", "replace")).hexdigest()[:8] if number else ""
+
+
+def unattended() -> bool:
+    """人が見ていない実行だと、環境から分かるか。分からない道具では False(AI の申告 `save --unattended` で補う)。
+
+    Claude Code の `-p` は ATTENDED を 0 に、GitHub Actions は CI を true にする。Claude Code の方は公式の一覧に載っていないので、0 のときだけを使う。
+    """
+    return os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" or os.environ.get("CI", "").lower() in ("true", "1")
+
+
+def plugin_version() -> str:
+    """このプラグインの版。読めなければ空(書くのも、画面を出すのも止めない)。"""
+    try:
+        data = read_json(PLUGIN_ROOT / "plugin.json")
+    except WikiError:
+        data = None
+    return str(data.get("version") or "") if isinstance(data, dict) else ""
 
 
 def home() -> Path:

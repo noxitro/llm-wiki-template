@@ -53,7 +53,7 @@ class ConfirmTest(WikiTest):
 
     def again(self, now: str, work: str) -> str:
         self.a.now, self.a.work = now, work
-        return self.a.save(evidence("again", body="> build\nok"), section("verify", "common/build/foo", base=self.a.base("common/build/foo"), evidence="again"))
+        return self.a.verify("common/build/foo")
 
     def test_the_same_person_counts_once(self) -> None:
         """min_verifications は、記録の数ではなく、確かめた人の数。"""
@@ -67,7 +67,7 @@ class ConfirmTest(WikiTest):
             self.assertIn("2 人分の記録が要る", self.a.guide(name))
         b = self.world.pc("bob")
         b.now, b.work = "2026-12-25T11:00:00Z", "four"
-        b.save(evidence("other", body="> build\nok"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="other"))
+        b.verify("common/build/foo", "other")
         self.assertIn('status: "stable"', self.world.read("wiki/common/build/foo.md"))
 
     def test_the_same_work_does_not_count(self) -> None:
@@ -87,7 +87,7 @@ class ConfirmTest(WikiTest):
         a.work = "one"
         a.approve(a.save(evidence("w"), page("common/late", title="後で出す話", keywords="late", body="**要点**: 要る。[^w]")))
         a.now, a.work = "2026-12-24T10:00:00Z", "two"
-        a.save(evidence("again", body="> build\nok"), section("verify", "common/late", base=a.base("common/late"), evidence="again"))
+        a.verify("common/late")
         a.now = "2026-12-25T10:00:00Z"
         a.wiki("submit")
         text = self.world.read("wiki/common/late.md")
@@ -133,7 +133,8 @@ class RecheckTest(WikiTest):
         def check(now: str, name: str) -> str:
             b.now = now
             base = b.base("common/build/foo")
-            return b.save(evidence(name, body=f"> build\n{name}"), section("verify", "common/build/foo", base=base, evidence=name), section("seen", "common/build/foo", base=base))
+            reply = b.save(evidence(name, body=f"> build\n{name}"), section("verify", "common/build/foo", base=base, evidence=name), section("seen", "common/build/foo", base=base))
+            return b.approve(reply) if reply.state == "review" else reply
         self.assertState(check("2026-12-22T11:00:00Z", "one"), "published")
         self.assertIn("足さない", check("2026-12-22T12:00:00Z", "two"))
         b.now = "2027-02-28T10:00:00Z"

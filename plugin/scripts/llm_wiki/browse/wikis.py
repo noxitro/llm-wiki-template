@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 from .. import settings, setup
-from ..common import CONFIDENCES, WikiError, now, read_json, write_json
+from ..common import CONFIDENCES, WikiError, now, plugin_version, read_json, write_json
 from ..publish import NOT_FETCHED, refresh_view
 from ..repo import MAIN, RULES, VIEW, Busy, Repo, file_lock, ssh_env, wiki_key
 from ..session import Session
@@ -330,7 +330,7 @@ class Shelf:
 
     def start(self) -> dict:
         """画面が最初に読むもの。呼び名は、検索の書き方と同じものを使う。"""
-        return {"wikis": [{"id": p.id, "key": wiki_key(p.url), "registered": p.registered} for p in places()], "user": setup.load_person().get("user") or "", "version": process.version(), "moved": self.moved,
+        return {"wikis": [{"id": p.id, "key": wiki_key(p.url), "registered": p.registered} for p in places()], "user": setup.load_person().get("user") or "", "version": plugin_version(), "moved": self.moved,
                 "states": query.STATES, "fields": query.FIELDS, "kinds": query.KINDS, "flags": query.FLAGS, "signs": query.SIGNS, "confidences": list(CONFIDENCES)}
 
     def answer(self, name: str, args: dict[str, list[str]]) -> object:
