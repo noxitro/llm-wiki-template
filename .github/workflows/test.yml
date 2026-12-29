@@ -13,6 +13,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.10", "3.13"]
+        part: ["1/2", "2/2"] # 半分ずつ、別の機械で動かす
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -21,3 +22,5 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python tests/run.py
+        env:
+          TEST_PART: ${{ matrix.part }}

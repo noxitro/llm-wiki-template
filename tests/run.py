@@ -20,6 +20,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # 1 つのクラスに待つ秒数
 LIMIT = int(os.environ.get("TEST_LIMIT", "600"))
+# 何番目の組か / 組の数。CI では、組ごとに別の機械で動かす
+PART, PARTS = map(int, os.environ.get("TEST_PART", "1/1").split("/"))
 
 
 def classes(words: list[str]) -> list[str]:
@@ -33,7 +35,7 @@ def classes(words: list[str]) -> list[str]:
     unknown = [w for w in words if not any(w in n for n in names)]
     if unknown:
         raise SystemExit(f"名前に「{'」「'.join(unknown)}」を含むクラスが無い")
-    return [n for n in names if not words or any(w in n for w in words)]
+    return [n for n in names if not words or any(w in n for w in words)][PART - 1::PARTS]
 
 
 def run(name: str) -> tuple[str, int, str, float]:
