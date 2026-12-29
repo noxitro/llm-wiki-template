@@ -70,6 +70,8 @@ class Outcome:
         self.conflicts: list[Conflict] = []
         # 送り直しで外した操作(確かめた記録と、見直した印)
         self.dropped: list[dict] = []
+        # 当てる前からそうなっていて、何も変えなかった操作(「使わない」にする・やめる)
+        self.vain: list[dict] = []
         # 送り直しで、文章が入らなかった。片方のページだけを入れると、ページの間で移した事実が消えるので、変更の全部を入れない
         self.unfit = False
         self.notes: list[str] = []
@@ -478,18 +480,21 @@ class Applier:
     def _look(self, path: str, doc: Doc) -> None:
         if path not in self.outcome.rewritten:  # 同じ変更で文章を直したなら、新しい文章は、まだ見直していない
             doc.set(X_SEEN, format_time(self.now))
-            # 根拠の鍵のように、人が頼んだ見直しにだけ挙がることがある。自動の見直しが付けた印で、それも見終えたことにしない
-            if not self.change.get("unattended") and (self.change.get("draft") or {}).get("maintain"):
-                doc.set(X_SEEN_BY_PERSON, format_time(self.now))
 
     def _seen(self, op: dict) -> None:
-        doc = self._open(op)
-        self._look(op["path"], doc)
+        path, doc, alone = op["path"], self._open(op), self.change.get("unattended")
         # 外すのは、読んだ時に付いていた分だけ。その後に付いた根拠と質問は、まだだれも見ていない
-        doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
-        if op.get("question") and pages.question_of(doc) == op["question"] and not self.change.get("unattended"):  # 人が答えた。自動の実行が見ただけでは、答えになっていない
+        if (self.change.get("draft") or {}).get("maintain"):
+            self._look(path, doc)
+            # 根拠の鍵のように、人が頼んだ見直しにだけ挙がることがある。自動の見直しが付けた印で、それも見終えたことにしない
+            if not alone and path not in self.outcome.rewritten:
+                doc.set(X_SEEN_BY_PERSON, format_time(self.now))
+            doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
+        elif not op.get("question"):  # ふだんの作業では、質問の答えを聞いただけで、ページの全部は見ていない
+            self.outcome.notes.append(f"{short(path)}: 質問は付いていない。ふだんの作業の seen は、答えの済んだ質問を外すだけ(見直した印は、見直しの作業で付ける)")
+        if op.get("question") and pages.question_of(doc) == op["question"] and not alone:  # 人が答えた。自動の実行が見ただけでは、答えになっていない
             doc.set(X_QUESTION, None)
-        self._write(op["path"], doc)
+        self._write(path, doc)
 
     def _question(self, op: dict) -> None:
         """見直しで決められなかったことを、人に聞くまで、ページに残す。"""
@@ -507,6 +512,7 @@ class Applier:
         path = op["path"]
         doc = load(self.tree, path)
         if doc is not None and pages.closed(doc):
+            self.outcome.vain.append(op)
             self.outcome.notes.append(f"{short(path)}: もう「使わない」になっている")
             return
         doc = self._open(op)
@@ -520,11 +526,14 @@ class Applier:
         """「使わない」をやめる。"""
         path = op["path"]
         doc = load(self.tree, path)
-        home = self.tree.read(HOME_PAGE) or ""
-        if shut := pages.closed_scopes(home).get(scope_of(path)):
+        shut = pages.closed_scopes(self.tree.read(HOME_PAGE) or "")
+        # 同じ変更で、閉じていない scope へ移す・まとめるなら、移した先は検索に出る
+        leaving = any(o["op"] in ("move", "retire") and o["path"] == path and scope_of(o["to"]) not in shut for o in self.change["ops"])
+        if (shut := shut.get(scope_of(path))) and not leaving:
             self.outcome.notes.append(f"{short(path)}: scope {scope_of(path)} ごと閉じてある({shut['closed_at'][:10]}、{shut['closed_user']} が決めた)ので、このページだけを戻しても、検索には出ない。scope を開けるのは人(`wiki_admin.py open-scope`)")
         if doc is None or not pages.closed(doc):
             self._open(op)
+            self.outcome.vain.append(op)
             self.outcome.notes.append(f"{short(path)}: 「使わない」にはなっていない")
             return
         if op["read"] != text_mark(doc):

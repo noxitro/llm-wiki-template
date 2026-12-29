@@ -574,11 +574,14 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
                               _next_mark(), *_written(draft)], draft)
     else:
         draft.sign(False, pick is not None or answered, declared)
+    agreed = draft.data.get("agreed") or []
     if answered:
-        # 聞いた分だけ。答えと一緒に新しく足した分や、聞いた後に中身が変わった分は、もう一度聞く。取り消した分と、人が見ていない実行の答えは、覚えない(後で同じものを渡したときに、聞かずに進んでしまう)
-        asked_of, left = draft.data.pop("closing", None) or [], {s.name for s in draft.sections if s.kind == "close"}
-        if not draft.unattended:
-            draft.data["agreed"] = [*(draft.data.get("agreed") or []), *(a for a in asked_of if a[0] in left)]
+        # 聞いた分だけ。答えと一緒に新しく足した分や、聞いた後に中身が変わった分は、もう一度聞く。人が見ていない実行の答えは、覚えない
+        asked_of = draft.data.pop("closing", None) or []
+        agreed = agreed if draft.unattended else [*agreed, *asked_of]
+    # 取り消した分の答えは、前に覚えたものも消す(後で同じものを渡したときに、聞かずに進んでしまう)
+    left = {s.name for s in draft.sections if s.kind == "close"}
+    draft.data["agreed"] = [a for a in agreed if a[0] in left]
     if pick is not None:
         given_now = {s.name for s in parsed.sections if s.kind == "page"} if parsed else set()
         if left := [p for p in _undecided(session, draft) if p in given_now and p not in chosen]:  # 渡したばかりのページを、黙って捨てない
@@ -752,7 +755,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
     new = [op for op in change["ops"] if op["op"] == "page" and op["base"] is None and op["path"] in outcome.created]
     new = [op for op in new if draft.data["propose"] and op["path"] not in (draft.data.get("chosen") or [])]
     draft.data.pop("closing", None)
-    closing = [op for op in change["ops"] if op["op"] == "close" and op["path"] in outcome.touched and _asked(op) not in (draft.data.get("agreed") or [])]
+    closing = [op for op in change["ops"] if op["op"] == "close" and op not in outcome.vain and _asked(op) not in (draft.data.get("agreed") or [])]
     if new or unsure or closing:  # 答えをもらうまで、審査にも公開にも進めない
         return _wait(session, draft, new, alike, later, closing)
     if outcome.needs_review:
@@ -763,6 +766,8 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         if not ACTOR_RE.match(reviewer):
             raise WikiError("--reviewer に、審査した AI を <ハーネス>/<モデル> の形で書く", state="errors")
         change.update(reviewer=reviewer, judged=record["judged"])  # 公開の直前に当て直した結果と比べる(publish.judged)
+    # 何も変えなかった「使わない」と、その取りやめは、出さない。待つ間にほかの人が戻す・閉じると、人に聞いていないのに、それを打ち消してしまう
+    change["ops"] = [op for op in change["ops"] if op not in outcome.vain]
     with session.repo.lock():
         # 順番を待つ間に、別のコマンドが同じ下書きを出した・消した・直したなら、ここで止まる
         Draft.load(session, draft.id)
@@ -772,6 +777,8 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         # 見直しは頼まれた作業なので、ためずに出す。ただし、ためてある分があれば、それを重ねたページを読んで書いているので、一緒にためる
         if session.manual and (not draft.data["maintain"] or any(c.get("held") for c in Outbox(session.repo).load())):
             return _hold(session, draft, change, outcome)
+        vain = {short(op["path"]) for op in outcome.vain}
+        session.notes += [n for n in outcome.notes if n.split(":", 1)[0] in vain]
         return _answer(session, draft, change, publish(session.repo, session.config, session.now, own=change))
 
 

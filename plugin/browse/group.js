@@ -27,6 +27,7 @@ export async function group({ verb, name, signal }) {
   const query = term(kind.field, verb === 'folder' ? `${name}/` : name);
   const note = verb === 'scope' ? wiki.scopes.find(s => s.name === name)?.description : verb === 'type' ? wiki.types[name] : '';
   const shut = verb === 'scope' ? wiki.scopes.find(s => s.name === name)?.closed : null;
+  const rest = shut ? `${query} ${term('state', '使わない')}` : query;  // 閉じた scope のページは、そう書いたときだけ出る。グラフには出ない
   const popular = [...inside].sort((a, b) => b.backlinks - a.backlinks).filter(r => r.backlinks).slice(0, 5);
   const care = inside.filter(needsCare).length;
   const old = all.length - inside.length;
@@ -40,7 +41,7 @@ export async function group({ verb, name, signal }) {
     body: h('div', { class: 'group' },
       note ? h('p', { class: 'lead' }, titled(note)) : null,
       shut ? h('p', { class: 'band quiet' }, icon('help'), h('span', null, ending(shut, 'この scope は、使わないことになりました。'), 'ページは残っていて、開けば読めます。')) : null,
-      h('p', { class: 'group-links' }, h('a', { class: 'button small', href: to('search', { q: query }) }, icon('search'), 'この中を探す'), h('a', { class: 'button small', href: to('list', { q: query }) }, icon('list'), '一覧'), h('a', { class: 'button small', href: to('map', { q: query }) }, icon('map'), 'グラフ'), mark),
+      h('p', { class: 'group-links' }, h('a', { class: 'button small', href: to('search', { q: rest }) }, icon('search'), 'この中を探す'), h('a', { class: 'button small', href: to('list', { q: rest }) }, icon('list'), '一覧'), shut ? null : h('a', { class: 'button small', href: to('map', { q: query }) }, icon('map'), 'グラフ'), mark),
       deeper.length ? h('section', null, h('h2', null, '話題'), h('ul', { class: 'topics' }, deeper.map(([v, n]) => h('li', null, h('a', { href: to(`folder/${name}/${v}`) }, v), h('span', { class: 'count' }, number(n)))))) : null,
       inside.length ? pageList(inside, 'pages') : empty(all.length ? 'いま使われているページは、ありません' : 'まだページがありません', all.length ? null : 'この scope の話を AI が書くと、ここに並びます。')),
     aside: [

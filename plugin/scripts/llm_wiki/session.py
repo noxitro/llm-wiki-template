@@ -7,7 +7,7 @@ from typing import Iterable
 
 from . import custom, pages, setup
 from .common import COMMON, FORMAT, HOME_PAGE, NOT_READ, WikiError, load_config, now, some_of
-from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, read_view, refresh, release, resting, wiki_format
+from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, offline, read_view, refresh, release, wiki_format
 from .repo import HALTED, Repo, Tree, Unreadable, is_page, wiki_key
 from .search import Index
 
@@ -126,7 +126,7 @@ class Session:
 
     def index(self, quiet: bool = False) -> Index:
         """quiet なら、ほかのページのことを引くだけ。取り寄せるのを長くは待たず(つながらなかった直後と、続きの部では、待ちもしない)、取り寄せられなかったページがあっても、答えの注意にはしない。"""
-        wait = None if not quiet else 0 if self.local or resting(self.repo) else QUIET_WAIT
+        wait = None if not quiet else 0 if self.local or offline(self.repo) else QUIET_WAIT
         index = Index(self.repo, self.open(), self.config, shut=self.shut, wait=wait)
         if not quiet:
             self.absent = index.absent
