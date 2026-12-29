@@ -1,6 +1,6 @@
 ---
 name: wiki-manage
-description: 「wiki を使えるようにして」「wiki をセットアップして」「wiki の設定を開いて」「wiki の設定を変えて」「このプロジェクトで wiki を使えるようにして」「このフォルダでは別の wiki を使って」「wiki のアイコンを置いて」「scope を足して」「wiki の決まりを確かめて」「wiki の種類や決まりを変えて」「wiki の根拠を消して」と頼まれたときだけ使う。LLM Wiki の設定の画面を開く。画面でできない管理の操作もする。
+description: 「wiki を使えるようにして」「wiki をセットアップして」「wiki の設定を開いて」「wiki の設定を変えて」「このプロジェクトで wiki を使えるようにして」「このフォルダでは別の wiki を使って」「wiki のアイコンを置いて」「wiki の案内を置き直して」「scope を足して」「wiki の決まりを確かめて」「wiki の種類や決まりを変えて」「wiki の根拠を消して」と頼まれたときだけ使う。LLM Wiki の設定の画面を開く。画面でできない管理の操作もする。
 allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
@@ -28,6 +28,7 @@ LLM Wiki の設定の画面を開く。使い始めるときも、設定を変�
 | 空のリポジトリに最初の中身を入れる | `<admin> init-wiki` |
 | この wiki だけの決まりを確かめる | `<admin> wiki-rules`(使い始めるときと、`state: rules_changed` が出たとき) |
 | 書き方・使う所・公開の仕方 | `<admin> settings` に `--write <auto か propose か ask>`・`--everywhere <on か off>`・`--submit <auto か manual>` |
+| PC 全体の案内が前の版のままなので、置き直す(画面には無い) | `<admin> settings --everywhere on` |
 | フォルダごとの設定 | `<admin> settings --folder <パス>` に `--wiki <登録した URL>`・`--write`・`--off`・`--on`・`--forget` |
 | scope を見る・足す | `<admin> scopes`、`<admin> add-scope <名前> --description "<1 行の説明>"`。名前は、wiki を読める人全員に見える |
 | プロジェクトで使う | プロジェクトのルートで `<admin> setup-project --scope <scope>`(`--scope` は省ける。このプロジェクトだけ書き方を変えるなら `--write`) |

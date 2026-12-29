@@ -18,9 +18,9 @@ PROJECT_FILE = ".llm-wiki.json"
 CLAUDE_GUIDE = ".claude/rules/llm-wiki.md"
 COPILOT_GUIDE = ".github/instructions/llm-wiki.instructions.md"
 SUBMITS = ("auto", "manual")
-# 新しいページを、いつ書くか。auto は聞かずに書く、propose は選んでもらってから書く、ask は頼まれたときだけ書く
+# 新しいページを、いつ書くか。auto は書いてよいかを聞かずに書く、propose は選んでもらってから書く、ask は頼まれたときだけ書く
 WRITES = ("auto", "propose", "ask")
-WRITE_NAMES = {"auto": "自動(聞かずに書く)", "propose": "提案(新しいページは、選んでもらってから書く)", "ask": "頼んだときだけ"}
+WRITE_NAMES = {"auto": "自動(中身に迷った所だけ聞く)", "propose": "提案(新しいページは、選んでもらってから書く)", "ask": "頼んだときだけ"}
 FOLDERS_MAX = 200
 URL_MAX = 300
 
@@ -30,14 +30,14 @@ GUIDE = """\
 {where}wiki のファイルは直接読み書きせず、いつもスキルを通す。
 
 - **作業の前**: 調査・設計・不具合の対応・ビルドや環境の問題に取りかかるときは、先に `{prefix}wiki-query` スキルで、同じ話題のページが無いかを探す。無ければ何も言わずに続ける。
-- **作業の区切り**: コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見があれば、`{prefix}wiki-ingest` スキルで書く。読んだページの主張をその場で確かめられたときも、同じスキルで記録を足す。無ければ何もしない。{write}
+- **作業の区切り**: コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見(使えるか迷うものも)があれば、`{prefix}wiki-ingest` スキルで書く。読んだページの主張をその場で確かめられたときも、同じスキルで記録を足す。明らかに役に立たないものしか無ければ、何もしない。{write}
 - 人が読む報告には、使ったページの題名を挙げる。
 """
 
 
 IN_PROJECT = "このプロジェクトは、裏取りできた知見を溜める LLM Wiki を使う{scope}。"
 ON_PC = "この PC では、どのフォルダの作業でも、裏取りできた知見を溜める LLM Wiki を使う。プロジェクトに LLM Wiki の案内が別にあれば、そちらに従う。`state: off` が返ったフォルダでは、何も言わずに、この wiki を使わないで続ける。"
-HOW_TO_WRITE = "人に聞くか、聞かずに書くかは、人の設定で決まっていて、スキルの返事に出る。"
+HOW_TO_WRITE = "書いてよいかを人に聞くかは、人の設定で決まっていて、スキルの返事に出る。中身で迷ったら、黙ってやめず、スキルの決まりのとおりに人に聞く。"
 
 
 def _guides(where: str) -> dict[str, str]:
@@ -204,6 +204,14 @@ def person_guides() -> dict[Path, str]:
         return Path(given) if given else home() / name
     claude, copilot = _guides(ON_PC).values()
     return {place("CLAUDE_CONFIG_DIR", ".claude") / "rules" / "llm-wiki.md": claude, place("COPILOT_HOME", ".copilot") / "instructions" / "llm-wiki.instructions.md": copilot}
+
+
+def old_guides(person: dict) -> list[str]:
+    """置いたときのままで、今の版の文と違う案内。人が直したものは入れない。"""
+    placed = person.get("guides")
+    if not person.get("everywhere") or not isinstance(placed, dict):
+        return []
+    return [str(path) for path, text in person_guides().items() if (there := _text(path)) is not None and there != text and placed.get(str(path)) == _hash(there)]
 
 
 def settings_of(person: dict) -> dict:
