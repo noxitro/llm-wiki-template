@@ -145,11 +145,40 @@ def same_folder(one: str, other: str) -> bool:
     return _same(one) == _same(other)
 
 
+def _main_folder(start: Path) -> tuple[str, str] | None:
+    """git の別の作業ツリーの中なら、その作業ツリーのルートと、本体のリポジトリで start に当たる場所。"""
+    here = Path(os.path.realpath(start))
+    root = next((f for f in (here, *here.parents) if (f / ".git").exists()), None)
+    if root is None or not (root / ".git").is_file():
+        return None
+    try:
+        own = Path(os.path.normpath(root / (root / ".git").read_text(encoding="utf-8").partition("gitdir:")[2].strip()))
+        common = Path(os.path.normpath(own / (own / "commondir").read_text(encoding="utf-8").strip()))
+    except (OSError, ValueError):  # サブモジュールなど
+        return None
+    return str(root), str((common.parent if common.name == ".git" else common) / here.relative_to(root))
+
+
 def folder_rule(person: dict, start: Path) -> dict:
-    """このフォルダに当てはまる、人ごとの設定(いちばん深いもの)。無ければ空。"""
-    here = _same(start)
-    inside = [r for r in person.get("folders") or [] if here == _same(r["path"]) or here.startswith(_same(r["path"]).rstrip(os.sep) + os.sep)]
-    return max(inside, key=lambda r: len(_same(r["path"])), default={})
+    """このフォルダに当てはまる、人ごとの設定。wiki と write は、それを決めてある、いちばん深いフォルダのもの。off は、いちばん深いフォルダのもの。無ければ空。"""
+    def inside(place: str, folder: str) -> bool:
+        return place == folder or place.startswith(folder.rstrip(os.sep) + os.sep)
+    rules = sorted(((_same(r["path"]), r) for r in person.get("folders") or []), key=lambda it: -len(it[0]))
+    here, main = _same(start), _main_folder(start) if rules else None
+    fits = [it for it in rules if inside(here, it[0])]
+    if main:  # 作業ツリーそのものに決めた設定、本体のフォルダの設定、作業ツリーを置いた所の設定の順
+        tree, there = _same(main[0]), _same(main[1])
+        own = [it for it in fits if inside(it[0], tree)]
+        fits = [*own, *(it for it in rules if inside(there, it[0]) and it not in own), *(it for it in fits if it not in own)]
+    if not fits:
+        return {}
+    return {**{k: v for k in ("wiki", "write") if (v := next((r[k] for _, r in fits if r.get(k)), ""))}, "off": bool(fits[0][1].get("off")), "path": fits[0][1]["path"]}
+
+
+def folders_shown(person: dict) -> list[dict]:
+    """見せるための、フォルダごとの設定。above は、書いていない項目に、上のフォルダから効くもの。"""
+    return [{**r, "above": {k: v for k, v in folder_rule({"folders": [f for f in person["folders"] if not same_folder(f["path"], r["path"])]}, Path(r["path"])).items() if k in ("wiki", "write")}}
+            for r in person["folders"]]
 
 
 def person_guides() -> dict[Path, str]:
@@ -202,8 +231,17 @@ def checked_settings(person: dict, wanted: dict) -> dict:
     return {**new, "folders": folders}
 
 
-def save_settings(wanted: dict, mark: str = "", dry_run: bool = False) -> tuple[dict, list[str]]:
-    """設定を書き、PC 全体の案内を置くか片付ける。返すのは、新しい設定と、何がどう変わるか。"""
+def _hash(text: str | None) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def _aside(path: Path) -> Path:
+    """人が書いたファイルを、消さずによけておく場所。"""
+    return next(p for n in range(1, 1000) if not (p := path.with_name(f"{path.name}.bak{n if n > 1 else ''}")).exists())
+
+
+def save_settings(wanted: dict, mark: str = "", dry_run: bool = False) -> tuple[dict, list[str], list[str]]:
+    """設定を書き、PC 全体の案内を置くか片付ける。返すのは、新しい設定と、何がどう変わるかと、人が書いた案内をどう扱うか。"""
     person = load_person()
     if not person.get("user"):
         raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に setup-user を行う", state="not_set_up")
@@ -211,22 +249,38 @@ def save_settings(wanted: dict, mark: str = "", dry_run: bool = False) -> tuple[
         raise WikiError("見せたときから、設定がほかの所で変わっている。今の設定を読み直す", state="conflict")
     old, new = settings_of(person), checked_settings(person, wanted)
     changed = [f"{k}: {json.dumps(old[k], ensure_ascii=False)} → {json.dumps(new[k], ensure_ascii=False)}" for k in new if old[k] != new[k]]
-    guides = person_guides()
-    for path, text in guides.items():
-        there = _text(path)
-        if new["everywhere"] and there != text:
-            changed.append(f"{path}: {'新しく置く' if there is None and not path.exists() else '書き直す'}(どのフォルダでも、AI が自分から wiki を使うようになる)")
-        elif not new["everywhere"] and path.exists():
-            changed.append(f"{path}: 消す")
+    kept = []
+    placed = dict(person.get("guides") or {}) if isinstance(person.get("guides"), dict) else {}  # 置いた案内と、その中身。これと違えば、人が書いたもの
+    todo: list[tuple[Path, str | None, Path | None]] = []
+    for path, text in person_guides().items():
+        there, name = _text(path), str(path)
+        ours = not path.exists() or there is not None and (there == text or placed.get(name) == _hash(there))
+        if new["everywhere"] and (ours or not old["everywhere"]):
+            aside = None if ours else _aside(path)
+            todo.append((path, text, aside))
+            placed[name] = _hash(text)
+            if there != text:
+                changed.append(f"{path}: {'書き直す' if path.exists() else '新しく置く'}(どのフォルダでも、AI が自分から wiki を使うようになる)")
+            if aside:
+                kept.append(f"{path} には、ほかの中身があったので、{aside.name} に名前を変えて残す")
+        elif old["everywhere"] and not new["everywhere"]:
+            placed.pop(name, None)
+            if ours and path.exists():
+                todo.append((path, None, None))
+                changed.append(f"{path}: 消す")
+            elif not ours:
+                kept.append(f"{path} は、手で直してあるので残す。AI が wiki を使い続けるので、要らなければ人が消す")
     if not dry_run:
         folders = [{k: v for k, v in rule.items() if v} for rule in new["folders"]]
-        write_json(person_file(), {**person, **new, "folders": folders})
-        for path, text in guides.items():
-            if new["everywhere"]:
+        write_json(person_file(), {**{k: v for k, v in person.items() if k != "guides"}, **new, "folders": folders, **({"guides": placed} if placed else {})})
+        for path, text, aside in todo:
+            if aside:
+                patiently(lambda path=path, aside=aside: os.replace(path, aside))
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
                 write_text(path, text)
-            elif path.exists():
-                path.unlink()
-    return new, changed
+    return new, changed, kept
 
 
 def guess_user() -> dict:

@@ -33,7 +33,7 @@ class EmptyTest(WikiTest):
         self.assertIn("まだ何も変えていない", shown)
         self.assertFalse((a.home / ".llm-wiki.json").exists())
         a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url, "--yes")
-        self.assertEqual(json.loads((a.home / ".llm-wiki.json").read_text(encoding="utf-8")), {"user": "alice", "email": NOREPLY, "submit": "auto", "wikis": [self.world.url]})
+        self.assertEqual(json.loads((a.home / ".llm-wiki.json").read_text(encoding="utf-8")), {"user": "alice", "email": NOREPLY, "submit": "auto", "write": "auto", "wikis": [self.world.url]})
         self.assertIn("まだ何も変えていない", a.admin("init-wiki"))
         a.admin("init-wiki", "--yes")
         self.assertEqual(self.world.files(), ["README.md", "wiki/common/.gitkeep", "wiki/index.md"])
@@ -160,7 +160,7 @@ class SetupTest(WikiTest):
         a = self.world.pc("alice")
         with mock.patch.object(setup, "guess_user", return_value={}):
             a.admin("setup-user", "--submit", "manual", "--yes")
-        self.assertEqual(json.loads((a.home / ".llm-wiki.json").read_text(encoding="utf-8")), {"user": "alice", "email": "alice@users.noreply.github.com", "submit": "manual", "wikis": [self.world.url]})
+        self.assertEqual(json.loads((a.home / ".llm-wiki.json").read_text(encoding="utf-8")), {"user": "alice", "email": "alice@users.noreply.github.com", "submit": "manual", "write": "auto", "wikis": [self.world.url]})
 
     def test_another_user_does_not_inherit_the_address(self) -> None:
         a = self.world.pc("alice")
@@ -267,7 +267,7 @@ class SetupTest(WikiTest):
                 file.write_text(bad, encoding="utf-8")
                 self.assertRegex(a.wiki("search", "x"), "作り直す|bad_url")
                 told = a.admin("setup-project", "--scope", "render", "--wiki", self.world.url, "--yes")
-                self.assertRegex(told, r"- \.llm-wiki\.json: (今の中身は使えないので、作り直す|wiki と scope を書き換える)")
+                self.assertRegex(told, r"- \.llm-wiki\.json: (今の中身は使えないので、作り直す|wiki と scope と)")
                 self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {"wiki": self.world.url, "scope": "render"})
 
     def test_setting_up_a_project_again_keeps_or_tells(self) -> None:

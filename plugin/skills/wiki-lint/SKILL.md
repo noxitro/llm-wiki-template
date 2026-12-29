@@ -2,10 +2,7 @@
 name: wiki-lint
 description: 「wiki を点検して」「wiki を見直して」と頼まれたときだけ使う。LLM Wiki の全体を点検し、古くなったページ・重なったページ・矛盾を見直す。
 disable-model-invocation: true
-allowed-tools:
-  - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
+allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
 LLM Wiki を点検し、見直す。コードの lint とは関係が無い。

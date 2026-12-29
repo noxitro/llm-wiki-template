@@ -1,10 +1,7 @@
 ---
 name: wiki-submit
 description: 「wiki を出して」「wiki を submit して」「wiki への書き込みを取り消して」と頼まれたときだけ使う。この PC にためてある、LLM Wiki への書き込みを公開する・取り消す。
-allowed-tools:
-  - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
+allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
 ためてある書き込みを公開する。取り消すよう頼まれたときは、公開せずに、下の「取り消すとき」だけを行う。

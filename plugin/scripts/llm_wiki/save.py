@@ -146,13 +146,30 @@ def waiting_drafts(repo: Repo, older_than: float = 0) -> list[dict]:
 CANDIDATE = ("ask", "later")
 
 
+def _split(sections: list[Section], away: set[str]) -> tuple[list[Section], list[Section]]:
+    """区切りを、残す分と、away のページの分に分ける。根拠は、引用している側に付ける(両方なら両方。どこも引用していなければ、残す側)。"""
+    def cited(some: list[Section]) -> set[str]:
+        return {i for s in some if s.kind != "evidence" for i in [*pages.cited_ids(s.body or ""), *s.list("evidence")]}
+    gone = [s for s in sections if s.kind == "page" and s.name in away or s.kind == "retire" and s.head.get("to") and page_path(s.head["to"]) in away]
+    keys = {s.key for s in gone}
+    rest = [s for s in sections if s.kind != "evidence" and s.key not in keys]
+    mine, theirs = cited(rest), cited(gone)
+    return [s for s in sections if s.key not in keys and (s.kind != "evidence" or s.name in mine or s.name not in theirs)], [s for s in sections if s.key in keys or s.kind == "evidence" and s.name in theirs]
+
+
 def _expired(session: Session, data: dict) -> bool:
-    """選ばれないまま日がたった候補なら、消す。"""
+    """選ばれないまま日がたった候補なら、消す。一緒に渡された、今あるページの直しは、書きかけとして残す。"""
     if data.get("state") not in CANDIDATE or time.time() - float(data.get("updated") or 0) < session.config["candidate_days"] * 86400:
         return False
+    rest, _ = _split([Section.from_dict(s) for s in data["sections"]], set(data.get("waiting") or [s["name"] for s in data["sections"]]))
     with drafts_lock(session.repo):
-        draft_file(session.repo, data["id"]).unlink(missing_ok=True)
-    return True
+        if not any(s.kind != "evidence" for s in rest):
+            draft_file(session.repo, data["id"]).unlink(missing_ok=True)
+            return True
+        data.pop("waiting", None)
+        data.update(sections=[s.as_dict() for s in rest], state="ready")
+        write_json(draft_file(session.repo, data["id"]), data)
+    return False
 
 
 def _pages_in(data: dict) -> str:
@@ -470,8 +487,10 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         done = _pick(session, draft, [page_path(p) for p in pick])
         if done:
             return done
+    if asked:
+        draft.data["asked"] = True
     if asked or pick is not None:
-        draft.data["asked"], draft.reading = True, False
+        draft.reading = False
     if more:
         draft.store("more")
         return Reply("more", [f"受け取った({len(draft.sections)} 区切り)。続きを `save --id {draft.id}` で渡す。最後の分は `end` で終える。", _next_mark()], draft)
@@ -510,17 +529,13 @@ def _new_pages(session: Session, draft: Draft) -> list[str]:
 
 def _pick(session: Session, draft: Draft, chosen: list[str]) -> Reply | None:
     """人が選ばなかった新しいページと、そこでだけ使う根拠を外す。何も残らなければ、下書きを消す。"""
-    new = _new_pages(session, draft)
+    settled = draft.data.get("chosen") or []
+    new = [p for p in _new_pages(session, draft) if p not in settled]
     unknown = [p for p in chosen if p not in new]
     if unknown:
         raise WikiError(f"{short(unknown[0])} は、この下書きの新しいページではない。選べるのは {'、'.join(map(short, new)) or 'もう無い'}", state="errors")
-
-    def cited(sections: list[Section]) -> set[str]:
-        return {i for s in sections if s.kind != "evidence" for i in [*pages.cited_ids(s.body or ""), *s.list("evidence")]}
-    dropped = [s for s in draft.sections if s.kind == "page" and s.name in new and s.name not in chosen]
-    kept = [s for s in draft.sections if s.key not in {d.key for d in dropped}]
-    unused = cited(dropped) - cited(kept)
-    kept = [s for s in kept if s.kind != "evidence" or s.name not in unused]
+    draft.data["chosen"] = [*settled, *chosen]
+    kept, _ = _split(draft.sections, set(new) - set(chosen))
     if any(s.kind != "evidence" for s in kept):
         draft.data["sections"] = [s.as_dict() for s in kept]
         return None
@@ -531,6 +546,17 @@ def _pick(session: Session, draft: Draft, chosen: list[str]) -> Reply | None:
 
 def _propose(session: Session, draft: Draft, new: list[dict], later: bool) -> Reply:
     """新しいページを書くかを、人に選んでもらう。"""
+    # 書き方が違うフォルダで続きをしても、選んでもらうまでは書かない
+    draft.data["propose"], draft.data["waiting"] = True, [op["path"] for op in new]
+    rest, away = _split(draft.sections, set(draft.data["waiting"]))
+    if later and any(s.kind != "evidence" for s in rest):  # 今あるページの直しと、確かめた記録は、待たせずに進める
+        apart = Draft(session, {**copy.deepcopy(draft.data), "id": secrets.token_hex(4), "sections": [s.as_dict() for s in away], "tries": 0, "packets": 0, "review": {}, "clashed": {}})
+        apart.store("later")
+        draft.data["sections"] = [s.as_dict() for s in rest]
+        draft.data.pop("waiting")
+        draft.store("ready")
+        session.notes.append(f"新しいページ({'、'.join(short(op['path']) for op in new)})は、候補 {apart.id} に分けて、この PC に残した。下は、残りの直しの分")
+        return _go_on(session, draft, True, "", "", "")
     if later:
         draft.store("later")
         return Reply("later", [f"候補として、この PC に残した。{session.config['candidate_days']} 日のうちに、人が答えられる作業があれば、そこで聞く。今はこれで終わり。"], draft)
@@ -570,7 +596,8 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
     if reason:  # 点検には通るので、このまま進めると、同じ中身を審査して、また断られる
         return _again(draft, "errors", [f"前に出せなかった理由: {reason}", "", "直した区切りだけを渡し直す(理由がもう当てはまらなければ、区切りを 1 つ、そのまま渡す)。", *kept])
     new = [op for op in change["ops"] if op["op"] == "page" and op["base"] is None and op["path"] in outcome.created]
-    if new and session.write == "propose" and not (draft.data.get("asked") or draft.data["maintain"]):
+    new = [op for op in new if op["path"] not in (draft.data.get("chosen") or [])]
+    if new and (session.write == "propose" or draft.data.get("propose")) and not (draft.data.get("asked") or draft.data["maintain"]):
         return _propose(session, draft, new, later)
     if outcome.needs_review:
         digest = _digest(change, outcome)

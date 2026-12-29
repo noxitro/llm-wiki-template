@@ -1,0 +1,51 @@
+"""人ごとの設定を、見せる・変える。コマンド(wiki_admin.py settings)と、設定の画面(ブラウザ・Copilot の canvas・Claude Code の pane)が、同じものを使う。"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from . import setup
+from .common import WikiError
+from .publish import switched
+from .repo import wiki_key
+
+# 選べるもの: [値, 名前, 説明]。どの画面でも同じ言葉を使う
+CHOICES = {
+    "write": [["auto", "自動", "条件を満たす知見を、AI が聞かずに書く"], ["propose", "提案", "新しいページは、選択肢で聞いてから書く。今あるページの直しは聞かない"], ["ask", "頼んだときだけ", "頼まれるまで書かない。探して読むのは、いつもどおり"]],
+    "everywhere": [["off", "設定を置いたプロジェクトだけ", "ほかのフォルダでは、頼んだときだけ使う"], ["on", "PC 全体", "どのフォルダの作業でも、AI が自分から探して書く"]],
+    "submit": [["auto", "書き終わるたび", "審査を通ったら、すぐに公開する"], ["manual", "頼んだとき", "「公開して」と頼むまで、この PC に置いておく"]],
+}
+
+
+def show(person: dict | None = None) -> dict:
+    person = setup.load_person() if person is None else person
+    if not person.get("user"):
+        raise WikiError("この PC では、まだ wiki を使う設定をしていない。AI に「wiki のセットアップをして」と頼む", state="not_set_up")
+    now = setup.settings_of(person)
+    return {**now, "folders": setup.folders_shown(now), "names": {u: "/".join(wiki_key(u).split("/")[-2:]) for u in now["wikis"]}, "mark": setup.settings_mark(person), "choices": CHOICES, "home": str(Path.home()),
+            "guides": [str(p) for p in setup.person_guides()]}
+
+
+def change(wanted: object, mark: str = "", yes: bool = True) -> dict:
+    """変えたい所だけを受け取る。folder は 1 つのフォルダの設定(書いた項目だけを変える)、forget は設定を消すフォルダ。
+
+    mark は、見せたときの印。その後に変わっていれば、書かずに止まる。yes でなければ、何が変わるかを答えるだけ。
+    """
+    now = show()
+    if not isinstance(wanted, dict):
+        raise WikiError("変えたい設定を、名前と値の組で書く", state="errors")
+    wanted = dict(wanted)
+    rule, forget = wanted.pop("folder", None), wanted.pop("forget", None)
+    if rule is not None or forget is not None:
+        path = forget if rule is None else rule.get("path") if isinstance(rule, dict) else None
+        if not isinstance(path, str) or not path.strip() or "folders" in wanted:
+            raise WikiError("フォルダの場所が無い", state="errors")
+        path = os.path.expanduser(path.strip().strip('"'))
+        # 並びを変えない。同じフォルダがあれば、書いてある項目だけを差し替える
+        at = next((i for i, r in enumerate(now["folders"]) if setup.same_folder(r["path"], path)), len(now["folders"]))
+        old = now["folders"][at:at + 1]
+        new = [] if rule is None else [{**(old[0] if old else {"wiki": "", "write": "", "off": False}), **rule, "path": old[0]["path"] if old else path}]
+        wanted["folders"] = [*now["folders"][:at], *new, *now["folders"][at + 1:]]
+    after, changed, kept = setup.save_settings(wanted, mark, dry_run=not yes)
+    told = switched(after["wikis"], [], after["submit"] == "manual", yes) if after["submit"] != now["submit"] else []
+    return {**show(), **after, "folders": setup.folders_shown(after), "changed": changed, "told": told, "kept": kept}

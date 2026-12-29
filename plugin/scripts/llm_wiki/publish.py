@@ -695,3 +695,19 @@ def settle(notes: list[str], result: Result) -> None:
     """refresh の後に、全部を出し終えた。その時の、出せずに残っているという知らせは、もう古いので外す。"""
     if not result.pending:
         notes[:] = [n for n in notes if not isinstance(n, Unsent)]
+
+
+def switched(wikis: list[str], added: list[str], manual: bool, yes: bool) -> list[str]:
+    """出すときの設定を変えるか、外していた wiki を登録し直す(added)と、まだ出していない書き込みがどうなるか。「頼んだとき」に変えたなら、頼まれるまで出さない印を付ける。"""
+    out = []
+    for url in wikis:
+        repo, outbox = Repo(url), Outbox(Repo(url))
+        found = [c for c in outbox.load() if c.get("draft") and (url in added or bool(c.get("held")) != manual)]
+        if found:
+            out.append(f"まだ出していない書き込み {len(found)} 件({' / '.join(map(names_of, found))})は、{'頼まれるまで出さない' if manual else '次に wiki を使うときに公開する'}")
+        if found and manual and yes:
+            with repo.lock():
+                for change in outbox.load():
+                    if change.get("draft"):
+                        outbox.save({**change, "held": True})
+    return out

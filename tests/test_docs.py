@@ -19,7 +19,7 @@ from llm_wiki.output import FENCE_NOTE
 
 SKILLS = sorted((PLUGIN / "skills").glob("*/SKILL.md"))
 RULES = sorted((PLUGIN / "rules").glob("*.md"))
-AGENT = PLUGIN / "agents" / "wiki-review.agent.md"
+AGENT = PLUGIN / "com.github.copilot" / "agents" / "wiki-review.agent.md"
 TEXTS = [*SKILLS, *RULES, AGENT, ROOT / "README.md", ROOT / "AGENTS.md", *sorted((PLUGIN / "page-repo").rglob("*.md"))]
 
 
@@ -49,7 +49,7 @@ class SkillTest(unittest.TestCase):
 
     def test_permission_covers_only_the_everyday_entry(self) -> None:
         for path in SKILLS:
-            head = Doc.parse(re.sub(r"^  - ((?:Bash|PowerShell)\(.*\))$", r"  - '\1'", read(path), flags=re.MULTILINE))
+            head = Doc.parse(re.sub(r"^allowed-tools: (.*)$", r"allowed-tools: '\1'", read(path), flags=re.MULTILINE))
             with self.subTest(skill=path.parent.name):
                 self.assertEqual(head.get("name"), path.parent.name)
                 self.assertLessEqual(len(head.get("description")), 1024)
@@ -57,7 +57,7 @@ class SkillTest(unittest.TestCase):
                 if path.parent.name == "wiki-setup":
                     self.assertIsNone(rules)
                 else:
-                    self.assertEqual([str(r) for r in rules], [f'{start} "${{CLAUDE_PLUGIN_ROOT}}/scripts/wiki.py" *)' for start in ("Bash(python", "Bash(python3", "PowerShell(python")])
+                    self.assertEqual(rules, " ".join(f'{start} "${{CLAUDE_PLUGIN_ROOT}}/scripts/wiki.py" *)' for start in ("Bash(python", "Bash(python3", "PowerShell(python")))  # 1 行の文字列でないと、Copilot がスキルごと外す
         self.assertIn("disable-model-invocation: true", read(PLUGIN / "skills" / "wiki-lint" / "SKILL.md"))
         # この設定を読まない環境でも、勝手に始めない
         self.assertIn("頼まれたときだけ使う", Doc.parse(read(PLUGIN / "skills" / "wiki-lint" / "SKILL.md")).get("description"))
@@ -178,6 +178,16 @@ class PackageTest(unittest.TestCase):
             for word in ("vault", "wiki_lint.py", "wiki_update.py", "personal", "raw/ に置", "setup.bat"):
                 self.assertNotIn(word, read(path), path)
 
+    def test_both_manifests_say_the_same(self) -> None:
+        claude, copilot = (json.loads(read(PLUGIN / p)) for p in (".claude-plugin/plugin.json", "plugin.json"))
+        self.assertEqual({k: claude[k] for k in copilot if k != "$schema"}, {k: v for k, v in copilot.items() if k != "$schema"})
+        self.assertIn("agent-plugins.org", copilot["$schema"])  # 無いと、Copilot が com.github.copilot を読まない
+        for path in (claude["agents"], claude["hooks"], claude["types"]):
+            self.assertTrue((PLUGIN / path).is_file(), path)
+        self.assertEqual(json.loads(read(PLUGIN / claude["hooks"]))["hooks"], {})  # 古い Copilot が、フックのファイルとして読む
+        folder = PLUGIN / "com.github.copilot" / "extensions" / "llm-wiki-settings"
+        self.assertEqual([c["id"] for c in json.loads(read(folder / "extension.json"))["canvases"]], [folder.name])
+
     def test_the_sample_workflow_uses_real_commands(self) -> None:
         text = read(ROOT / "examples" / "wiki-maintain.yml")
         self.assertIn("github.event.repository.private", text)
@@ -188,9 +198,9 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(re.findall(r"--allow-tool='([^']+)'", text), ["shell(llm-wiki:*)"])
         self.assertNotRegex(text, r"--allow-all|--yolo|\"(?:Bash|PowerShell)[(\"]|dangerously")
         # 許していない `python …/wiki.py` が、手順と審査役の文に残らないこと
-        old, new = re.search(r"sed -i 's\|(.+?)\|(.+?)\|g' llm-wiki/plugin/skills/\*/SKILL\.md llm-wiki/plugin/agents/\*\.md", text).groups()
+        old, new = re.search(r"sed -i 's\|(.+?)\|(.+?)\|g' llm-wiki/plugin/skills/\*/SKILL\.md llm-wiki/plugin/com\.github\.copilot/agents/\*\.md", text).groups()
         self.assertEqual(new, "llm-wiki")
-        for path in (PLUGIN / "skills" / "wiki-lint" / "SKILL.md", PLUGIN / "agents" / "wiki-review.agent.md"):
+        for path in (PLUGIN / "skills" / "wiki-lint" / "SKILL.md", AGENT):
             body = read(path).split("---", 2)[2]
             self.assertIn(old, body)
             self.assertNotIn("CLAUDE_PLUGIN_ROOT", body.replace(old, new), path)

@@ -75,7 +75,7 @@ def browse(args: argparse.Namespace) -> str:
             raise WikiError(reason)
         return reason
     try:
-        session = Session(local=True)
+        session = Session(local=True, url=setup.named_wiki(setup.load_person(), args.wiki) if args.wiki else "")
     except WikiError as e:
         if args.clicked and e.state == "not_set_up":
             raise WikiError("この PC では、まだ、使う wiki を決めていません。AI に「wiki のセットアップをして」と頼んでください。") from e
@@ -84,6 +84,16 @@ def browse(args: argparse.Namespace) -> str:
     text = process.show(place + (f"page/{quote(short(page_path(args.page)))}" if args.page else ""), browser=not args.no_open)
     launcher.prepare()
     return text if args.clicked else f"{text}\n{launcher.hint()}"
+
+
+def settings_page(args: argparse.Namespace) -> str:
+    """人ごとの設定を変える画面。"""
+    from llm_wiki.browse import process, server
+    if reason := process.elsewhere():
+        if args.panel:
+            raise WikiError(reason)
+        return f"{reason}。設定は、`wiki_admin.py settings` でも変えられる"
+    return process.panel() if args.panel else process.show(server.PANEL, browser=not args.no_open)
 
 
 def run(session: Session, args: argparse.Namespace) -> str:
@@ -167,6 +177,9 @@ def parser() -> argparse.ArgumentParser:
     p = add("history", "だれが何を書いたかの履歴")
     p.add_argument("page", nargs="?")
     p.add_argument("--count", type=int, default=20)
+    p = add("settings", "人が設定(書き方・使う所・フォルダごとの wiki)を変える画面を開く")
+    p.add_argument("--no-open", action="store_true", help="ブラウザを開かず、URL だけを出す")
+    p.add_argument("--panel", action="store_true", help=argparse.SUPPRESS)
     p = add("browse", "人がブラウザで読むための画面を開く")
     p.add_argument("page", nargs="?", default="", help="最初に開くページ(省くと、入口)")
     p.add_argument("--no-open", action="store_true", help="ブラウザを開かず、URL だけを出す")
@@ -199,13 +212,16 @@ def main(argv: list[str] | None = None) -> int:
     launcher.remember()
     try:
         with plain_failures():
-            if args.command == "browse":
+            if args.command == "settings":
+                text = settings_page(args)
+            elif args.command == "browse":
                 text = browse(args)
             else:
                 session = open_session(args)
-                if args.wiki:
-                    session.picked = f" --wiki {args.wiki}"
-                    session.notes.append(f"この後に動かすコマンドにも、`--wiki {args.wiki}` を付ける")
+                # 使わないと決めたフォルダでは、頼まれた印が無いと、続きのコマンドも、審査する AI のコマンドも止まる
+                session.picked = (f" --wiki {args.wiki}" if args.wiki else "") + (" --asked" if args.asked and session.rule.get("off") else "")
+                if session.picked:
+                    session.notes.append(f"この後に動かすコマンドにも、`{session.picked.strip()}` を付ける")
                 text = run(session, args)
         emit(text, args.part, args.again, session.notes if session else [])
         return 0

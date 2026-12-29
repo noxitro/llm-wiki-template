@@ -15,7 +15,7 @@ import traceback
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from .. import setup
+from .. import settings, setup
 from ..common import CONFIDENCES, WikiError, now, read_json, write_json
 from ..publish import NOT_FETCHED, refresh_view
 from ..repo import MAIN, VIEW, Busy, Repo, file_lock, ssh_env, wiki_key
@@ -336,6 +336,8 @@ class Shelf:
     def answer(self, name: str, args: dict[str, list[str]]) -> object:
         if name == "start":
             return self.start()
+        if name == "settings":
+            return settings.show()
         id, _, verb = name.partition("/")
         wiki = self.wiki(id)
 

@@ -19,11 +19,11 @@ from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from llm_wiki import custom, launcher, pages, setup  # noqa: E402
+from llm_wiki import custom, launcher, pages, settings, setup  # noqa: E402
 from llm_wiki.common import BUNDLE, FORMAT, INDEX, PAGE_REPO_DIR, WIKI_CONFIG, WIKI_RULES, WikiError, format_time, is_evidence, load_config, now, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
 from llm_wiki.frontmatter import Doc, YamlError, text_of  # noqa: E402
 from llm_wiki.output import emit, fence, setup_streams  # noqa: E402
-from llm_wiki.publish import NOT_FETCHED, OUTDATED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, read_view, refresh, settle, sources_of, why_returned, wiki_format, withdraw  # noqa: E402
+from llm_wiki.publish import NOT_FETCHED, OUTDATED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, read_view, refresh, settle, sources_of, switched, why_returned, wiki_format, withdraw  # noqa: E402
 from llm_wiki.repo import Busy, Repo, Tree, check_url, run_git, ssh_env, wiki_key  # noqa: E402
 from llm_wiki.save import drafts_with  # noqa: E402
 
@@ -102,22 +102,6 @@ def _publish(repo: Repo, person: dict, notes: list[str], *ops: dict, done: str =
             "まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
         raise WikiError(f"{later}。理由: {result.pending}{others}")
     return "\n".join([f"{done}({repo.url})", *(n for c, o in result.published if c["id"] == change["id"] for n in o.notes)]) + others
-
-
-def _switched(wikis: list[str], added: list[str], manual: bool, yes: bool) -> list[str]:
-    """出すときの設定を変えるか、外していた wiki を登録し直す(added)と、まだ出していない書き込みがどうなるか。「頼んだとき」に変えたなら、頼まれるまで出さない印を付ける。"""
-    out = []
-    for url in wikis:
-        repo, outbox = Repo(url), Outbox(Repo(url))
-        found = [c for c in outbox.load() if c.get("draft") and (url in added or bool(c.get("held")) != manual)]
-        if found:
-            out.append(f"まだ出していない書き込み {len(found)} 件({' / '.join(map(names_of, found))})は、{'頼まれるまで出さない' if manual else '次に wiki を使うときに公開する'}")
-        if found and manual and yes:
-            with repo.lock():
-                for change in outbox.load():
-                    if change.get("draft"):
-                        outbox.save({**change, "held": True})
-    return out
 
 
 def _purge_unpublished(repo: Repo, person: dict, name: str, yes: bool, notes: list[str]) -> str | None:
@@ -217,39 +201,29 @@ def _beside(found: list[str], what: str) -> str:
     return f"そのまま残る、{what}: {', '.join(map(short, found))}(消したい中身がそこにもあれば、続けて `purge` で消すか、ページなら wiki-ingest スキルで直す)" if found else ""
 
 
-def _settings(args: argparse.Namespace, person: dict) -> str:
+def _settings(args: argparse.Namespace) -> str:
     """人ごとの設定を、見せる・変える。"""
-    if not person.get("user"):
-        raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に setup-user を行う", state="not_set_up")
-    now_set = setup.settings_of(person)
-    if args.json and not args.file:
-        return json.dumps({**now_set, "mark": setup.settings_mark(person)}, ensure_ascii=False)
     if args.file:
         try:
-            text = sys.stdin.buffer.read().decode("utf-8-sig") if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig")
-            wanted = json.loads(text)
+            wanted = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, RecursionError) as e:
             raise WikiError(f"設定を読めない: {e}", state="errors") from e
     elif args.folder:
         path = str(Path(args.folder).expanduser().resolve())
-        rest = [r for r in now_set["folders"] if not setup.same_folder(r["path"], path)]
-        old = next((r for r in now_set["folders"] if r not in rest), {"path": path, "wiki": "", "write": "", "off": False})
-        if not args.forget and not (args.wiki or args.write or args.off):
-            raise WikiError("--folder には、--wiki・--write・--off・--forget のどれかを付ける", state="errors")
-        rule = {**old, "wiki": args.wiki or old["wiki"], "write": args.write or old["write"], "off": args.off}
-        wanted = {"folders": rest if args.forget else [*rest, rule]}
+        if not (args.wiki or args.write or args.off or args.on or args.forget):
+            raise WikiError("--folder には、--wiki・--write・--off・--on・--forget のどれかを付ける", state="errors")
+        wanted = {"forget": path} if args.forget else {"folder": {"path": path, **({"wiki": args.wiki} if args.wiki else {}), **({"write": args.write} if args.write else {}), **({"off": args.off} if args.off or args.on else {})}}
     else:
         wanted = {**({"write": args.write} if args.write else {}), **({"submit": args.submit} if args.submit else {}), **({"everywhere": args.everywhere == "on"} if args.everywhere else {})}
-    new, changed = setup.save_settings(wanted, args.mark, dry_run=not args.yes)
-    held = _switched(new["wikis"], [], new["submit"] == "manual", args.yes) if new["submit"] != now_set["submit"] else []
+    new = settings.change(wanted, args.mark, yes=args.yes) if wanted else settings.show()
     if args.json:
-        return json.dumps({**new, "mark": setup.settings_mark(setup.load_person()), "told": held}, ensure_ascii=False)
+        return json.dumps(new, ensure_ascii=False)
     lines = [f"新しいページの書き方: {setup.WRITE_NAMES[new['write']]}", f"出すとき: {'頼んだとき' if new['submit'] == 'manual' else '書き終わるたび'}",
              f"自分から使う所: {'PC 全体' if new['everywhere'] else '設定を置いたプロジェクトだけ'}", f"既定の wiki: {next(iter(new['wikis']), 'まだ無い')}", *(f"ほかの wiki: {u}" for u in new["wikis"][1:]),
-             *(f"フォルダ {r['path']}: " + ("使わない" if r["off"] else "、".join(filter(None, [r["wiki"] or "wiki はいつもの決まり", setup.WRITE_NAMES.get(r["write"], "")]))) for r in new["folders"])]
+             *(f"フォルダ {r['path']}: " + ("使わない" if r["off"] else "、".join(filter(None, [r["wiki"] or (f"{r['above']['wiki']}(上のフォルダの設定)" if r["above"].get("wiki") else "wiki はいつもの決まり"), setup.WRITE_NAMES.get(r["write"], "")]))) for r in new["folders"])]
     if not wanted:
         return "\n".join(lines)
-    return "\n".join([*lines, "", "変わる所:", *(f"- {c}" for c in [*changed, *held] or ["(変わらない)"]), "", "変えた。次に始めるセッションから効く。" if args.yes else DRY])
+    return "\n".join([*lines, "", "変わる所:", *(f"- {c}" for c in [*new["changed"], *new["told"], *new["kept"]] or ["(変わらない)"]), "", "変えた。次に始めるセッションから効く。" if args.yes else DRY])
 
 
 def _own(args: argparse.Namespace, repo: Repo, tree: Tree, person: dict, notes: list[str]) -> str:
@@ -350,12 +324,12 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
                          + ("" if args.default else "。プロジェクトの設定が無い所でもこちらを使うなら、`--default` を付ける"))
         elif url:
             lines.append("これから、この URL へ、作業で得た記録(コマンドの出力など)を送るようになる")
-        lines += _switched(after["wikis"], [u for u in after["wikis"] if wiki_key(u) not in map(wiki_key, before)], after["submit"] == "manual", args.yes)
+        lines += switched(after["wikis"], [u for u in after["wikis"] if wiki_key(u) not in map(wiki_key, before)], after["submit"] == "manual", args.yes)
         if empty:
             lines.append(f"このリポジトリはまだ空。設定した後に `init-wiki --wiki {url}` で最初の中身を入れる")
         return "\n".join([*lines, "", "設定した。" if args.yes else DRY])
     if args.command == "settings":
-        return _settings(args, person)
+        return _settings(args)
     url = _url(args, person)
     repo = Repo(url)  # 1 つを使い回す(時間切れになったことを覚えている)
     if args.command == "setup-project":
@@ -432,6 +406,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--everywhere", default="", choices=["", "on", "off"], help="設定の無いフォルダでも、AI が自分から使うか")
     p.add_argument("--folder", default="", help="このフォルダ(下も含む)だけの設定にする。--wiki・--write・--off と一緒に使う")
     p.add_argument("--off", action="store_true", help="--folder のフォルダでは、AI が自分から使わない")
+    p.add_argument("--on", action="store_true", help="--off をやめる")
     p.add_argument("--forget", action="store_true", help="--folder のフォルダの設定を消す")
     p.add_argument("--file", default="", help="変えたい設定を書いた JSON(設定画面が使う。- なら標準入力)")
     p.add_argument("--json", action="store_true", help="今の設定を JSON で出す")

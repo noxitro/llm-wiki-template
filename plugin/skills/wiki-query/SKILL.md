@@ -1,10 +1,7 @@
 ---
 name: wiki-query
 description: LLM Wiki(作業の中で確かめた知見)を探して読む。プロジェクトに .llm-wiki.json があるか、LLM Wiki の案内を読み込んでいるときは、調査・設計・不具合の対応・ビルドや環境の問題に取りかかる前に、頼まれなくても使う。「wiki に聞いて」「wiki を開いて」「wiki の一覧」「だれが書いたか」「wiki の設定と、出していない書き込みを見せて」と頼まれたときも使う。どちらも無く、頼まれてもいないときは使わない。
-allowed-tools:
-  - Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
-  - PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
+allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
 LLM Wiki を探して読む。

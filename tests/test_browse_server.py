@@ -12,6 +12,7 @@ import time
 import unittest
 from http.client import HTTPConnection
 from unittest import mock
+from urllib.parse import quote
 
 import helpers  # noqa: F401  (部品を読める場所に加える)
 from llm_wiki.browse import server
@@ -91,6 +92,16 @@ class OpeningTest(Served):
             for path, mode, dest in (("/", "navigate", "iframe"), ("/app/main.js", "no-cors", "script"), ("/app/app.css", "no-cors", "style"), ("/api/start", "cors", "empty"), ("/api/start", "navigate", "document")):
                 with self.subTest(site=site, path=path, dest=dest):
                     self.assertEqual(self.status(f"GET {path} HTTP/1.1", {**self.fetch(site, mode, dest), **self.known}), 403)
+
+    def test_only_the_settings_can_be_framed(self) -> None:
+        """Copilot の canvas の中に出す、ただ 1 つの画面。"""
+        frame = self.fetch("cross-site", "navigate", "iframe")
+        status, heads, _ = self.raw(self.request(f"GET {server.PANEL} HTTP/1.1", frame))
+        self.assertEqual((status, heads.get("X-Frame-Options")), (200, None))
+        self.assertNotIn("frame-ancestors", heads["Content-Security-Policy"])
+        self.assertIn("default-src 'none'", heads["Content-Security-Policy"])
+        for path in ("/", "/app/main.js", "/app/none.html", "/api/settings"):
+            self.assertEqual(self.status(f"GET {path} HTTP/1.1", {**frame, **self.known}), 403, path)
 
     def test_own_files(self) -> None:
         for name, kind in (("main.js", "text/javascript"), ("app.css", "text/css"), ("icon.svg", "image/svg+xml")):
@@ -192,6 +203,21 @@ class TicketTest(Served):
             end.assert_not_called()
             self.assertEqual(self.post("/api/stop", server.make_ticket(self.server.secret, "stop")), 200)
             end.assert_called_once()
+
+    def test_settings_are_changed_only_from_the_page(self) -> None:
+        seen = []
+        with mock.patch.object(self.server, "change", lambda asked: seen.append(asked) or {"ok": 1}):
+            asked = {server.CHANGE_HEADER: quote(json.dumps({"set": {"write": "提案"}})), "Content-Length": "0"}
+            line, mine = "POST /api/settings HTTP/1.1", {"Origin": self.server.origin}
+            for heads in ({}, self.known, mine, {**self.known, "Origin": "http://evil.test"}, {**mine, server.TICKET_HEADER: server.make_ticket(self.server.secret, "open")}):
+                self.assertIn(self.status(line, {**asked, **heads}), (401, 403))
+            self.assertEqual(seen, [])
+            self.assertEqual(self.status(line, {**asked, **self.known, **mine}), 200)
+            self.assertEqual(seen, [{"set": {"write": "提案"}}])
+            for bad in ("", "x", "[1]", "%FF"):
+                self.assertEqual(self.status(line, {**asked, **self.known, **mine, server.CHANGE_HEADER: bad}), 400, bad)
+        with mock.patch.object(self.server, "change", side_effect=WikiError("変わっている", state="conflict")):
+            self.assertEqual(self.status(line, {**asked, **self.known, **mine}), 409)
 
     def test_ping_proves_who(self) -> None:
         nonce = "a" * 22

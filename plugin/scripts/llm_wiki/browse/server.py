@@ -1,4 +1,4 @@
-"""閲覧のサーバー。この PC の中(127.0.0.1)だけで待ち、読むだけ。
+"""閲覧のサーバー。この PC の中(127.0.0.1)だけで待つ。wiki は読むだけで、変えられるのは、人ごとの設定(/api/settings)だけ。
 
 守る相手は、同じブラウザで開いている、よそのサイトと、この PC のほかの利用者。要求は、どの URL でも、Handler._refusal を通ってから中へ入る。
 守れないのは、Linux と macOS で、ブラウザを起動するコマンドの引数を、ほかの利用者が見て、ブラウザより先に切符を使ったとき(ファイルで渡すと、隠しフォルダを読めない形で入れたブラウザで開けなくなる)。
@@ -38,6 +38,9 @@ KEEP_SECONDS = 2
 TICKET_SECONDS = 60
 TOKEN_HEADER = "X-Llm-Wiki"
 TICKET_HEADER = "X-Llm-Wiki-Ticket"
+CHANGE_HEADER = "X-Llm-Wiki-Change"  # 変えたい設定。本文は読まない作りなので、ヘッダーで受け取る(符号にした JSON)
+# ほかのアプリの枠の中にも出せる、ただ 1 つの画面(Copilot の canvas)。枠の中では、開くコマンドが渡した切符が無ければ、何も見せず、何も変えられない
+PANEL = "/app/settings.html"
 
 # 要求の URL に使える字。ブラウザは、場所の `[` `]` `|` と、`?` の後ろの見える ASCII を、符号にせずに送る
 _PATH_CHARS = frozenset(string.ascii_letters + string.digits + "._~!$&'()*+,;=:@%/|[]-")
@@ -60,6 +63,7 @@ HEADERS = (
     ("Cache-Control", "no-store"),
 )
 # mimetypes は、Windows ではレジストリを読むので使わない(.js が text/plain になっている PC がある)
+PANEL_HEADERS = tuple((k, v.replace(" frame-ancestors 'none';", "")) for k, v in HEADERS if k != "X-Frame-Options")
 KINDS = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
 JSON = "application/json; charset=utf-8"
 # 同じポートを前に使ったアプリが残した Service Worker は、画面を横取りする。その更新の確認に、登録を消すものを返す(この画面は Service Worker を使わない)
@@ -94,6 +98,10 @@ def make_ticket(secret: str, use: str, seconds: int = TICKET_SECONDS) -> str:
 # 画面のファイル
 # ---------------------------------------------------------------------------
 
+def _nothing_to_change(asked: dict) -> object:
+    raise WikiError("ここでは変えられない", state="not_found")
+
+
 def load_assets(folder: Path = PLUGIN_ROOT / "browse") -> dict[str, tuple[bytes, str]]:
     """画面のファイルを、起動のときに全部読む。後から読むと、プラグインの更新の後で、新しい版と混ざる。URL からファイルの場所を作らずに済む。"""
     return {f"/app/{p.relative_to(folder).as_posix()}": (p.read_bytes(), KINDS[p.suffix]) for p in sorted(folder.rglob("*")) if p.suffix in KINDS}
@@ -113,6 +121,7 @@ class Server(ThreadingMixIn, HTTPServer):
     def __init__(self, port: int, assets: dict[str, tuple[bytes, str]], answer: Answer, idle: float = IDLE_SECONDS) -> None:
         self.assets = assets
         self.answer = answer
+        self.change: Callable[[dict], object] = _nothing_to_change
         self.secret = secrets.token_urlsafe(32)  # 起動するたびに作る。開くコマンドには、本人だけが読めるファイルで渡す
         self.token = secrets.token_urlsafe(32)   # 画面が要求に付ける。どのファイルにも書かない
         self.idle = idle
@@ -244,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
             return 403
         api = path.startswith("/api/")
         # 画面そのものには秘密が無いので、ほかのアプリやブックマークから開くのは通す(枠の中に開くのは通さない)
-        opening = not api and heads.get("Sec-Fetch-Mode") == "navigate" and heads.get("Sec-Fetch-Dest") == "document"
+        opening = not api and heads.get("Sec-Fetch-Mode") == "navigate" and heads.get("Sec-Fetch-Dest") in (("document", "iframe") if path == PANEL else ("document",))
         if heads.get("Sec-Fetch-Site", "same-origin") != "same-origin" and not opening:
             return 403
         known = same(heads.get(TOKEN_HEADER, ""), self.server.token)
@@ -257,6 +266,8 @@ class Handler(BaseHTTPRequestHandler):
         mine = self.headers.get("Origin") is not None  # 違う値なら、もう断ってある
         if path == "/api/session":
             return mine and self.server.redeem(ticket, "open")
+        if path == "/api/settings":
+            return mine and known
         return path == "/api/stop" and (mine and known or self.server.redeem(ticket, "stop"))
 
     # -- 答える
@@ -267,6 +278,9 @@ class Handler(BaseHTTPRequestHandler):
             self.server.end()
             return
         self.server.used()
+        if self.path == "/api/settings":
+            self._answer(lambda: self.server.change(self._asked()))
+            return
         self.server.opened += 1
         self._json({"token": self.server.token})
 
@@ -287,14 +301,25 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, *self.server.assets["/app/index.html"])
 
+    def _asked(self) -> dict:
+        asked = json.loads(unquote(self.headers.get(CHANGE_HEADER, ""), errors="strict"))
+        if not isinstance(asked, dict):
+            raise ValueError("組ではない")
+        return asked
+
     def _api(self, path: str, query: str) -> None:
-        try:
+        def answer() -> object:
             args: dict[str, list[str]] = {}
             for name, value in parse_qsl(query, keep_blank_values=True, max_num_fields=100):
                 args.setdefault(name, []).append(value)
-            self._json(self.server.answer(unquote(path[len("/api/"):]), args))
+            return self.server.answer(unquote(path[len("/api/"):]), args)
+        self._answer(answer)
+
+    def _answer(self, answer: Callable[[], object]) -> None:
+        try:
+            self._json(answer())
         except WikiError as e:
-            self._json({"message": str(e), "state": e.state}, 404 if e.state == "not_found" else 400)
+            self._json({"message": str(e), "state": e.state}, {"not_found": 404, "conflict": 409}.get(e.state, 400))
         except (ConnectionError, TimeoutError):  # 画面が、先に閉じた
             raise
         except Exception as e:  # noqa: BLE001 中で起きたことの詳しい中身は、画面に返さずに、記録に残す
@@ -309,7 +334,7 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, status: int, body: bytes = b"", kind: str = "text/plain; charset=utf-8") -> None:
         self.request_version = "HTTP/1.0"  # 0.9 のままだと、ヘッダーが付かない
         self.send_response_only(status)    # send_response は、Python の版も教える
-        for name, value in (*HEADERS, ("Content-Type", kind), ("Content-Length", str(len(body))), ("Connection", "close")):
+        for name, value in (*(PANEL_HEADERS if getattr(self, "path", "") == PANEL and status == 200 else HEADERS), ("Content-Type", kind), ("Content-Length", str(len(body))), ("Connection", "close")):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)

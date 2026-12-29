@@ -124,7 +124,7 @@ jobs:
       #     EOF
       #     chmod +x "$RUNNER_TEMP/bin/llm-wiki"
       #     export PATH="$RUNNER_TEMP/bin:$PATH"
-      #     sed -i 's|python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py"|llm-wiki|g' llm-wiki/plugin/skills/*/SKILL.md llm-wiki/plugin/agents/*.md
+      #     sed -i 's|python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py"|llm-wiki|g' llm-wiki/plugin/skills/*/SKILL.md llm-wiki/plugin/com.github.copilot/agents/*.md
       #     copilot plugin marketplace add ./llm-wiki
       #     copilot plugin install llm-wiki@llm-wiki
       #     copilot -p "llm-wiki/plugin/skills/wiki-lint/SKILL.md を読み、その手順のとおりに、上から $TOP 件を見直す。動かせるコマンドは llm-wiki だけ" \

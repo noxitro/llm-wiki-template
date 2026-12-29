@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import time
 import unittest
+from unittest import mock
 
-from helpers import WikiTest, World, evidence, page, section
-from llm_wiki import common
+from helpers import WikiTest, World, evidence, git, page, section
+from llm_wiki import common, settings
+from llm_wiki.repo import wiki_key
 
 TWO = (evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
 
@@ -70,6 +74,39 @@ class WriteTest(WikiTest):
         self.assertNotIn(reply.id, self.a.wiki("search", "zzz"))
         self.assertFalse(path.exists())
 
+    def test_a_candidate_is_asked_wherever_it_is_continued(self) -> None:
+        reply = self.a.save(evidence(), page())
+        self.a.wiki("save", "--id", reply.id, "--later", stdin="")
+        for write in ("auto", "ask"):
+            self.setting(folders=[{"path": str(self.a.project), "write": write}])
+            self.assertState(self.a.save_again(reply.id), "ask")
+
+    def test_a_page_added_after_the_choice_is_asked(self) -> None:
+        reply = self.a.save(evidence(), page())
+        self.a.wiki("save", "--id", reply.id, "--pick", "common/build/foo", stdin="")
+        again = self.assertState(self.a.save(*TWO, draft=reply.id), "ask")
+        self.assertIn("この知見を wiki に", again)  # 選んだ分は、もう聞かない
+        self.assertNotIn("foo のリンクが止まる", again)
+        self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", stdin="")), "published")
+        self.assertIn("wiki/common/build/foo.md", self.world.files())  # 前に選んだ分は残る
+        self.assertNotIn("wiki/common/two.md", self.world.files())
+
+    def test_changes_do_not_wait_for_the_choice(self) -> None:
+        self.a.approve(self.a.save(evidence(), page(), args=("--asked",)))
+        b = self.world.pc("bob")
+        self.setting(b, write="propose")
+        given = (evidence("again", body="> build\nok"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="again"), *TWO)
+        reply = b.wiki("save", "--id", self.assertState(b.save(*given), "ask").id, "--later", stdin="")
+        self.assertIn("(common/two)は、候補", self.assertState(reply, "published"))
+        self.assertIn('status: "stable"', self.world.read("common/build/foo"))
+        # 選ばれないまま日がたっても、消すのは新しいページだけ
+        base = b.base("common/build/foo")
+        reply = b.save(page(base=base, description="直した。", body=None), *TWO)
+        for path in (b.repo.dir / "drafts").glob("*.json"):
+            path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "updated": time.time() - 15 * 86400}), encoding="utf-8")
+        self.assertIn(f"- {reply.id}(ready): common/build/foo", b.wiki("search", "zzz"))
+        self.assertEqual(len(list((b.repo.dir / "drafts").glob("*.json"))), 1)
+
     def test_reviewing_the_whole_wiki_does_not_ask(self) -> None:
         self.assertState(self.a.save(evidence(), page(), maintain=True), "review")
 
@@ -123,6 +160,65 @@ class FolderTest(WikiTest):
         self.add("--folder", str(self.a.project), "--forget")
         self.assertState(self.a.wiki("search", "x"), "off")
 
+    def register(self) -> None:
+        self.a.admin("setup-user", "--user", "alice", "--email", "alice@users.noreply.github.com", "--wiki", self.other.url, "--yes")
+
+    def used(self) -> str:
+        return self.other.url if f"wiki: {wiki_key(self.other.url)}\n" in self.a.wiki("status", "--asked") else self.world.url
+
+    def test_a_deeper_folder_keeps_what_it_does_not_set(self) -> None:
+        self.register()
+        self.a.project.joinpath(".llm-wiki.json").unlink()
+        self.add("--folder", str(self.a.project), "--wiki", self.other.url)
+        sub = self.a.project / "sub"
+        sub.mkdir()
+        self.assertIn(f"{self.other.url}(上のフォルダの設定)", self.add("--folder", str(sub), "--write", "propose"))
+        self.a.project = sub
+        self.assertEqual(self.used(), self.other.url)
+        self.assertState(self.a.save(evidence(), page()), "ask")
+
+    def test_another_working_tree_of_the_folder(self) -> None:
+        self.register()
+        main, tree = self.a.project, self.world.dir / "tree"
+        main.joinpath(".llm-wiki.json").unlink()
+        shutil.rmtree(main / ".git", ignore_errors=True)
+        git("init", "-q", "-b", "main", str(main), cwd=main)
+        git("-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-q", "--allow-empty", "-m", "x", cwd=main)
+        git("worktree", "add", "-q", str(tree), cwd=main)
+        self.add("--folder", str(main), "--wiki", self.other.url)
+        self.add("--folder", str(self.world.dir), "--wiki", self.world.url)  # 作業ツリーを置いた所の設定より、本体の設定が先
+        self.a.project = tree
+        self.assertEqual(self.used(), self.other.url)
+        self.add("--folder", str(main), "--off")
+        self.assertState(self.a.wiki("search", "x"), "off")
+        self.add("--folder", str(tree), "--wiki", self.world.url)  # 作業ツリーそのものに決めれば、それが先
+        self.assertEqual(self.used(), self.world.url)
+        self.assertIn("当たり", self.a.wiki("search", "x"))
+
+    def test_the_same_wiki_keeps_the_scope_of_the_project(self) -> None:
+        self.a.project.joinpath(".llm-wiki.json").write_text(json.dumps({"wiki": self.world.url, "scope": "render", "write": "propose"}), encoding="utf-8")
+        self.add("--folder", str(self.a.project.parent), "--wiki", self.world.url)
+        self.assertState(self.a.save(evidence(), page("render/x")), "ask")
+
+    def test_asked_in_a_folder_that_is_off(self) -> None:
+        self.a.write(evidence(), page())
+        base = self.a.base("common/build/foo")
+        self.add("--folder", str(self.a.project), "--off")
+        reply = self.assertState(self.a.save(page(base=base, description="直した。", body=None), args=("--asked",)), "review")
+        self.assertIn(f"packet {reply.id} --asked`", reply)
+        self.assertIn("この後に動かすコマンドにも、`--asked` を付ける", reply)
+        packet = self.a.wiki("packet", reply.id, "--asked")
+        for command in re.findall(r'wiki\.py" (show [^`]+)`', packet):
+            self.assertNotIn("state: off", self.a.wiki(*command.split()))
+
+    def test_browsing_another_wiki(self) -> None:
+        self.register()
+        seen = []
+        with mock.patch("llm_wiki.browse.process.elsewhere", lambda: ""), mock.patch("llm_wiki.browse.process.show", lambda place, browser: place), mock.patch("wiki.launcher.prepare"), \
+                mock.patch("wiki.launcher.hint", lambda: ""), mock.patch("llm_wiki.browse.wikis.place_of", lambda session: seen.append(session.url) or mock.Mock(id="x")):
+            self.a.wiki("browse", "--no-open", "--wiki", self.other.url)
+        self.assertEqual(seen, [self.other.url])
+
     def test_settings_are_checked(self) -> None:
         path = self.world.dir / "s.json"
         for bad in ({"write": "x"}, {"unknown": 1}, {"everywhere": "yes"}, {"wikis": []}, {"folders": [{"path": "relative"}]}, {"folders": [{"path": str(self.world.dir), "write": "x"}]},
@@ -136,6 +232,24 @@ class FolderTest(WikiTest):
         self.assertState(self.add("--write", "ask", "--mark", now["mark"]), "conflict")  # 見せたときから変わっている
         self.assertIn("まだ何も変えていない", self.a.admin("settings", "--write", "ask"))
         self.assertEqual(json.loads(self.a.admin("settings", "--json"))["write"], "propose")
+
+
+    def test_one_change_at_a_time(self) -> None:
+        """設定の画面が送る形。"""
+        with mock.patch("llm_wiki.setup.home", lambda: self.a.home):
+            here = str(self.a.project)
+            now = settings.change({"folder": {"path": here, "write": "ask"}})
+            self.assertEqual([(r["write"], r["off"]) for r in now["folders"]], [("ask", False)])
+            now = settings.change({"folder": {"path": here, "off": True}}, now["mark"])
+            self.assertEqual([(r["write"], r["off"]) for r in now["folders"]], [("ask", True)])  # 渡していない項目は残す
+            sub = settings.change({"folder": {"path": str(self.a.project / "sub")}})["folders"][1]
+            self.assertEqual(sub["above"], {"write": "ask"})
+            with self.assertRaises(common.WikiError) as caught:
+                settings.change({"write": "ask"}, now["mark"])
+            self.assertEqual(caught.exception.state, "conflict")
+            self.assertEqual(len(settings.change({"forget": here})["folders"]), 1)
+            self.assertEqual(settings.change({"write": "propose"}, yes=False)["changed"], ['write: "auto" → "propose"'])
+            self.assertEqual(settings.show()["write"], "auto")
 
 
 class EverywhereTest(WikiTest):
@@ -152,6 +266,19 @@ class EverywhereTest(WikiTest):
         a.write(evidence(), page())  # scope を決めていなくても、common に書ける
         a.admin("settings", "--everywhere", "off", "--yes")
         self.assertFalse(claude.exists() or copilot.exists())
+
+    def test_a_guide_written_by_the_person_stays(self) -> None:
+        a = self.world.pc("alice")
+        claude = a.home / ".claude/rules/llm-wiki.md"
+        claude.parent.mkdir(parents=True)
+        claude.write_text("自分で書いた案内\n", encoding="utf-8")
+        a.admin("settings", "--write", "propose", "--yes")
+        self.assertEqual(claude.read_text(encoding="utf-8"), "自分で書いた案内\n")
+        self.assertIn("名前を変えて残す", a.admin("settings", "--everywhere", "on", "--yes"))
+        self.assertEqual(claude.with_name("llm-wiki.md.bak").read_text(encoding="utf-8"), "自分で書いた案内\n")
+        claude.write_text("置いた後に直した\n", encoding="utf-8")
+        self.assertIn("手で直してあるので残す", a.admin("settings", "--everywhere", "off", "--yes"))
+        self.assertTrue(claude.exists())
 
     def test_a_project_without_a_scope(self) -> None:
         a = self.world.pc("alice")
