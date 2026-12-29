@@ -376,7 +376,7 @@ class SendTest(WriteCase):
         reply = self.b.save(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
         token = self.b.review(reply)
         self.a.write(evidence("three"), page("common/three", title="音が途切れる", keywords="sound", body="**要点**: 音。[^three]"))
-        self.b.wiki("show", "common/build/foo")
+        self.b.admin("scopes")  # ページの一覧だけが新しくなる
         gone = self.world.dir / "gone"
         self.world.remote.rename(gone)
         told = self.assertState(self.b.approve(reply, token), "pending")

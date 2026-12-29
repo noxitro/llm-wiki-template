@@ -77,7 +77,7 @@ async function pageCard(link) {
     el.removeAttribute('id');
   }
   return [[h('p', { class: 'card-title' }, h('a', { href: link.getAttribute('href') }, titled(page.title))),
-    h('p', { class: 'facts' }, place(page, false), state(page.state), page.type ? h('span', null, typeName(page.type)) : null, troubles(page), when(page.updated)), body], () => {
+    h('p', { class: 'facts' }, place(page, false), state(page), page.type ? h('span', null, typeName(page.type)) : null, troubles(page), when(page.updated)), body], () => {
     const head = url.hash && body.querySelector(`[data-at="${CSS.escape(decodeURIComponent(url.hash.slice(1)))}"]`);
     const hit = light(body, url.searchParams.getAll('find').filter(Boolean), 'peek')[0]?.startContainer.parentElement;
     const at = head || hit;

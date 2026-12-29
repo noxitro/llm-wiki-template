@@ -158,7 +158,7 @@ def remember_lost(repo: Repo, change: dict) -> None:
 
 def _name(op: dict) -> str:
     """見せるときの、操作の相手の名前。消すファイルの名前は、UTF-8 でないことがある。"""
-    return visible(short(op["path"]))
+    return f"scope {op['name']}" if op["op"] in ("shut", "unshut") else visible(short(op["path"]))
 
 
 def names_of(change: dict) -> str:
@@ -288,7 +288,7 @@ def judged(seen: object, now: dict[str, str]) -> bool:
     return all(isinstance(seen, dict) and seen.get(path) == mark for path, mark in now.items())
 
 
-VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "init": "始める", "purge": "消す"}
+VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "close": "使わないことにする", "reopen": "また使う", "question": "人に聞くことを残す", "shut": "閉じる", "unshut": "開ける", "scope": "scope を足す", "init": "始める", "purge": "消す"}
 
 
 def message(change: dict, outcome: Outcome) -> str:

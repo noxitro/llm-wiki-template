@@ -37,7 +37,7 @@ export const forget = () => keep.set('graph', {});
 
 let known = { mark: '' };  // wiki が変わったら、全部捨てる
 
-/** 全部の点と、リンク。廃止のページは入れず、そこへのリンクは、まとめた先へつなぐ。 */
+/** 全部の点と、リンク。廃止のページは入れず、そこへのリンクは、まとめた先へつなぐ(使わないことにしたページへのリンクは、入れない)。 */
 function base() {
   const mark = `${wiki.key} ${wiki.version}`;
   if (known.mark === mark) return known;

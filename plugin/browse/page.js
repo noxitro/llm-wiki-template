@@ -33,7 +33,7 @@ export async function page({ url, name, params, signal }) {
     fill(sight, tabs(name, view));
     if (guide) guide.el.hidden = Boolean(view);
     dispatchEvent(new CustomEvent('settle'));
-    fill(inside, view === 'history' ? past(name, signal) : !found.fetched ? slot : view === 'source' ? source(name, signal) : [slot, read(found, shelf), record(found), wrong(name)]);
+    fill(inside, view === 'history' ? past(name, signal) : !found.fetched ? slot : view === 'source' ? source(name, signal) : [slot, read(found, shelf), record(found), wrong(found)]);
   }
   const sight = h('div');
   const spot = h('span', null, place(row));

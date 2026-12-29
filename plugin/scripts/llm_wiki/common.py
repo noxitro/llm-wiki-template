@@ -28,6 +28,7 @@ BUNDLE = "wiki"
 RAW = "raw"
 COMMON = "common"
 INDEX = "index.md"
+HOME_PAGE = f"{BUNDLE}/{INDEX}"
 # `rules` ブランチに置く、その wiki だけの決まり(custom.py)。確定の条件と、方針のフォルダ
 WIKI_CONFIG = "wiki.config.json"
 POLICY_DIR = "rules"
@@ -57,6 +58,8 @@ X_PURGED = X + "purged"
 X_RECHECK_WHEN = X + "recheck-when"
 X_SESSION = X + "session"
 X_AUTO = X + "auto"
+X_CLOSED = X + "closed"
+X_QUESTION = X + "question"
 
 # これより大きいページは、中身を読まない(点検と検索が 1 件のために止まらないように)
 MAX_PAGE_BYTES = 64 * 1024

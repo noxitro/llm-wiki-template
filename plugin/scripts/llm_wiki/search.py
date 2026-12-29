@@ -1,6 +1,7 @@
 """ページを探す。索引は SQLite の全文検索(FTS5)で、変わったページだけを入れ直す。"""
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import re
@@ -14,18 +15,21 @@ from pathlib import Path
 from typing import Callable, Iterable, TypeVar
 
 from . import pages
+from .check import tag_key
 from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, SLUG_RE, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, scope_of, short
 from .frontmatter import Doc, YamlError, strings_of, text_of
 from .repo import Repo, Tree
 
 T = TypeVar("T")
 # 語の分け方・表の形・状態の決め方(pages.py)を変えたら上げる(古い索引は作り直す)
-INDEX_VERSION = "8"
+INDEX_VERSION = "9"
 # 列の重さ(題名 / keywords とタグ / description / 本文)
 WEIGHTS = {"title": 10.0, "terms": 8.0, "description": 4.0, "body": 1.0}
 COLUMNS = tuple(WEIGHTS)
 # 探すのに使う語の数。日本語の文は 2 文字ずつの組になるので、言い換えを 10 個並べても収まるようにしておく
 MAX_QUERY_TOKENS = 200
+# 確定のページの点に掛ける数。近いものどうしだけが入れ替わる大きさにする(大きいと、当てはまらない確定のページが先に来る)
+SURE = 1.1
 # 話題の近さを比べるのに使う語の数
 MAX_TOPIC_TOKENS = 64
 
@@ -149,6 +153,9 @@ def meta_of(path: str, text: str, config: dict) -> tuple[dict, Doc] | None:
             "seen": text_of(doc.get(X_SEEN)),
             "unused": strings_of(doc.get(X_UNUSED)),
             "contradictions": len(pages.CONTRADICTION_RE.findall(pages.prose(doc.body))),
+            "rivals": pages.rivals(doc.body, path),
+            "question": bool(pages.question_of(doc)),
+            **pages.closed_of(doc),
         }
         meta = {k: one_line(v) if isinstance(v, str) else [one_line(i) for i in v] if isinstance(v, list) else v for k, v in meta.items()}
         json.dumps(meta).encode("utf-8")
@@ -170,10 +177,12 @@ def fts5_available() -> bool:
 class Index:
     """ある読む位置の、全ページの索引。"""
 
-    def __init__(self, repo: Repo, tree: Tree, config: dict, use_fts: bool | None = None) -> None:
+    def __init__(self, repo: Repo, tree: Tree, config: dict, use_fts: bool | None = None, shut: dict[str, dict] | None = None) -> None:
+        """shut は、閉じた scope(pages.closed_scopes)。索引のファイルには書かず、読むときに当てる(開け閉めしても、ページの番号は変わらない)。"""
         self.repo = repo
         self.tree = tree
         self.config = config
+        self.shut = shut or {}
         self.use_fts = fts5_available() if use_fts is None else use_fts
         self.absent: list[str] = []  # 中身を取り寄せられなかったページ。索引に前の文章があっても、読んだ結果には入れない
         self.db = self._open()
@@ -279,7 +288,10 @@ class Index:
     # -- 読む
 
     def all(self) -> dict[str, dict]:
-        return self._read(lambda: {path: json.loads(meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta != "{}" and path not in self.absent})
+        return self._read(lambda: {path: self._meta(path, meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta != "{}" and path not in self.absent})
+
+    def _meta(self, path: str, meta: str) -> dict:
+        return pages.as_closed(json.loads(meta), self.shut.get(scope_of(path)))
 
     def unreadable(self) -> list[str]:
         """ページとして読めないもの(frontmatter か type が無い、壊れている)。検索には出ない。"""
@@ -298,7 +310,7 @@ class Index:
                                    "JOIN pages ON pages.id = best.id ORDER BY best.score, pages.path", (match, limit)).fetchall()
         else:
             rows = self._scan(tokens)[:limit if limit >= 0 else None]
-        return [(-score, path, json.loads(meta)) for score, path, meta in rows if path not in self.absent]
+        return [(-score, path, self._meta(path, meta)) for score, path, meta in rows if path not in self.absent]
 
     def _scan(self, tokens: list[str]) -> list[tuple[float, str, str]]:
         """FTS5 の無い Python のための、FTS5 の bm25 と同じ点数付け(小さいほど、よく当たっている)。"""
@@ -324,12 +336,13 @@ class Index:
 # ---------------------------------------------------------------------------
 
 class Hit:
-    def __init__(self, path: str, meta: dict, now: datetime, via: str = "") -> None:
+    def __init__(self, path: str, meta: dict, now: datetime, via: str = "", against: Iterable[str] = ()) -> None:
         self.path = path
         self.meta = meta
         self.scope = scope_of(path)
         self.label = pages.label(meta["status"], pages.is_stale(meta["stale_after"], now))
         self.via = via
+        self.against = list(against)  # このページと食い違うと書いてあるページ
 
 
 def _follow(path: str, metas: dict[str, dict]) -> str | None:
@@ -344,34 +357,75 @@ def _follow(path: str, metas: dict[str, dict]) -> str | None:
     return path if path in metas else None
 
 
-def find(index: Index, words: list[str], scope: str | None, config: dict, now: datetime, top: int | None = None) -> tuple[list[Hit], int]:
-    """(出すページ, 当たった件数)。common と自分の scope を上に、ほかの scope を下に並べる。"""
-    tokens = query_tokens(words)[:MAX_QUERY_TOKENS]
-    if not tokens:
+def disagreeing(metas: dict[str, dict]) -> dict[str, list[str]]:
+    """ほかのページの `⚠️ 矛盾` の行が指しているページ → その行のあるページ。
+
+    行は片方のページにだけ書き、消せば決着したことになる。だから相手のページには何も書かず、読むたびにここで求める。
+    """
+    out: dict[str, list[str]] = {}
+    for path, meta in metas.items():
+        for rival in meta["rivals"] if meta["status"] != "deprecated" else ():
+            target = _follow(rival, metas)
+            if target and target != path and path not in out.setdefault(target, []):
+                out[target].append(path)
+    return out
+
+
+def favor(state: str) -> float:
+    """同じくらい当てはまるなら、確定のページを先に出すための倍率。state は、期限切れなら stale。"""
+    return SURE if state == "stable" else 1.0
+
+
+def has_tag(path: str, meta: dict, tag: str) -> bool:
+    """タグの表記ゆれは、同じものとみなす。置くフォルダと同じ名前のタグは付けないので、フォルダの名前も見る。"""
+    return tag_key(tag) in map(tag_key, [*meta["tags"], *short(path).split("/")[:-1]])
+
+
+def close_tags(index: Index, tags: Iterable[str]) -> list[str]:
+    """使われているタグのうち、名前が似ているもの。"""
+    known = sorted(used_tags(index.all()))
+    return list(dict.fromkeys(t for tag in tags for t in difflib.get_close_matches(tag, known, n=5)))[:5]
+
+
+def find(index: Index, words: list[str], scope: str | None, config: dict, now: datetime, top: int | None = None, tags: Iterable[str] = ()) -> tuple[list[Hit], int]:
+    """(出すページ, 当たった件数)。common と自分の scope を上に、ほかの scope を下に並べる。tags を渡すと、その全部に当てはまるページだけにする。語が無ければ、当てはまるページの全部を返す。"""
+    tokens, tags = query_tokens(words)[:MAX_QUERY_TOKENS], list(tags)
+    if not tokens and (words or not tags):
         raise WikiError("探す語が無い(記号だけでは探せない)", state="errors")
     metas = index.all()
+
+    def state(meta: dict) -> str:
+        return "stale" if meta["status"] == "stable" and pages.is_stale(meta["stale_after"], now) else meta["status"]
+
+    if tokens:
+        found = sorted(((score * favor(state(meta)), path, meta) for score, path, meta in index.query(tokens)), key=lambda row: (-row[0], row[1]))
+    else:  # 新しい順にしてから、確定を先にする
+        found = [(0.0, path, meta) for path, meta in sorted(sorted(metas.items(), key=lambda row: row[1]["updated"], reverse=True), key=lambda row: state(row[1]) != "stable") if meta["status"] != "deprecated"]
+    against = disagreeing(metas)
     hits: dict[str, Hit] = {}
-    for _, path, meta in index.query(tokens):
+    for _, path, meta in found:
         via = ""
         if meta["status"] == "deprecated":
             target = _follow(path, metas)
             if not target:
                 continue
             via, path, meta = short(path), target, metas[target]
-        if path not in hits:
-            hits[path] = Hit(path, meta, now, via)
-    limit = top or config["search_results"]
+        if path not in hits and all(has_tag(path, meta, tag) for tag in tags):
+            hits[path] = Hit(path, meta, now, via, against.get(path, ()))
     mine = {COMMON, scope or COMMON}
     near = [h for h in hits.values() if h.scope in mine]
     far = [h for h in hits.values() if h.scope not in mine]
+    if not tokens:
+        return [*near, *far][:top or None], len(hits)
+    limit = top or config["search_results"]
     # 上が埋まっていても、ほかの scope の当たりを少しは見せる
     kept = near[:max(limit - min(len(far), config["search_other_scopes"]), 1)]
     return kept + far[:limit - len(kept)], len(hits)
 
 
-def render(hits: list[Hit], total: int, words: Iterable[str] = (), whole: bool = True) -> str:
-    """whole は、全部のページを探せたか。"""
-    lines = ["探す語が長いので、それぞれの先の方だけを使った。短く言い換えると、よく当たる", ""] if len(query_tokens(words)) > MAX_QUERY_TOKENS else []
+def render(hits: list[Hit], total: int, words: Iterable[str] = (), whole: bool = True, tagged: bool = False, close: Iterable[str] = ()) -> str:
+    """whole は、全部のページを探せたか。tagged は、タグで絞ったか。close は、当たりが無いときに見せる、似た名前のタグ。"""
+    lines = ["探す語が長いので、それぞれの先の方だけを使った。短く言い換えると、よく当たる", ""] if words and len(query_tokens(words)) > MAX_QUERY_TOKENS else []
     lines += [f"当たり {total} 件" + (f"(上から {len(hits)} 件)" if len(hits) < total else "")]
     for i, h in enumerate(hits, 1):
         parts = [h.label, h.meta["type"], h.meta["confidence"], *(f"#{t}" for t in h.meta["tags"])]
@@ -380,11 +434,22 @@ def render(hits: list[Hit], total: int, words: Iterable[str] = (), whole: bool =
             lines.append(f"   {h.meta['description']}")
         if h.meta["contradictions"]:
             lines.append("   ⚠️ 決着していない矛盾がある")
+        if h.against:
+            lines.append(f"   ⚠️ {pointed_out(h.against)}")
         if h.via:
             lines.append(f"   ({h.via} から移った)")
-    if not hits:
+    if not hits and tagged:  # タグは、付いていないページもある
+        lines += [*([f"似た名前のタグ: {'、'.join(close)}"] if close else []), "--tag を外して、語で探す"]
+    elif not hits:
         lines.append("言い換え(英語と日本語、エラーコード、略称)を足して、もう一度だけ探す。それでも無ければ、" + ("wiki には無い" if whole else "取り寄せられなかったページにあるかもしれないので、「無い」とは言えない"))
     return "\n".join(lines)
+
+
+def pointed_out(against: list[str]) -> str:
+    """ほかのページから、食い違うと指されている、という 1 文。出すのはパスだけにする(題名や行の中身は、だれが書いたか分からない文)。"""
+    shown = [short(p) for p in against if all(map(SLUG_RE.match, short(p).split("/")))][:2]
+    rest = f" ほか {len(against) - len(shown)} ページ" if shown and len(against) > len(shown) else ""
+    return f"{'、'.join(shown) or 'ほかのページ'}{rest} に、このページと食い違うという記述がある。両方の根拠を見る"
 
 
 # ---------------------------------------------------------------------------

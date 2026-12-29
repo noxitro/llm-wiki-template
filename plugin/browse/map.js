@@ -282,14 +282,14 @@ export async function map({ params, signal }) {
     const why = (kinds, r) => h('p', { class: 'why' }, kinds.map(k => k !== 'link' ? LINES[k][0] : out.has(r) && back.has(r) ? '互いにリンク' : out.has(r) ? 'ここからリンク' : 'ここへリンク').join('・'));
     const next = [...board.net.near[me] ?? []].sort((a, b) => b[1].includes('link') - a[1].includes('link') || b[1].length - a[1].length);
     const name = h('a', { href: pageUrl(path) }, titled(row.title));
-    fill(brief, h('p', null, h('a', { href: pageUrl(path) }, titled(row.title))), h('p', { class: 'facts' }, state(row.state), h('button', { type: 'button', class: 'plain-button', on: { click: () => aside.scrollIntoView() } }, 'つながりと本文')), tool('close', '選ぶのをやめる', close));
+    fill(brief, h('p', null, h('a', { href: pageUrl(path) }, titled(row.title))), h('p', { class: 'facts' }, state(row), h('button', { type: 'button', class: 'plain-button', on: { click: () => aside.scrollIntoView() } }, 'つながりと本文')), tool('close', '選ぶのをやめる', close));
     swap(aside, h('section', { class: 'about-page' },
       h('p', { class: 'acts' }, h('a', { class: 'button small', href: pageUrl(path) }, 'ページを開く'), h('button', { type: 'button', class: 'small', on: { click: close } }, icon('close'), '選ぶのをやめる')),
       h('h2', null, name),
-      h('p', { class: 'facts' }, h('span', { class: 'whereabouts' }, h('span', { class: `dot z${row.zone}` }), placed(row)), state(row.state), row.type ? h('span', null, typeName(row.type)) : null, troubles(row)),
+      h('p', { class: 'facts' }, h('span', { class: 'whereabouts' }, h('span', { class: `dot z${row.zone}` }), placed(row)), state(row), row.type ? h('span', null, typeName(row.type)) : null, troubles(row)),
       steps,
       h('h3', null, 'つながり', h('span', { class: 'count' }, number(next.length))),
-      next.length ? paged(next, ([i, kinds]) => line(i, why(kinds, board.net.rows[i])), { name: 'near', first: 6, step: 30, wrap: all => h('ul', { class: 'seen' }, all) }) : h('p', { class: 'soft' }, me < 0 ? '廃止したページは、グラフには出しません。' : 'いま引いている線では、どのページともつながっていません。'), body), name);
+      next.length ? paged(next, ([i, kinds]) => line(i, why(kinds, board.net.rows[i])), { name: 'near', first: 6, step: 30, wrap: all => h('ul', { class: 'seen' }, all) }) : h('p', { class: 'soft' }, me < 0 ? '廃止や「使わない」のページは、グラフには出しません。' : 'いま引いている線では、どのページともつながっていません。'), body), name);
     aside.dataset.at = path;
     told.textContent = `${bare(row.title)} を選びました。つながるページは ${number(next.length)}`;
     try {

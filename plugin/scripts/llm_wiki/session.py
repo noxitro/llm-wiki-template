@@ -5,8 +5,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
-from . import custom, setup
-from .common import COMMON, FORMAT, NOT_READ, WikiError, load_config, now, some_of
+from . import custom, pages, setup
+from .common import COMMON, FORMAT, HOME_PAGE, NOT_READ, WikiError, load_config, now, some_of
 from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, read_view, refresh, release, wiki_format
 from .repo import Repo, Tree, Unreadable, is_page, wiki_key
 from .search import Index
@@ -52,6 +52,8 @@ class Session:
         self.absent: list[str] = []  # 索引を作るときに、中身を取り寄せられなかったページ
         self._tree: Tree | None = None
         self._hidden: list[str] = []
+        self._shut: dict[str, dict] | None = None
+        self.shut_unread = False  # wiki/index.md の中身を取り寄せられず、どの scope が閉じてあるかが分からない
         self._own: custom.Rules | None = None  # `rules` ブランチの、この wiki だけの決まり
         self.unsure = ""  # それを読めなかった理由
 
@@ -82,6 +84,7 @@ class Session:
     def reload(self) -> None:
         """読む位置を取り直す(手元の書き込みを取り消した後など)。"""
         self._tree, self._hidden = read_view(self.repo)
+        self._shut = None
         try:
             self._own, self.unsure = custom.read(self.repo), ""
         except Unreadable as e:  # 読むのは、プラグインの設定で続ける。書くのは止める
@@ -108,9 +111,21 @@ class Session:
     def hidden_pages(self) -> list[str]:
         return [p for p in self.hidden if is_page(p)]
 
-    def index(self) -> Index:
-        index = Index(self.repo, self.open(), self.config)
-        self.absent = index.absent
+    @property
+    def shut(self) -> dict[str, dict]:
+        """閉じた scope と、その日・人・理由。読めなければ、閉じていないものとして続ける(注意を付ける)。"""
+        tree = self.open()
+        if self._shut is None:
+            text = tree.read(HOME_PAGE)
+            self.shut_unread = text is None and HOME_PAGE in tree
+            self._shut = pages.closed_scopes(text or "")
+        return self._shut
+
+    def index(self, quiet: bool = False) -> Index:
+        """quiet なら、取り寄せられなかったページがあっても、答えの注意にはしない(1 ページを読むときに、ほかのページのことを引くだけのとき)。"""
+        index = Index(self.repo, self.open(), self.config, shut=self.shut)
+        if not quiet:
+            self.absent = index.absent
         return index
 
     def heading(self) -> str:
@@ -127,6 +142,8 @@ class Session:
     def unread(self) -> list[str]:
         """読めなかったページの注意。"""
         lines = [f"注意: {self.unsure}。確定かどうかは、プラグインの条件で決めている"] if self.unsure else []
+        if self.shut_unread:
+            lines.append(f"注意: {HOME_PAGE} の{NOT_READ}ので、使わないことにした scope があっても、そのページが混ざる。つながるときに、もう一度行う")
         if self.absent:
             lines.append(f"注意: {len(self.absent)} ページの{NOT_READ}ので、下の答えには入っていない({some_of(self.absent)})。つながるときに、もう一度行う")
         if self.hidden_pages:
@@ -171,4 +188,4 @@ class Session:
             raise WikiError(self.unsure, state="git_error")
 
     def writable_scopes(self) -> list[str]:
-        return [COMMON, *([self.scope] if self.scope and self.scope != COMMON else [])]
+        return [COMMON, *([self.scope] if self.scope and self.scope != COMMON and self.scope not in self.shut else [])]

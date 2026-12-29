@@ -1,7 +1,7 @@
 // 信じてよいか: 題名のすぐ下に出す 1 行と帯、「違っていたら」の頼み方。
 
 import { ago, bare, copy, day, h, icon, number } from './dom.js';
-import { away, dated, joined, pageLink, person, state, SURE, until } from './parts.js';
+import { away, dated, ending, joined, pageLink, person, state, SURE, until } from './parts.js';
 import { github } from './store.js';
 
 /** 帯にするのは、いちばん重い困りごと 1 つだけ(いくつも並べると、どれも読まれない)。重い順。 */
@@ -18,7 +18,8 @@ function line(found) {
     draft: ['手がかりに使うページです。', t.user ? [person(t.user), ' の AI が ', dated(t.at), ' に書きました。'] : null, t.own ? '書いた後に、もう一度確かめた記録がまだありません' : 'ほかの人の AI は、まだ確かめていません', verified.length ? `(あと ${t.needed - verified.length} 人)` : null, '。'],
     stale: ['手がかりに使うページです。', checked, `確かめてから、期限の ${number(t.days)} 日を過ぎました。間違いが見つかったわけではありません。`],
     unchecked: ['正しいとみなさないでください。だれが、何を根拠に書いたかの記録がありません。'],
-    deprecated: found.successor && found.successor !== found.path ? ['このページは、', pageLink(found.successor), ' にまとめられました。'] : ['このページは、もう使われていません。'],
+    deprecated: found.successor && found.successor !== found.path ? ['このページは、', pageLink(found.successor), ' にまとめられました。']
+      : found.closed ? [ending(found.closed, found.closed.scope ? `scope ${found.closed.scope} ごと、使わないことになりました。` : '使わないことにしたページです。'), '本文は、前のまま残っています。'] : ['このページは、もう使われていません。'],
   }[found.state];
 }
 
@@ -38,17 +39,23 @@ function band(found) {
     unreadable: () => ['ページの書き方が壊れていて、読み取れません。書いてあるままを見せています。'],
     unreviewed: () => ['このページは、公開前の審査を通らずに入りました。'],
     contradiction: () => ['食い違う記述が残っています。まだ決着していないので、両方の根拠を見てください。', h('a', { href: '#conflict' }, 'その場所へ')],
+
     pending: () => ['この PC にだけある変更が入っています。まだ、ほかの人には見えていません。'],
   }[name]?.();
   return text ? h('p', { class: `band${name === 'pending' ? ' quiet' : ''}` }, icon(name === 'pending' ? 'help' : 'caution'), h('span', null, text)) : null;
 }
 
+/** 食い違いが、相手のページの側に書いてあるとき。 */
+const against = paths => paths.length ? h('p', { class: 'band' }, icon('caution'), h('span', null, joined(paths.slice(0, 3).map(path => pageLink(path))), paths.length > 3 ? ` ほか ${number(paths.length - 3)} ページ` : null, ' に、このページと食い違う記述があります。まだ決着していないので、両方の根拠を見てください。')) : null;
+
 export function trust(found) {
   if (!found.fetched) return h('div', { class: 'trust-of' }, away());
   const loud = ['deprecated', 'unchecked', 'stale'].includes(worst(found));
   return h('div', { class: 'trust-of' },
-    h('div', { class: `trust${loud ? ' loud' : ''} ${found.state}` }, state(found.state), h('div', null, h('p', null, line(found)), ['stable', 'draft', 'stale'].includes(found.state) ? basis(found) : null)),
+    h('div', { class: `trust${loud ? ' loud' : ''} ${found.state}` }, state(found), h('div', null, h('p', null, line(found)), ['stable', 'draft', 'stale'].includes(found.state) ? basis(found) : null)),
     band(found),
+    against(found.against),
+    found.question ? h('p', { class: 'soft small-note' }, `人に聞くことが残っています: ${found.question}(答えは、AI に伝えてください)`) : null,
     found.broken.length ? h('p', { class: 'soft small-note' }, `無いページへのリンクが ${number(found.broken.length)} つあります。`) : null);
 }
 
@@ -59,12 +66,13 @@ export function trust(found) {
 const ASKS = [
   ['正しいか確かめてもらう', path => `wiki の ${path} を手元で確かめて、合っていれば確かめた記録を足し、違っていれば直して。`],
   ['違う所を直してもらう', path => `wiki の ${path} を直して。違っている所: `],
-  ['もう要らないかを見てもらう', path => `wiki の ${path} は、もう要らないかもしれない。確かめて、要らなければ廃止にして。`],
+  ['もう要らないかを見てもらう', path => `wiki の ${path} は、もう要らないかもしれない。確かめて、要らなければ「使わない」にして。`],
 ];
+const AGAIN = [['また使えるようにしてもらう', (path, scope) => `wiki の ${scope ? `scope ${scope} ` : path} を、また使えるようにして。`]];
 
 /** 本文の終わりに置く「違っていたら」。 */
-export const wrong = path => h('section', { class: 'wrong', 'aria-label': '違っていたら' }, h('h2', null, '違っていたら'), h('p', { class: 'soft' }, 'この画面では直せません。頼む文をコピーして、Claude Code か Copilot に貼ってください。'),
-  h('div', { class: 'asks' }, ASKS.map(([name, text]) => h('button', { type: 'button', class: 'small', on: { click: () => copy(text(path), '頼む文をコピーしました') } }, icon('copy'), name))));
+export const wrong = ({ path, closed }) => h('section', { class: 'wrong', 'aria-label': closed ? 'また使うなら' : '違っていたら' }, h('h2', null, closed ? 'また使うなら' : '違っていたら'), h('p', { class: 'soft' }, 'この画面では直せません。頼む文をコピーして、Claude Code か Copilot に貼ってください。'),
+  h('div', { class: 'asks' }, (closed ? AGAIN : ASKS).map(([name, text]) => h('button', { type: 'button', class: 'small', on: { click: () => copy(text(path, closed?.scope), '頼む文をコピーしました') } }, icon('copy'), name))));
 
 /** チャットに貼って、ほかの人に渡す形。GitHub の URL は、この PC の外でも開ける。 */
 export const forTeam = row => [bare(row.title), row.path, github(row.path)].filter(Boolean).join('\n');

@@ -38,8 +38,11 @@ KEYS = {
     "move": ("base", "to"),
     "retire": ("base", "to", "to_base"),
     "seen": ("base",),
+    "close": ("base", "why"),
+    "reopen": ("base",),
+    "question": ("base", "text"),
 }
-REQUIRED = {"evidence": ("title", "kind"), "page": (), "verify": ("base", "evidence"), "move": ("base", "to"), "retire": ("base", "to"), "seen": ("base",)}
+REQUIRED = {"evidence": ("title", "kind"), "page": (), "verify": ("base", "evidence"), "move": ("base", "to"), "retire": ("base", "to"), "seen": ("base",), "close": ("base", "why"), "reopen": ("base",), "question": ("base", "text")}
 NEW_PAGE_REQUIRED = ("type", "title", "description", "confidence")
 WITH_BODY = ("evidence", "page")
 KIND_LIST = "|".join(KEYS)

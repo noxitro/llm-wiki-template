@@ -13,7 +13,7 @@ export function neighbours(path, signal) {
     try {
       const found = await around(path);
       if (signal.aborted) return;
-      if (!found) return void fill(box, h('p', { class: 'soft' }, '廃止したページは、グラフには出しません。'));
+      if (!found) return void fill(box, h('p', { class: 'soft' }, '廃止や「使わない」のページは、グラフには出しません。'));
       if (found.rows.length < 2) return void fill(box, h('p', { class: 'soft' }, 'リンクも、似た話題のページも、まだありません。'));
       const board = graph({
         press: (i, event) => {

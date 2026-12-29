@@ -179,7 +179,7 @@ class MergeTest(MergeCase):
         a.write(evidence("two"), page("common/zoo", body="**要点**: 別の書き方。[^two]\n\n> ⚠️ 矛盾: 要らないとする記述がある。", different_from="common/ant", **SAME))
         told = c.wiki("maintain")
         double = r"   理由: common/ant と同じ話題かもしれない\n   すること: 読み比べ、同じなら、残す common/ant\(先に書かれた\)に足りない事実を足し、common/zoo を retire。別なら seen\n"
-        self.assertRegex(told, rf"common/zoo\n   理由: ⚠️ 矛盾 が残っている\n   すること: 印に別の.*決められなければ seen\n{double}")
+        self.assertRegex(told, rf"common/zoo\n   理由: ⚠️ 矛盾 が残っている\n   すること: 印に別の.*決められなければ question\n{double}")
         self.assertEqual(told.count("と同じ話題かもしれない"), 1)
         # 逆も同じ。似た相手があっても、だれも確かめていない下書きは、確かめてもらう
         c.now = "2027-03-01T09:00:00Z"

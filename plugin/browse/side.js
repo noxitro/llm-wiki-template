@@ -144,7 +144,7 @@ function folders(rows, folder, dots = false) {
 
 function byCut(cut) {
   const [, of, name = value => value] = CUTS[cut];
-  const all = cut === 'state' ? wiki.rows : alive(wiki.rows);  // 廃止は案内だけなので、「状態」で分けたときにだけ出す
+  const all = cut === 'state' ? wiki.rows : alive(wiki.rows);  // 廃止は、案内か、使わないことにしたものなので、「状態」で分けたときにだけ出す
   return tally(all, of).map(([value, count]) => branch(name(value), count, () => leaves(all.filter(r => [of(r)].flat().includes(value))), { key: `${cut}:${value}`, badge: cut === 'state' ? mark(value) : null }));
 }
 

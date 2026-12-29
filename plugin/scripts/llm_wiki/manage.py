@@ -7,12 +7,12 @@ import secrets
 import time
 from pathlib import Path
 
-from . import custom, setup
-from .common import BUNDLE, COMMON, CONFIRM_BY, INDEX, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version
+from . import custom, pages, setup
+from .check import WHY_MAX, check_local, check_text
+from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version
 from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, layers_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
 from .repo import RULES_BRANCH, Busy, Repo, Tree, Unreadable, check_url, run_git, ssh_env, wiki_key
 
-HOME_PAGE = f"{BUNDLE}/{INDEX}"
 MAX_DESCRIPTION = 200
 
 
@@ -154,14 +154,42 @@ def scope_there(repo: Repo, tree: Tree, name: str) -> str:
     """名前を確かめ、もうある scope なら、その知らせ。"""
     setup.check_scope_name(name, load_config()["max_name_length"])
     path = f"{BUNDLE}/{name}/.gitkeep"
-    return f"scope {name} は、もうある" + unsent(repo, path) if path in (*started(tree).paths(), *read_view(repo)[1]) else ""
+    if path not in (*started(tree).paths(), *read_view(repo)[1]):
+        return ""
+    return f"scope {name} は、もうある{'(使わないことにしてある。また使うなら `open-scope`)' if name in pages.closed_scopes(tree.read(HOME_PAGE) or '') else ''}{unsent(repo, path)}"
 
 
 def add_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str, description: str) -> str:
     there = scope_there(repo, tree, name)
     if there:
         return there
+    if pages.SHUT in description:  # 閉じた scope の印と区別できなくなる
+        raise WikiError(f"説明に `{pages.SHUT}` は書けない", state="errors")
     return publish_own(repo, person, notes, {"op": "scope", "path": f"{BUNDLE}/{name}/.gitkeep", "name": name, "description": " ".join(description.split()), "needs": layers_of(tree).get(HOME_PAGE, [])})
+
+
+def mark_there(tree: Tree, name: str, why: str | None) -> str:
+    """scope を閉じる(why が None なら、開ける)前の確かめ。もうそうなっていれば、その知らせ。"""
+    text = started(tree).read(HOME_PAGE)
+    if text is None:
+        raise Unreadable([HOME_PAGE])
+    if name == COMMON:
+        raise WikiError(f"{COMMON} は、どのプロジェクトも使うので、閉じられない。要らないページは、1 つずつ「使わない」にする", state="errors")
+    if name not in tree.scopes():
+        raise WikiError(f"scope「{one_line(name)}」は無い。今あるのは: {', '.join(tree.scopes())}", state="errors")
+    shut = pages.closed_scopes(text).get(name)
+    if why is None:
+        return "" if shut else f"scope {name} は、閉じていない"
+    if not why or len(why) > WHY_MAX:
+        raise WikiError(f"理由は、1〜{WHY_MAX} 文字の 1 行で書く(今は {len(why)} 文字)", state="errors")
+    if HIDDEN_RE.search(why) or (found := [*check_local("理由", [why], ""), *check_text("理由", why, hint=True)]):
+        raise WikiError(f"理由に、書けないものがある: {'、'.join(f.message for f in found) if not HIDDEN_RE.search(why) else '目に見えない文字'}", state="errors")
+    return f"scope {name} は、もう閉じてある(理由: {shut['closed_why']})。理由を変えるなら、`open-scope` の後に、もう一度閉じる" if shut else ""
+
+
+def mark_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str, why: str | None) -> str:
+    """scope ごと使わないことにする(why が None なら、また使えるようにする)。`wiki/index.md` の行に印を付けるだけで、ページは書き換えない。"""
+    return mark_there(tree, name, why) or publish_own(repo, person, notes, {"op": "unshut" if why is None else "shut", "path": HOME_PAGE, "name": name, "why": why or "", "needs": layers_of(tree).get(HOME_PAGE, [])})
 
 
 # ---------------------------------------------------------------------------

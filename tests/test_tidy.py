@@ -1,0 +1,645 @@
+"""探しやすくする・整理する。タグで絞る・確定を少し上に・使わないページと scope・人への質問・矛盾の相手・広すぎるタグ・根拠の鍵。"""
+from __future__ import annotations
+
+import json
+import re
+
+from helpers import NOW, WikiTest, evidence, git, page, section, swapped
+from llm_wiki import check, pages, search
+from llm_wiki.browse import find, views
+from llm_wiki.browse.care import Checked
+from llm_wiki.browse.library import Library
+from llm_wiki.common import X_CLOSED, X_QUESTION, X_SEEN
+from llm_wiki.repo import Tree
+from llm_wiki.session import Session
+from test_browse_wiki import OTHER, raw
+
+FOO, BAR = "common/build/foo", "common/build/bar"
+ALONE = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+WHY = "手順が変わり、もう使わない"
+PROOF = '---\ntype: "Evidence"\ntitle: "ほかの出力"\nx-llm-wiki-kind: "command"\ngenerated: { by: "claude-code/x", at: "2026-12-01T00:00:00Z", x-llm-wiki-user: "mio" }\n---\n%s\n'
+CITE = "[^other-log-22222222]"
+# 見つかる形だが、本物ではない値
+KEY = "ghp_" + "a1B2" * 9
+
+
+def sound(title: str, text: str, **more: str) -> str:
+    """点検に通るページ。"""
+    return raw(title, f"**要点**: {text}{CITE}", **{"tags": '["note"]', **more})
+
+
+class Case(WikiTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.a, self.b = self.world.pc("alice"), self.world.pc("bob")
+
+    def offline(self, on: bool) -> None:
+        gone = self.world.dir / "gone"
+        self.world.remote.rename(gone) if on else gone.rename(self.world.remote)
+        for pc in [] if on else self.world.pcs:  # つながらなかった直後でも、すぐにもう一度出す
+            if (pc.repo.dir / "state.json").exists():
+                pc.repo.update_state(retry_after=0)
+
+    def put(self, **files: str) -> None:
+        """根拠 1 件と、道具を通さずに置くページ。名前の `__` は `/`、`_` は `-`。"""
+        self.world.seed({OTHER: PROOF % "ok", **{f"wiki/{name.replace('__', '/').replace('_', '-')}.md": text for name, text in files.items()}})
+
+    def hits(self, pc, *args: str) -> list[str]:
+        return re.findall(r"^\d+\. .* — (\S+?)(?:\(|$)", pc.wiki("search", *args), re.MULTILINE) or re.findall(r"(?m)^\d+\. .*?((?:common|render|net)/\S+)", pc.wiki("search", *args))
+
+    def whole(self, pc, *args: str) -> str:
+        """続きの部も合わせた出力。"""
+        text = pc.wiki(*args)
+        return text + "".join(pc.wiki(*args, "--part", str(n)) for n in range(2, int((re.search(r"\[1/(\d+)\]", text) or [0, 1])[1]) + 1))
+
+    def close(self, pc, name: str = FOO, why: str = WHY, **more):
+        """「使わない」にする下書きを渡し、人の答えまで済ませた返事。"""
+        asked = self.assertState(pc.save(section("close", name, base=pc.base(name), why=why), **more), "ask")
+        return pc.wiki("save", "--id", asked.id, "--answered", stdin="")
+
+
+class TagTest(Case):
+    def setUp(self) -> None:
+        super().setUp()
+        self.put(common__build__a=raw("甲の話", "甲。", tags='["msvc", "linker"]', at="2026-12-01T00:00:00Z"), common__build__b=raw("乙の話", "乙。", tags='["linkers"]', status="draft", verified="[]", at="2026-12-03T00:00:00Z"),
+                 net__msvc__c=raw("丙の話", "丙。", tags='["tls"]', at="2026-12-02T00:00:00Z"), render__d=raw("丁の話", "丁。", tags='["linker"]', at="2026-12-02T00:00:00Z"),
+                 common__old=raw("前の話", "前。", tags='["linker"]', status="deprecated", superseded_by='"/common/build/a.md"'))
+
+    def test_a_tag_narrows_the_words(self) -> None:
+        self.assertEqual(self.hits(self.a, "話", "--tag", "msvc"), ["common/build/a", "net/msvc/c"])  # フォルダの名前も見る
+        self.assertEqual(self.hits(self.a, "話", "--tag", "linker", "--tag", "msvc"), ["common/build/a"])
+
+    def test_a_tag_alone_lists_every_page(self) -> None:
+        # common と自分の scope が先。その中では確定が先で、新しい順。表記のゆれ(linkers)は同じタグ。案内だけのページは出ない
+        self.assertEqual(self.hits(self.a, "--tag", "Linker"), ["render/d", "common/build/a", "common/build/b"])
+        self.assertEqual(self.hits(self.a, "--tag", "msvc"), ["common/build/a", "net/msvc/c"])
+        self.assertEqual(self.hits(self.a, "--tag", "linker", "--top", "1"), ["render/d"])
+
+    def test_every_page_of_the_tag_is_shown(self) -> None:
+        self.put(**{f"common__many{i}": raw(f"題{i}", "x", tags='["many"]') for i in range(self.config["search_results"] + 5)})
+        self.assertEqual(len(self.hits(self.a, "--tag", "many")), self.config["search_results"] + 5)
+
+    def test_nothing_with_the_tag(self) -> None:
+        got = self.a.wiki("search", "話", "--tag", "linkre")
+        self.assertIn("--tag を外して", got)
+        self.assertRegex(got, r"似た名前のタグ: .*linker")
+        self.assertNotIn("似た名前のタグ", self.a.wiki("search", "話", "--tag", "zzzzqqq"))
+
+    def test_nothing_to_look_for(self) -> None:
+        for args in ((), ("()",), ("()", "--tag", "msvc")):
+            with self.subTest(args=args):
+                self.assertState(self.a.wiki("search", *args), "errors")
+
+    def test_words_may_look_like_options_with_a_tag(self) -> None:
+        self.put(common__pic=raw("-fPIC が要る", "x", tags='["msvc"]'))
+        self.assertEqual(self.hits(self.a, "-fPIC", "--tag", "msvc"), ["common/pic"])
+
+
+class SureTest(Case):
+    BODY = "リンクの順番のこと。"
+
+    def test_a_settled_page_comes_first_among_equals(self) -> None:
+        self.put(common__a=raw("リンクの順番", self.BODY, status="draft", verified="[]"), common__b=raw("リンクの順番", self.BODY))
+        self.assertEqual(self.hits(self.a, "リンクの順番"), ["common/b", "common/a"])
+
+    def test_it_does_not_beat_a_better_match(self) -> None:
+        self.put(common__a=raw("リンクの順番", self.BODY, status="draft", verified="[]"), common__b=raw("別の話", f"長い話。{'ほかのこと。' * 40}{self.BODY}"))
+        self.assertEqual(self.hits(self.a, "リンクの順番"), ["common/a", "common/b"])
+
+    def test_an_expired_page_is_not_lifted(self) -> None:
+        self.put(common__a=raw("リンクの順番", self.BODY, status="draft", verified="[]"), common__b=raw("リンクの順番", self.BODY, at="2026-01-01T00:00:00Z"))
+        self.assertIn("要再確認", self.a.wiki("search", "リンクの順番"))
+        self.assertEqual(self.hits(self.a, "リンクの順番"), ["common/a", "common/b"])
+
+    def test_the_scope_still_comes_first(self) -> None:
+        self.put(render__a=raw("リンクの順番", self.BODY, status="draft", verified="[]"), net__b=raw("リンクの順番", self.BODY))
+        self.assertEqual(self.hits(self.a, "リンクの順番"), ["render/a", "net/b"])
+
+    def test_the_same_without_fts5(self) -> None:
+        self.put(common__a=raw("リンクの順番", self.BODY, status="draft", verified="[]"), common__b=raw("リンクの順番", self.BODY))
+        self.a.wiki("search", "x")
+        with swapped(LLM_WIKI_HOME=str(self.a.home)):
+            repo = self.a.repo
+            for fts in (True, False):
+                with self.subTest(fts=fts), search.Index(repo, Tree(repo, repo.tip()), self.config, use_fts=fts) as index:
+                    hits, _ = search.find(index, ["リンクの順番"], "render", self.config, self.now)
+                    self.assertEqual([h.path for h in hits], ["wiki/common/b.md", "wiki/common/a.md"])
+
+
+class RivalTest(Case):
+    def test_the_other_page_also_tells(self) -> None:
+        self.put(common__a=raw("甲の話", "**要点**: 甲。\n\n> ⚠️ 矛盾: [乙](b.md)と食い違う。"), common__b=raw("乙の話", "乙。"), common__c=raw("前の乙", "移った。", status="deprecated", superseded_by='"/common/b.md"'))
+        got = self.a.wiki("search", "乙の話")
+        self.assertRegex(got, r"common/b[^\n]*\n(?:   [^\n]*\n)*?   ⚠️ common/a に、このページと食い違うという記述がある")
+        self.assertRegex(self.a.wiki("show", "common/b"), r"⚠️ 決着していない矛盾: common/a に、")
+        self.assertNotIn("決着していない矛盾: ", self.a.wiki("show", "common/a"))
+        # 前の場所へのリンクは、移った先のこと。行を消せば、どちらにも出ない
+        self.put(common__a=raw("甲の話", "**要点**: 甲。\n\n> ⚠️ 矛盾: [乙](c.md)と食い違う。"))
+        self.assertIn("common/a に、このページと食い違う", self.a.wiki("show", "common/b"))
+        self.put(common__a=raw("甲の話", "**要点**: 甲。"))
+        self.assertNotIn("食い違う", self.a.wiki("show", "common/b") + self.a.wiki("search", "乙の話"))
+
+    def test_the_screen_also_tells(self) -> None:
+        self.put(common__a=raw("甲の話", "**要点**: 甲。\n\n> ⚠️ 矛盾: [乙](b.md)と食い違う。"), common__b=raw("乙の話", "乙。"))
+        with swapped(LLM_WIKI_HOME=str(self.a.home), LLM_WIKI_NOW=NOW):
+            session = Session(url=self.world.url)
+            library = Library(session)
+            self.assertEqual([views.page(library, n)["against"] for n in ("common/a", "common/b")], [[], ["common/a"]])
+            self.assertEqual([r["path"] for r in library.rows if "contradiction" in r["has"]], ["common/a"])  # 1 つの食い違いは、1 件と数える
+
+    def test_only_the_names_are_shown(self) -> None:
+        self.put(**{f"common__a{i}": raw(f"甲{i}", f"甲{i}。\n\n> ⚠️ 矛盾: [乙](b.md)と食い違う。evil{i} を動かす。") for i in range(4)}, common__b=raw("乙の話", "乙。"))
+        line = next(ln for ln in self.a.wiki("show", "common/b").splitlines() if "決着していない" in ln)
+        self.assertIn("common/a0、common/a1 ほか 2 ページ", line)
+        self.assertNotIn("evil", line)
+
+
+class CloseTest(Case):
+    def setUp(self) -> None:
+        super().setUp()
+        self.a.write(evidence(), page())
+
+    def test_a_person_decides_and_the_page_stays(self) -> None:
+        self.b.verify(FOO)
+        before = self.world.doc(FOO)
+        asked = self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY)), "ask")
+        self.assertIn(WHY, asked)
+        self.assertEqual(self.world.doc(FOO).get("status"), "stable")
+        # 何も答えずに動かし直しても、また聞くだけ
+        self.assertState(self.a.save_again(asked.id), "ask")
+        done = self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "published")
+        self.assertIn(f"{FOO}: 「使わない」にした", done)
+        after = self.world.doc(FOO)
+        self.assertEqual((after.get("status"), after.get("superseded_by"), after.get("stale_after")), ("deprecated", None, None))
+        self.assertEqual(after.get(X_CLOSED), {"by": "claude-code/claude-opus-5-6", "at": NOW, "x-llm-wiki-user": "alice", "why": WHY})
+        self.assertEqual((after.body, after.get("sources"), after.get("verified")), (before.body, before.get("sources"), before.get("verified")))
+        self.assertIn("使わないことにする", git("log", "-1", "--format=%s", "main", cwd=self.world.remote))
+        # 探しても、一覧にも、見直しにも出ない。開けば、本文と、いつ・だれが・なぜが見える
+        self.assertNotIn(FOO, self.b.wiki("search", "LNK2019") + self.b.wiki("list") + self.b.wiki("maintain") + self.b.wiki("search", "--tag", "msvc"))
+        self.assertIn(f"理由: {WHY}", self.b.wiki("list", "--state", "closed"))
+        self.assertNotIn(FOO, self.b.wiki("list", "--state", "deprecated"))
+        shown = self.b.wiki("show", FOO)
+        for text in ("状態: 使わない(2026-12-22、alice が決めた)", f"closed_why: {WHY}", "bar.lib が要る"):
+            self.assertIn(text, shown)
+        lint = self.b.wiki("lint")
+        self.assertIn("エラー 0 件", lint)
+        self.assertNotIn(FOO, lint)
+
+    def test_reopening_brings_the_status_back(self) -> None:
+        self.b.verify(FOO)
+        before = self.world.read(FOO)
+        self.assertState(self.close(self.a), "published")
+        done = self.assertState(self.b.save(section("reopen", FOO, base=self.b.base(FOO))), "published")
+        self.assertIn("また使えるようにした", done)
+        self.assertEqual(self.world.read(FOO), before)
+        self.assertEqual(self.hits(self.b, "LNK2019"), [FOO])
+
+    def test_writing_to_a_closed_page_needs_reopening(self) -> None:
+        self.close(self.a)
+        base = self.b.base(FOO)
+        text = page(body="**要点**: baz.lib も要る。[^log]", base=base)
+        got = self.assertState(self.b.save(evidence(), text), "conflict")
+        self.assertIn("`reopen common/build/foo`", got)
+        got = self.b.approve(self.b.save(section("reopen", FOO, base=base), draft=got.id))
+        self.assertState(got, "published")
+        doc = self.world.doc(FOO)
+        self.assertEqual((doc.get("status"), doc.get(X_CLOSED)), ("draft", None))
+        self.assertIn("baz.lib", doc.body)
+
+    def test_closing_twice_changes_nothing(self) -> None:
+        self.close(self.a)
+        count = self.world.commits()
+        self.assertIn("もう「使わない」になっている", self.assertState(self.b.save(section("close", FOO, base=self.b.base(FOO), why="別の理由")), "published"))
+        self.assertIn("「使わない」にはなっていない", self.a.save(section("reopen", FOO, base=self.a.base(FOO))) + self.a.save(section("reopen", FOO, base=self.a.base(FOO))))
+        self.assertEqual(self.world.commits(), count + 1)
+
+    def test_an_answer_counts_only_for_what_was_asked(self) -> None:
+        self.a.write(evidence("two"), page(BAR, title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        asked = self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY))
+        # 答えと一緒に足した分と、聞いた後に理由が変わった分は、もう一度聞く
+        again = self.assertState(self.a.save(section("close", BAR, base=self.a.base(BAR), why=WHY), draft=asked.id, args=("--answered",)), "ask")
+        self.assertIn(f"- {BAR}: ", again)
+        self.assertNotIn(f"- {FOO}: ", again)
+        again = self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why="違う理由"), draft=asked.id), "ask")
+        self.assertIn("違う理由", again)
+        self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "published")
+        self.assertEqual([self.world.doc(p).get(X_CLOSED)["why"] for p in (FOO, BAR)], ["違う理由", WHY])
+
+    def test_a_no_leaves_the_rest_going(self) -> None:
+        asked = self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY), maintain=True)
+        self.assertIn(f"discard {asked.id}", asked)
+        done = self.a.save(f"===== {section('close', FOO).split()[1]} remove close {FOO}", section("seen", FOO, base=self.a.base(FOO)), draft=asked.id, args=("--answered",))
+        self.assertState(done, "published")
+        self.assertEqual(self.world.doc(FOO).get("status"), "draft")
+
+    def test_the_reason_is_short_and_clean(self) -> None:
+        for why, told in (("長" * 201, "200 文字まで"), (f"鍵は {KEY}", "らしいもの"), ("", "why が無い")):
+            with self.subTest(told=told):
+                got = self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why=why)), "errors")
+                self.assertIn(told, got)
+                self.assertNotIn(KEY, got.split("受け取ってある")[0])
+
+    def test_one_page_gets_one_ending(self) -> None:
+        base = self.a.base(FOO)
+        for other in (section("verify", FOO, base=base, evidence="log"), section("seen", FOO, base=base), section("question", FOO, base=base, text="残すか"), section("reopen", FOO, base=base),
+                      section("move", FOO, base=base, to=BAR), section("retire", BAR, base=base, to=FOO)):
+            with self.subTest(other=other.split()[2]):
+                got = self.assertState(self.a.save(evidence(), other, section("close", FOO, base=base, why=WHY), maintain=True), "errors")
+                self.assertIn("この下書きで「使わない」にするページ", got)
+
+
+class CloseLinkTest(Case):
+    def test_links_to_and_from_a_closed_page(self) -> None:
+        self.a.write(evidence(), page())
+        self.a.write(evidence("two"), page(BAR, title="影がちらつく", keywords="shadow", body=f"**要点**: 影。[^two]\n\n[foo](/{FOO}.md) も見る。[^two]"))
+        self.close(self.a)
+        # 本文は残っているので、行き先の無いリンクではない。外すのは、文章の直しになる
+        self.assertNotIn("リンクの先が無い", self.a.wiki("lint"))
+        stem = pages.stem_of(self.world.doc(BAR).get("sources")[0]["resource"])
+        self.assertState(self.b.save(page(BAR, title="影がちらつく", body=f"**要点**: 影。[^{stem}]\n\nfoo も見る。[^{stem}]", base=self.b.base(BAR))), "review")
+        # 使わないページへは、まとめられない。まとめた先が、後で使わなくなったら、案内からそこへ着く
+        got = self.b.save(section("retire", BAR, base=self.b.base(BAR), to=FOO, to_base=self.b.base(FOO)))
+        self.assertIn("「使わない」にしたページ", self.assertState(got, "conflict"))
+
+    def test_a_guide_to_a_closed_page(self) -> None:
+        self.a.write(evidence(), page())
+        self.assertState(self.a.save(section("move", FOO, base=self.a.base(FOO), to=BAR)), "published")
+        self.close(self.a, BAR)
+        self.assertIn(f"{FOO} は {BAR} に移った", self.b.wiki("show", FOO))
+        self.assertEqual(self.hits(self.b, "LNK2019"), [])
+        self.assertNotIn(FOO, self.b.wiki("lint"))
+        self.assertIn(BAR, self.assertState(self.b.save(section("seen", FOO, base=self.b.base(FOO)), maintain=True), "conflict"))
+
+
+class CloseTogetherTest(Case):
+    """同時に書く・つながらない・ためてから出す・見直し。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.a.write(evidence(), page())
+
+    def test_someone_writes_while_the_person_thinks(self) -> None:
+        asked = self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY))
+        self.b.write(evidence("two"), page(body="**要点**: baz.lib も要る。[^two]", base=self.b.base(FOO)))
+        got = self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "conflict")
+        self.assertEqual(self.world.doc(FOO).get("status"), "draft")
+        # 読み直した後の文章については、もう一度聞く
+        self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY), draft=got.id), "ask")
+
+    def test_a_record_that_was_waiting_does_not_reopen_it(self) -> None:
+        base = self.b.base(FOO)
+        self.offline(True)
+        reply = self.b.save(evidence("again", "> build\nもう一度"), section("verify", FOO, base=base, evidence="again"))
+        self.assertState(self.b.approve(reply) if reply.state == "review" else reply, "pending")
+        self.offline(False)
+        self.close(self.a)
+        self.assertIn("確かめた記録は入れず", self.b.wiki("search", "x"))
+        doc = self.world.doc(FOO)
+        self.assertEqual((doc.get("status"), doc.get("verified")), ("deprecated", None))
+
+    def test_a_text_that_was_waiting_goes_back(self) -> None:
+        base = self.b.base(FOO)
+        self.offline(True)
+        self.assertState(self.b.approve(self.b.save(evidence("two"), page(body="**要点**: baz.lib も要る。[^two]", base=base))), "pending")
+        self.offline(False)
+        self.close(self.a)
+        self.assertIn("「使わない」にしたページ", self.b.wiki("search", "x"))
+        self.assertEqual(self.world.doc(FOO).get("status"), "deprecated")
+
+    def test_closing_offline_is_sent_later(self) -> None:
+        base = self.b.base(FOO)
+        self.offline(True)
+        asked = self.assertState(self.b.save(section("close", FOO, base=base, why=WHY)), "ask")
+        self.assertState(self.b.wiki("save", "--id", asked.id, "--answered", stdin=""), "pending")
+        self.assertEqual(self.hits(self.b, "LNK2019"), [])  # この PC では、もう出ない
+        self.offline(False)
+        self.b.wiki("search", "x")
+        self.assertEqual(self.world.doc(FOO).get(X_CLOSED)["why"], WHY)
+
+    def test_a_waiting_close_goes_back_when_the_text_changed(self) -> None:
+        base = self.b.base(FOO)
+        self.offline(True)
+        asked = self.b.save(section("close", FOO, base=base, why=WHY))
+        self.b.wiki("save", "--id", asked.id, "--answered", stdin="")
+        self.offline(False)
+        self.a.write(evidence("two"), page(body="**要点**: baz.lib も要る。[^two]", base=self.a.base(FOO)))
+        self.assertIn(asked.id, self.b.wiki("search", "x") + self.b.wiki("status"))
+        self.assertEqual(self.world.doc(FOO).get("status"), "draft")
+
+    def test_held_until_asked(self) -> None:
+        c = self.world.pc("carol", submit="manual")
+        self.assertState(self.close(c), "queued")
+        self.assertEqual(self.world.doc(FOO).get("status"), "draft")
+        self.assertState(c.wiki("submit"), "published")
+        self.assertEqual(self.world.doc(FOO).get("status"), "deprecated")
+
+    def test_nobody_is_watching(self) -> None:
+        self.a.env = ALONE
+        got = self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY), maintain=True), "errors")
+        self.assertIn(f"question {FOO}", got)
+        self.assertState(self.a.save(f"===== {got and section('close', FOO).split()[1]} remove close {FOO}", section("question", FOO, base=self.a.base(FOO), text="もう使わないか、残すか"), draft=got.id), "published")
+        doc = self.world.doc(FOO)
+        self.assertEqual((doc.get("status"), doc.get(X_QUESTION)["text"]), ("draft", "もう使わないか、残すか"))
+        self.close(self.b)
+        self.assertIn("戻せない", self.assertState(self.a.save(section("reopen", FOO, base=self.a.base(FOO)), maintain=True), "errors"))
+
+    def test_a_question_left_unanswered_is_not_forgotten(self) -> None:
+        asked = self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY))
+        self.assertIn(asked.id, self.a.wiki("status"))
+        self.assertIn("「使わない」にしてよいか", self.a.wiki("status"))
+
+
+class ScopeTest(Case):
+    def setUp(self) -> None:
+        super().setUp()
+        self.put(net__tls__a=sound("証明書の話", "証明書。", tags='["cert"]'), net__tls__b=raw("前の話", "前。", status="deprecated", superseded_by='"/common/c.md"'), common__c=sound("ほかの証明書", "[証明書](../net/tls/a.md)も見る。"))
+        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").rstrip("\n") + "\n* [net](net/) - 通信まわり\n* [render](render/)\n"})
+        self.index = self.world.read("wiki/index.md")
+
+    def shut(self, pc=None, *args: str) -> str:
+        return (pc or self.a).admin("close-scope", "net", "--why", WHY, *(args or ("--yes",)))
+
+    def test_pages_are_hidden_without_being_rewritten(self) -> None:
+        text, count = self.world.read("net/tls/a"), self.world.commits()
+        self.assertIn("まだ何も変えていない", self.shut(self.a, "--wiki", self.world.url))
+        self.assertEqual(self.world.commits(), count)
+        self.assertIn("公開した", self.shut())
+        self.assertEqual((self.world.commits(), self.world.read("net/tls/a")), (count + 1, text))
+        self.assertIn("scope net を閉じる", git("log", "-1", "--format=%s", "main", cwd=self.world.remote))
+        for args in (("search", "証明書"), ("list",), ("maintain",), ("search", "--tag", "tls")):
+            with self.subTest(args=args):
+                got = self.b.wiki(*args)
+                self.assertNotIn("net/tls/a", got)
+        self.assertEqual(self.hits(self.b, "前の話"), ["common/c"])  # ほかの scope への案内は、そのまま
+        shown = self.b.wiki("show", "net/tls/a")
+        for told in ("状態: 使わない(2026-12-22、alice が決めた) / 書いた人", "scope net ごと、使わないことにしてある(2026-12-22、alice が決めた)", f"closed_why: {WHY}", "証明書。"):
+            self.assertIn(told, shown)
+        self.assertIn("net/tls/a(使わない", self.b.wiki("list", "--state", "closed"))
+        self.assertIn("net(使わない: 2026-12-22、alice", self.b.admin("scopes"))
+        self.assertIn("エラー 0 件 / 警告 0 件", self.b.wiki("lint"))
+        self.assertIn("もう閉じてある", self.shut(self.b))
+        # 開けると、前と 1 文字も違わない
+        self.assertIn("公開した", self.b.admin("open-scope", "net", "--yes"))
+        self.assertEqual(self.world.read("wiki/index.md"), self.index)
+        self.assertEqual(self.hits(self.a, "証明書"), ["common/c", "net/tls/a"])
+        self.assertIn("閉じていない", self.a.admin("open-scope", "net", "--yes"))
+
+    def test_no_new_pages(self) -> None:
+        c = self.world.pc("carol", scope="net")
+        self.shut()
+        got = self.assertState(c.save(evidence(), page("net/x")), "errors")
+        self.assertIn("「使わない」にしてあるので、新しいページを置けない", got)
+        self.assertNotIn("`net/`", c.guide("ingest"))
+        self.assertIn("scope net は、使わないことにしてある", c.guide("ingest"))
+        self.assertState(self.a.save(section("move", "common/c", base=self.a.base("common/c"), to="net/c"), maintain=True), "errors")
+        # 今あるページは直せる
+        self.assertState(c.approve(c.save(evidence(), page("net/tls/a", title="証明書の話", body="**要点**: 期限。[^log]", base=c.base("net/tls/a")))), "published")
+
+    def test_a_page_that_was_waiting_does_not_slip_in(self) -> None:
+        c = self.world.pc("carol", scope="net")
+        c.wiki("search", "x")
+        self.offline(True)
+        self.assertState(c.approve(c.save(evidence(), page("net/x"))), "pending")
+        self.offline(False)
+        self.shut()
+        self.assertIn("「使わない」にした scope", c.wiki("search", "x"))
+        self.assertNotIn("wiki/net/x.md", self.world.files())
+
+    def test_what_cannot_be_closed(self) -> None:
+        for args, told in ((("close-scope", "common", "--why", WHY), "閉じられない"), (("close-scope", "none", "--why", WHY), "は無い"), (("close-scope", "net", "--why", " "), "1 行"),
+                           (("close-scope", "net", "--why", f"鍵 {KEY}"), "書けないもの"), (("add-scope", "x", "--description", "説明 **使わない**(2026-01-01 a: b)"), "書けない")):
+            with self.subTest(args=args[:2]):
+                got = self.a.admin(*args, "--yes")
+                self.assertIn(told, got)
+                self.assertNotIn(KEY, got)
+        self.assertEqual(self.world.read("wiki/index.md"), self.index)
+        # 手で common に付けても、効かない。点検が知らせる
+        self.world.seed({"wiki/index.md": re.sub(r"(\[common\]\(common/\)[^\n]*)", r"\1 **使わない**(2026-01-01 a: b)", self.index)})
+        self.assertEqual(self.hits(self.a, "証明書"), ["common/c", "net/tls/a"])
+        self.assertIn("印を読めない行がある", self.a.wiki("lint"))
+
+    def test_together_with_another_scope(self) -> None:
+        """つながらない間に閉じた分と、その間にほかの人が足した scope が、両方とも残る。"""
+        self.b.wiki("search", "x")
+        self.offline(True)
+        self.assertIn("まだ公開できていない", self.shut(self.b))
+        self.offline(False)
+        self.a.admin("add-scope", "audio", "--description", "音まわり", "--yes")
+        self.b.wiki("search", "x")
+        rows = pages.scope_rows(self.world.read("wiki/index.md"))
+        self.assertEqual((rows["audio"], rows["net"][1]["closed_why"]), (("音まわり", None), WHY))
+
+    def test_when_the_list_is_out_of_reach(self) -> None:
+        self.shut()
+        c = self.world.pc("carol")
+        with self.world.out_of_reach("wiki/index.md"):
+            got = c.wiki("search", "証明書")
+        self.assertIn("net/tls/a", got)
+        self.assertIn("使わないことにした scope があっても", got)
+
+
+class QuestionTest(Case):
+    ASK = "人に聞くことが残っている"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.a.write(evidence(), page("common/a", title="甲の話", body="**要点**: 甲。[^log]\n\n> ⚠️ 矛盾: 乙とも書いてある。[^log]"))
+        self.a.env = ALONE
+        self.assertState(self.leave(self.a, "甲と乙の、どちらを残すか"), "published")
+        self.a.env = {}
+
+    def leave(self, pc, text: str):
+        return pc.save(section("question", "common/a", base=pc.base("common/a"), text=text), maintain=True)
+
+    def test_it_stays_on_the_page_until_someone_answers(self) -> None:
+        doc = self.world.doc("common/a")
+        self.assertEqual(doc.get(X_QUESTION), {"text": "甲と乙の、どちらを残すか", "at": NOW, "x-llm-wiki-user": "alice"})
+        self.assertTrue(doc.get(X_SEEN))
+        self.assertEqual(doc.get("status"), "draft")
+        self.assertIn("人の答えを待っているページが 1 件ある: common/a", self.b.wiki("lint"))
+        self.assertNotIn("どちらを残すか", self.b.wiki("search", "甲の話") + self.b.wiki("lint"))
+        # 自動の見直しでは、聞かず、その理由でも挙げない。見たことにしても、質問は消えない
+        self.b.now, self.b.env = "2027-03-01T00:00:00Z", ALONE
+        got = self.b.wiki("maintain")
+        self.assertIn("人の答えを待っているページ 1 件", got)
+        self.assertNotRegex(got, r"(?m)^\d+\. common/a")
+        self.assertState(self.b.save(section("seen", "common/a", base=self.b.base("common/a")), maintain=True), "published")
+        self.assertTrue(self.world.doc("common/a").get(X_QUESTION))
+        # 人が頼んだ見直しでは、先に挙がる。見たばかりでも
+        self.b.env = {}
+        self.assertRegex(self.b.wiki("maintain"), rf"1\. common/a\n   理由: {self.ASK}")
+        self.assertState(self.b.save(section("seen", "common/a", base=self.b.base("common/a")), maintain=True), "published")
+        self.assertFalse(self.world.doc("common/a").get(X_QUESTION))
+
+    def test_reading_the_page_reminds_once_a_week(self) -> None:
+        def told(pc, *args: str) -> bool:
+            got = pc.wiki("show", "common/a", *args)
+            self.assertIn("question: 甲と乙の、どちらを残すか", got)
+            return self.ASK in got
+        self.b.env = ALONE
+        self.assertFalse(told(self.b))
+        self.b.env = {}
+        self.assertTrue(told(self.b))
+        self.assertFalse(told(self.b))
+        self.b.now = "2026-12-30T00:00:00Z"
+        self.assertTrue(told(self.b))
+        self.assertEqual(list(json.loads((self.b.repo.dir / "asked.json").read_text())), ["wiki/common/a.md"])
+        # 書けない人には、頼まない
+        reader = self.world.pc("rin")
+        reader.home.joinpath(".llm-wiki.json").write_text(json.dumps({"wikis": [self.world.url]}), encoding="utf-8")
+        self.assertFalse(told(reader))
+
+    def test_only_one_page_at_a_time(self) -> None:
+        self.put(common__b=sound("乙の話", "乙。", x_llm_wiki_question=f'{{ text: "残すか", at: "{NOW}", x-llm-wiki-user: "mio" }}'))
+        got = self.b.wiki("show", "common/a", "common/b")
+        self.assertEqual(got.count(self.ASK), 1)
+        self.assertIn(self.ASK, self.b.wiki("show", "common/b"))
+
+    def test_what_takes_it_away(self) -> None:
+        def asked() -> bool:
+            return bool(self.world.doc("common/a").get(X_QUESTION))
+        base = self.b.base("common/a")
+        self.assertState(self.b.save(page("common/a", title="甲の話", body=None, base=base, tags="cmake"), maintain=True), "published")
+        self.assertTrue(asked())  # タグだけの直しでは、答えになっていない
+        self.assertState(self.b.save(section("move", "common/a", base=self.b.base("common/a"), to="common/z")), "published")
+        self.assertTrue(self.world.doc("common/z").get(X_QUESTION))
+        self.assertFalse(asked())
+        self.assertState(self.b.approve(self.b.save(evidence(), page("common/z", title="甲の話", body="**要点**: 甲だけ。[^log]", base=self.b.base("common/z")))), "published")
+        self.assertFalse(self.world.doc("common/z").get(X_QUESTION))
+
+    def test_two_people_at_the_same_time(self) -> None:
+        """読んだ後に付いた質問は、上書きも、見たことにして消すこともしない。"""
+        base = self.b.base("common/a")
+        self.assertState(self.a.save(section("seen", "common/a", base=self.a.base("common/a")), maintain=True), "published")
+        self.assertState(self.leave(self.a, "新しい質問"), "published")
+        self.assertIn("上書きしていない", self.b.save(section("question", "common/a", base=base, text="別の質問"), maintain=True))
+        self.b.save(section("seen", "common/a", base=base), maintain=True)
+        self.assertEqual(self.world.doc("common/a").get(X_QUESTION)["text"], "新しい質問")
+
+    def test_offline_and_then_the_text_changed(self) -> None:
+        base = self.b.base("common/a")
+        self.offline(True)
+        self.assertState(self.b.save(section("question", "common/a", base=base, text="後の質問"), maintain=True), "pending")
+        self.offline(False)
+        self.assertState(self.a.approve(self.a.save(evidence(), page("common/a", title="甲の話", body="**要点**: 甲だけ。[^log]", base=self.a.base("common/a")))), "published")
+        self.assertIn("人への質問は入れず", self.b.wiki("search", "x"))
+        self.assertFalse(self.world.doc("common/a").get(X_QUESTION))
+
+    def test_it_is_one_short_line(self) -> None:
+        self.assertIn("300 文字まで", self.assertState(self.leave(self.b, "長" * 301), "errors"))
+        self.put(common__b=sound("乙の話", "乙。", x_llm_wiki_question=f'{{ text: "{"長" * 301}", at: "{NOW}", x-llm-wiki-user: "mio" }}'))
+        self.assertRegex(self.b.wiki("lint"), r"ERROR +common/b +x-llm-wiki-question の text は、300 文字まで")
+
+
+class BroadTest(Case):
+    def fill(self, broad: int, count: int) -> None:
+        self.put(**{f"common__p{i:03}": sound(f"題{i}番{i * 7}号", f"話{i}。", tags='["wide", "own%d"]' % i if i < broad else '["own%d"]' % i) for i in range(count)})
+
+    def test_where_the_line_is(self) -> None:
+        self.assertEqual(check.broad_tags({"a": 16, "b": 15, "c": 17}, 100), ["c", "a"])
+        self.assertEqual(check.broad_tags({"a": 99}, 99), [])
+
+    def test_told_in_three_places(self) -> None:
+        self.fill(16, 100)
+        self.assertRegex(self.a.wiki("lint"), r"WARN +タグ +広すぎて、絞るのに役立たない: wide\(16/100 ページ\)")
+        self.assertIn("広すぎるので、新しく付けないタグ: `wide`", self.a.guide("ingest"))
+        got = self.whole(self.a, "maintain", "--top", "999")
+        self.assertEqual(got.count("広すぎるタグ `wide`(16/100 ページ)"), 16)
+        # 一度見直したページは、残すと決めたもの
+        self.assertState(self.a.save(section("seen", "common/p000", base=self.a.base("common/p000")), maintain=True), "published")
+        self.a.now = "2027-03-01T00:00:00Z"
+        self.assertEqual(self.whole(self.a, "maintain", "--top", "999").count("広すぎるタグ `wide`"), 15)
+        # 使わないページは、数えない
+        self.close(self.a, "common/p001")
+        self.assertNotRegex(self.a.wiki("lint") + self.a.guide("ingest") + self.whole(self.a, "maintain", "--top", "999"), r"広すぎて|広すぎるタグ|付けないタグ: ")
+
+
+class LeakTest(Case):
+    REASON = "鍵か個人の情報らしいもの"
+
+    def test_only_when_a_person_asked(self) -> None:
+        self.put(common__a=sound("甲の話", "甲。"), common__b=sound("乙の話", "乙。"))
+        alone = "wiki/raw/2026/12/03/alone-33333333.md"
+        self.world.seed({OTHER: PROOF % f"token = {KEY}", alone: PROOF % f"token = {KEY}"})
+        got = self.a.wiki("maintain")
+        self.assertEqual(got.count(self.REASON), 2)
+        self.assertRegex(got, rf"common/a\n   理由: 根拠 raw/2026/12/02/other-log-22222222 に、{self.REASON}")
+        self.assertRegex(got, r"\d\. raw/2026/12/03/alone-33333333\n")
+        self.assertNotIn(KEY, got)
+        self.assertNotIn("token =", got)
+        self.a.env = ALONE
+        self.assertNotIn(self.REASON, self.a.wiki("maintain"))
+        self.a.env = {}
+        # 付いた後に見直したページは、確かめたとみなす
+        self.assertState(self.a.save(section("seen", "common/a", base=self.a.base("common/a")), maintain=True), "published")
+        self.assertNotIn("other-log", self.a.wiki("maintain"))
+
+    def test_what_is_out_of_reach_is_left_out(self) -> None:
+        self.put(common__a=sound("甲の話", "甲。"))
+        self.world.seed({OTHER: PROOF % f"token = {KEY}"})
+        with self.world.out_of_reach(OTHER):
+            got = self.world.pc("carol").wiki("maintain")
+        self.assertNotIn(self.REASON, got)
+        self.assertIn("見直すページ", got)
+
+
+class ScreenTest(Case):
+    """ブラウザの画面が受け取る返事。"""
+
+    def library(self, before: Library | None = None) -> Library:
+        return Library(Session(url=self.world.url, latest=True), before)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put(**{f"common__other{i}": sound(f"ほかの{i}", f"音の話{i}。") for i in range(12)})  # 語の重さが付くように
+        env = swapped(LLM_WIKI_HOME=str(self.a.home), LLM_WIKI_NOW=NOW)
+        env.__enter__()
+        self.addCleanup(env.__exit__, None, None, None)
+
+    def found(self, library: Library, text: str) -> list[str]:
+        got = find.find(library, find.Proofs(), text)
+        self.assertEqual(got["paths"], find.match(library, find.Proofs(), text)["paths"])
+        return [hit["path"] for hit in got["hits"]]
+
+    def test_closed_pages(self) -> None:
+        mark = f'{{ by: "claude-code/x", at: "{NOW}", x-llm-wiki-user: "alice", why: "{WHY}" }}'
+        self.put(common__a=sound("影の話", "影。[乙](b.md)"), common__b=sound("影の前の話", "影。", status="deprecated", x_llm_wiki_closed=mark), common__c=raw("影の案内", "影。", status="deprecated", superseded_by='"/common/a.md"'))
+        library = self.library()
+        self.assertEqual(self.found(library, "影"), ["common/a"])
+        self.assertEqual(self.found(library, "影 前 案内 ずれ"), ["common/a"])  # 一部の語で探したときも
+        self.assertEqual(set(self.found(library, "state:廃止")), {"common/b", "common/c"})
+        self.assertEqual(self.found(library, "state:使わない"), ["common/b"])
+        self.assertEqual(self.found(library, "state:/使わ/"), ["common/b"])
+        self.assertEqual(self.found(library, "from:common/a"), ["common/b"])
+        got = views.page(library, "common/b")
+        self.assertEqual((got["state"], got["next"], got["successor"], got["closed"]), ("deprecated", "", "", {"at": NOW, "user": "alice", "why": WHY, "scope": ""}))
+        self.assertTrue(got["blocks"])
+        self.assertEqual(views.page(library, "common/a")["broken"], [])
+        self.assertIsNone(views.page(library, "common/c")["closed"])
+
+    def test_a_closed_scope_and_back(self) -> None:
+        index = self.world.read("wiki/index.md")
+        self.put(net__a=sound("影の話", "影。"))
+        first = self.library()
+        self.a.admin("close-scope", "net", "--why", WHY, "--yes")
+        shut = self.library(first)
+        self.assertEqual([self.found(at, "影") for at in (first, shut)], [["net/a"], []])
+        self.assertEqual(views.page(shut, "net/a")["closed"], {"at": NOW[:10], "user": "alice", "why": WHY, "scope": "net"})
+        self.assertEqual({s["name"]: (s["description"], bool(s["closed"])) for s in shut.scopes}["net"], ("", True))
+        self.assertNotIn("net/a", json.dumps(Checked().look(shut)["rows"]))
+        self.world.seed({"wiki/index.md": index})
+        self.assertEqual(self.found(self.library(shut), "影"), ["net/a"])
+        self.assertNotEqual(first.version, shut.version)
+
+    def test_a_settled_page_comes_first(self) -> None:
+        self.put(common__a=sound("影の話", "影。", status="draft", verified="[]"), common__b=sound("影の話", "影。"))
+        library = self.library()
+        for text in ("影の話", "影 欠ける"):  # 書いたとおりと、一部の語
+            with self.subTest(text=text):
+                self.assertEqual(self.found(library, text), ["common/b", "common/a"])
+
+    def test_questions_are_in_the_list_of_care(self) -> None:
+        self.put(common__a=sound("影の話", "影。", x_llm_wiki_question=f'{{ text: "残すか", at: "{NOW}", x-llm-wiki-user: "mio" }}'))
+        library = self.library()
+        self.assertEqual(views.page(library, "common/a")["question"], "残すか")
+        self.assertIn(QuestionTest.ASK, [row["why"] for row in Checked().look(library)["rows"]])

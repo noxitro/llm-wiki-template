@@ -93,7 +93,7 @@ export async function load(id = wiki.id, signal) {
   return [...found.rows.filter(r => !same(before.get(r.path), r)), ...[...before.values()].filter(r => !wiki.by.has(r.path))];
 }
 
-/** 生きているページ。廃止のページは、案内だけが残っているので、数えたり並べたりするときは除く。 */
+/** 生きているページ。廃止のページは、まとめた先への案内か、使わないことにしたものなので、数えたり並べたりするときは除く。 */
 export const alive = rows => rows.filter(r => r.state !== 'deprecated');
 /** 本文を、まだ取り寄せられていないページの数。1 つでもある間は、「無い」と言い切らない。 */
 export const unread = () => wiki.rows.filter(r => r.state === 'away').length;
@@ -149,6 +149,7 @@ export function guess(text, limit = 40) {
   if (!parts.length) return [];
   const found = [];
   for (const w of words) {
+    if (w.row.state === 'deprecated' && !w.row.next) continue;  // 使わないことにしたページは、探しても出さない
     let score = w.row.state === 'deprecated' ? -5 : 0;
     let by = '';
     for (const part of parts) {

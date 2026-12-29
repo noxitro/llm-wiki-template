@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -12,13 +13,13 @@ from functools import cached_property
 from typing import Callable, Iterable
 
 from .. import pages
-from ..common import BUNDLE, COMMON, INDEX, X_USER, is_evidence, one_line, path_of_resource, reveal, scope_of, short
+from ..common import COMMON, HOME_PAGE, X_USER, is_evidence, one_line, path_of_resource, reveal, scope_of, short
 from ..custom import KEYS
 from ..frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from ..publish import layers_of
 from ..repo import is_page
 from ..report import unreviewed
-from ..search import meta_of
+from ..search import disagreeing, meta_of
 from ..session import Session
 from .query import fold, folded
 
@@ -26,9 +27,7 @@ UNREADABLE = "手元の写しを、いまは読めません"
 # 読む人が困る状態と印。どれか 1 つでもあれば、見直しが要る(入口・分類・一覧・検索の、どの画面でも同じ決まりで数える)
 TROUBLED = ("stale", "unchecked")
 TROUBLES = ("contradiction", "unreviewed", "broken", "unreadable")
-INDEX_PATH = f"{BUNDLE}/{INDEX}"
-# wiki/index.md にある、scope の行(`* [render](render/) - 描画まわり`)
-_SCOPE_RE = re.compile(r"^\s*[*+-]\s+\[([^\]]+)\]\([^)]*\)(?:\s*[-–—:]\s*(.*))?$")
+
 _TABLE_RE = re.compile(r"^ {0,3}\|?(?: *:?-+:? *\|)+ *(?::?-+:? *)?$", re.MULTILINE)
 
 
@@ -42,8 +41,9 @@ class Page:
         self.source = text  # None は、中身を取り寄せられなかったもの
         found = meta_of(path, text, config) if text is not None else None
         self.readable = bool(found)
-        self.meta, self.doc = found or ({**dict.fromkeys(("type", "description", "stale_after", "superseded_by", "confidence", "updated", "user", "created", "seen", "recheck_when"), ""), "title": self.name.rsplit("/", 1)[-1],
-                                         "tags": [], "keywords": [], "authors": [], "unused": [], "contradictions": 0, "status": "unchecked"}, Doc())
+        self.meta, self.doc = found or ({**dict.fromkeys(("type", "description", "stale_after", "superseded_by", "confidence", "updated", "user", "created", "seen", "recheck_when", "closed_at", "closed_user", "closed_why"), ""), "title": self.name.rsplit("/", 1)[-1],
+                                         "tags": [], "keywords": [], "authors": [], "unused": [], "rivals": [], "contradictions": 0, "question": False, "status": "unchecked"}, Doc())
+        self.own = self.meta  # ファイルに書いてあるとおりの項目。meta は、閉じた scope にあると読み替わる(within)
         self.body = reveal(pages.clean_text(self.doc.body, text_of(self.doc.get("title"))))
         prose = pages.prose(self.body)
         links = [m[3] for m in pages.LINK_RE.finditer(prose)]
@@ -57,9 +57,23 @@ class Page:
         names = {text_of(e.get(X_USER)).lower(): one_line(text_of(e.get(X_USER))) for e in dicts_of(self.doc.get("verified"))}
         self.checkers = sorted(names[user] for user in pages.confirmed(self.doc, config))
 
+    def within(self, shut: dict[str, dict]) -> "Page":
+        """閉じた scope(shut)にあるなら、「使わない」ページと同じに読んだもの。このページは前の Library も使っているので、書き換えずに写しを返す。"""
+        meta = pages.as_closed(self.own, shut.get(scope_of(self.path)))
+        if meta == self.meta:
+            return self
+        page = copy.copy(self)
+        page.meta = meta
+        return page
+
     @property
     def deprecated(self) -> bool:
         return self.meta["status"] == "deprecated"
+
+    @property
+    def closed(self) -> bool:
+        """「使わない」ページか(まとめ先への案内ではなく、本文が残っている)。"""
+        return pages.is_closed(self.meta["status"], self.meta["superseded_by"])
 
     @cached_property
     def props(self) -> dict[str, list[str]]:
@@ -85,19 +99,21 @@ class Library:
         paths = self.tree.pages()
         kept = {p: old[p] for p in paths if p in old and old[p].oid == self.tree.oids[p] and old[p].source is not None and before.config == self.config}
         texts = self.tree.read_many(p for p in paths if p not in kept)
+        self.index = self.tree.read(HOME_PAGE)
+        self.shut = pages.closed_scopes(self.index or "")
         self.pages: dict[str, Page] = {}
         for i, p in enumerate(paths):
-            self.pages[p] = kept.get(p) or Page(p, self.tree.oids[p], texts.get(p), self.config)
+            self.pages[p] = (kept.get(p) or Page(p, self.tree.oids[p], texts.get(p), self.config)).within(self.shut)
             if tell and i % 100 == 0:
                 tell(i, len(paths))
         # この PC で書いて、まだ公開していないのに、今の wiki に重ねて読めないもの。ページは、中身を取り寄せられなかったものとして見せる
         self.hidden = {p for p in session.hidden if p not in self.tree}
         self.behind = {p for p in session.hidden if p in self.tree}  # こちらは、公開済みの、前の文章が見えている
-        self.pages |= {p: Page(p, "", None, self.config) for p in sorted(self.hidden) if is_page(p)}
+        self.pages |= {p: Page(p, "", None, self.config).within(self.shut) for p in sorted(self.hidden) if is_page(p)}
         self.pending = set(layers_of(self.tree))
-        self.index = self.tree.read(INDEX_PATH)
+
         # 中身を取り寄せられなかったもの
-        self.absent = {p for p, page in self.pages.items() if page.source is None} | ({INDEX_PATH} if self.index is None and INDEX_PATH in self.tree else set())
+        self.absent = {p for p, page in self.pages.items() if page.source is None} | ({HOME_PAGE} if self.index is None and HOME_PAGE in self.tree else set())
         self.tip = self.repo.tip()
         self.heading = "\n".join(filter(None, [session.heading(), *session.unread()]))
         # 審査を通らずに入ったページと、入った時刻
@@ -148,14 +164,16 @@ class Library:
 
     @cached_property
     def scopes(self) -> list[dict]:
-        """scope の名前と説明。common のほかは、`wiki/index.md` に足した順(後から増えても、色が変わらない)。"""
-        listed = {}
-        for line in (self.index or "").splitlines():
-            if m := _SCOPE_RE.match(line):
-                listed.setdefault(m[1].strip("/"), one_line(m[2] or ""))
+        """scope の名前と説明と、閉じてあれば、その日・人・理由。common のほかは、`wiki/index.md` に足した順(後から増えても、色が変わらない)。"""
+        listed = pages.scope_rows(self.index or "")
         there = {*self.tree.scopes(), *(scope_of(p) for p in self.hidden if not is_evidence(p))}
         names = [n for n in dict.fromkeys([COMMON, *listed, *sorted(there)]) if n in there]
-        return [{"name": n, "description": listed.get(n, "")} for n in names]
+        return [{"name": n, "description": listed.get(n, ("", None))[0], "closed": closing_of(self.shut.get(n))} for n in names]
+
+    @cached_property
+    def against(self) -> dict[str, list[str]]:
+        """ページ → そのページと食い違うと書いてある、ほかのページ。"""
+        return disagreeing({p: page.meta for p, page in self.pages.items()})
 
     @cached_property
     def rows(self) -> list[dict]:
@@ -217,6 +235,11 @@ class Library:
 
     def used_by(self, evidence: str) -> list[str]:
         return list(dict.fromkeys(self.users.get(evidence, [])))
+
+
+def closing_of(info: dict | None) -> dict | None:
+    """「使わない」にした日・人・理由を、画面に渡す形で。"""
+    return {"at": info["closed_at"], "user": info["closed_user"], "why": info["closed_why"]} if info else None
 
 
 def parse(text: str) -> Doc | None:
