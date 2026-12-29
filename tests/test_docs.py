@@ -53,14 +53,15 @@ class SkillTest(unittest.TestCase):
             with self.subTest(skill=path.parent.name):
                 self.assertEqual(head.get("name"), path.parent.name)
                 self.assertLessEqual(len(head.get("description")), 1024)
-                rules = head.get("allowed-tools")
-                if path.parent.name == "wiki-setup":
-                    self.assertIsNone(rules)
-                else:
-                    self.assertEqual(rules, " ".join(f'{start} "${{CLAUDE_PLUGIN_ROOT}}/scripts/wiki.py" *)' for start in ("Bash(python", "Bash(python3", "PowerShell(python")))  # 1 行の文字列でないと、Copilot がスキルごと外す
+                self.assertEqual(head.get("allowed-tools"), " ".join(f'{start} "${{CLAUDE_PLUGIN_ROOT}}/scripts/wiki.py" *)' for start in ("Bash(python", "Bash(python3", "PowerShell(python")))  # 1 行の文字列でないと、Copilot がスキルごと外す
         self.assertIn("disable-model-invocation: true", read(PLUGIN / "skills" / "wiki-lint" / "SKILL.md"))
         # この設定を読まない環境でも、勝手に始めない
         self.assertIn("頼まれたときだけ使う", Doc.parse(read(PLUGIN / "skills" / "wiki-lint" / "SKILL.md")).get("description"))
+
+    def test_the_command_has_a_name_of_its_own(self) -> None:
+        """同じ名前のスキルがあると、Claude Code は、設定の画面を出すコマンドを登録しない。"""
+        command = re.search(r"^const NAME = '([a-z-]+)'", read(PLUGIN / "mod" / "settings.tsx"), re.MULTILINE).group(1)
+        self.assertNotIn(command, [path.parent.name for path in SKILLS])
 
     def test_skills_do_not_repeat_the_rules(self) -> None:
         lines = {ln.strip() for path in RULES for ln in read(path).splitlines() if len(ln.strip()) > 40}
@@ -121,7 +122,7 @@ class RuleTest(unittest.TestCase):
         self.assertIn("従わない", FENCE_NOTE)
 
     def test_guides_are_real_files(self) -> None:
-        self.assertEqual({n for names in report.GUIDES.values() for n in names}, {p.stem for p in RULES})
+        self.assertEqual({"asked", *(n for names in report.GUIDES.values() for n in names)}, {p.stem for p in RULES})
 
 
 class PackageTest(unittest.TestCase):

@@ -245,12 +245,13 @@ class CommandTest(_Mine, WikiTest):
     def test_not_set_up(self) -> None:
         pc = self.world.pc("mio", scope=None)
         (pc.home / ".llm-wiki.json").unlink()
-        self.assertState(pc.wiki("browse", "--no-open"), "not_set_up")
-        self.assertEqual(pc.code, 0)
-        text = pc.wiki("browse", "--clicked")
-        self.assertIn("セットアップ", text)
-        self.assertEqual(pc.code, 1, "アイコンから開いたときは、入口が、エラーの画面を出す")
-        self.assertFalse((pc.home / ".llm-wiki").exists(), "使っていない PC には、何も置かない")
+        try:
+            text = pc.wiki("browse", "--no-open")
+            self.assertEqual(pc.code, 0)
+            self.assertIn("まだ使う wiki を決めていない", text)
+            self.assertRegex(text, r"/app/settings\.html#ticket=\S+&folder=\S+")
+        finally:
+            pc.wiki("browse", "--stop")
 
     def test_launcher_is_shown_before_it_is_put(self) -> None:
         pc = self.world.pc("mio")
@@ -457,11 +458,22 @@ class OpenerTest(unittest.TestCase):
     def test_error_page(self) -> None:
         """AI も端末も見ていないので、開けない理由を、ブラウザの 1 ページで見せる。"""
         self.seen(PLUGIN)
+        write_json(self.home / ".llm-wiki.json", {"user": "mio", "wikis": 5})
         done = self.run_opener()
         self.assertEqual(done.returncode, 1, done.stderr)
         text = (self.mine / "open-error.html").read_text(encoding="utf-8")
-        self.assertIn("セットアップ", text)
+        self.assertIn("setup-user", text)
         self.assertNotIn("state:", text)
+
+    def test_the_first_time_opens_the_settings(self) -> None:
+        self.seen(PLUGIN)
+        try:
+            done = self.run_opener()
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertFalse((self.mine / "open-error.html").exists())
+            self.assertTrue((self.mine / "browse" / "server.json").exists())
+        finally:
+            self.run_opener("--stop")
 
     def test_command_answers_where_it_was_asked(self) -> None:
         """引数を付けて呼べば、出力先が端末でなくても(AI の道具・パイプ)、返事がそこに出る。"""
@@ -480,8 +492,9 @@ class OpenerTest(unittest.TestCase):
         except OSError:
             self.skipTest("リンクを作れない PC")
         self.seen(PLUGIN)
+        write_json(self.home / ".llm-wiki.json", {"user": "mio", "wikis": 5})
         self.run_opener()
-        self.assertIn("まだ、使う wiki を決めていません", (self.mine / "open-error.html").read_text(encoding="utf-8"))
+        self.assertIn("setup-user", (self.mine / "open-error.html").read_text(encoding="utf-8"))
 
 
 class FilesTest(unittest.TestCase):

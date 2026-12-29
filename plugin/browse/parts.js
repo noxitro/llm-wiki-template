@@ -39,7 +39,7 @@ export const placed = row => [wiki.many ? row.scope : '', topic(row.folder)].fil
 export function place(row, link = true) {
   const name = topic(row.folder);
   const steps = [wiki.many || !name ? [`scope/${row.scope}`, row.scope] : null, name ? [`folder/${row.folder}`, name] : null].filter(Boolean);
-  return h('span', { class: 'place' }, dot(row.folder), h('span', null, joined(steps.map(([where, text]) => link ? h('a', { href: to(where) }, text) : text), ' / ')));
+  return h('span', { class: 'whereabouts' }, dot(row.folder), h('span', null, joined(steps.map(([where, text]) => link ? h('a', { href: to(where) }, text) : text), ' / ')));
 }
 
 // 状態は、色より先に、塗り・点線・斜線の形で見分ける

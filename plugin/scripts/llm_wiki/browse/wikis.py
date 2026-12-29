@@ -337,7 +337,7 @@ class Shelf:
         if name == "start":
             return self.start()
         if name == "settings":
-            return settings.show()
+            return settings.look()
         id, _, verb = name.partition("/")
         wiki = self.wiki(id)
 

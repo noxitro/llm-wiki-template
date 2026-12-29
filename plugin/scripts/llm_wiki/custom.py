@@ -108,4 +108,4 @@ def accepted(person: dict, url: str, text: str) -> bool:
 def require_accepted(person: dict, url: str, text: str) -> None:
     if not accepted(person, url, text):
         raise WikiError("この wiki だけの決まりが、新しくなったか、まだこの人に見せていない。AI への指示になるので、人が中身を見るまで書けない。"
-                        "人に「wiki の決まりを確かめて」と頼んでもらい、wiki-setup スキルの `wiki-rules` で見せる。人に頼まれた作業でなければ、1 行で伝えて元の作業を続ける", state="rules_changed")
+                        "人に「wiki の決まりを確かめて」と頼んでもらい、wiki-manage スキルの `wiki-rules` で見せる。人に頼まれた作業でなければ、1 行で伝えて元の作業を続ける", state="rules_changed")

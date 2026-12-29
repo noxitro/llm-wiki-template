@@ -29,7 +29,7 @@ const COLUMNS = {
   title: ['題名', texts(r => r.title), r => [unseen(r) ? h('span', { class: 'fresh', title: 'まだ見ていない変更があります' }) : null, pageLink(r.path), troubles(r)], r => bare(r.title), rows => `${number(rows.length)} ページ`],
   state: ['状態', numbers(r => ORDER.indexOf(r.state)), r => state(r.state), r => site.states[r.state], states],
   scope: ['scope', texts(r => r.scope), r => plate(r.scope), r => r.scope, kinds(r => r.scope)],
-  folder: ['話題', texts(r => r.folder), r => topic(r.folder) ? h('span', { class: 'place' }, wiki.many ? null : dot(r.folder), h('a', { href: to(`folder/${r.folder}`) }, topic(r.folder))) : '—', r => topic(r.folder), kinds(r => r.folder)],
+  folder: ['話題', texts(r => r.folder), r => topic(r.folder) ? h('span', { class: 'whereabouts' }, wiki.many ? null : dot(r.folder), h('a', { href: to(`folder/${r.folder}`) }, topic(r.folder))) : '—', r => topic(r.folder), kinds(r => r.folder)],
   type: ['種類', texts(r => r.type), r => r.type ? h('a', { href: to(`type/${r.type}`) }, typeName(r.type)) : '—', r => typeName(r.type), kinds(r => r.type)],
   tag: ['タグ', texts(r => r.tag.join(' ')), r => joined(r.tag.map(t => h('a', { class: 'tag', href: to(`tag/${t}`) }, t)), ' '), r => r.tag, kinds(r => r.tag)],
   updated: ['更新', dates(r => r.updated), r => when(r.updated), r => day(r.updated), span(r => r.updated)],

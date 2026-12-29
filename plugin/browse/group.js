@@ -118,7 +118,7 @@ export async function tags() {
     h('td', { class: 'meter-cell' }, h('span', null, meter(rows.length, top), h('b', null, number(rows.length)))),
     h('td', { class: 'to-r' }, `${Math.round(100 * rows.filter(r => r.state === 'stable').length / rows.length)}%`),
     h('td', { class: 'with' }, tally(rows, r => r.tag.filter(t => t !== tag)).slice(0, 4).map(([t]) => [h('a', { class: 'tag', href: to('list', { q: `${term('tag', tag)} ${term('tag', t)}` }) }, t), ' '])),
-    h('td', { class: 'used' }, wiki.many ? tally(rows, r => r.scope).map(([s]) => [plate(s), ' ']) : joined(tally(rows, r => r.folder === r.scope ? '' : r.folder).slice(0, 4).map(([f]) => h('a', { class: 'place', href: to(`folder/${f}`) }, dot(f), topic(f))), ' ')));
+    h('td', { class: 'used' }, wiki.many ? tally(rows, r => r.scope).map(([s]) => [plate(s), ' ']) : joined(tally(rows, r => r.folder === r.scope ? '' : r.folder).slice(0, 4).map(([f]) => h('a', { class: 'whereabouts', href: to(`folder/${f}`) }, dot(f), topic(f))), ' ')));
   const odd = likely([...inside.keys()]);
   const box = h('div');
   const draw = by => fill(box, paged(SORTS[by][1](), line, { name: 'tags', first: 100, step: 200, wrap: list => {

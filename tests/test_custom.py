@@ -162,8 +162,8 @@ class OwnTest(WikiTest):
         self.assertIn("まだ何も変えていない", seen)
         self.assertFalse(self.there(CONFIG))
         self.assertIn("公開した", self.a.admin("wiki-config", "--file", path, "--yes"))
-        self.assertIn("`Incident`: 起きた障害。見出しは `## 影響`", self.a.wiki("guide", "ingest"))  # 書いた本人は、もう見ている
-        self.assertNotIn("`Finding`", self.a.wiki("guide", "ingest"))
+        self.assertIn("`Incident`: 起きた障害。見出しは `## 影響`", self.a.guide("ingest"))  # 書いた本人は、もう見ている
+        self.assertNotIn("`Finding`:", self.a.guide("ingest"))
         self.assertIn("`## 影響`", self.assertState(self.a.save(evidence(), page(type="Incident")), "errors"))
         # 足した種類の説明も、AI への指示になる
         self.assertState(self.b.wiki("guide", "ingest"), "rules_changed")
@@ -207,7 +207,7 @@ class OwnTest(WikiTest):
     def test_rules_are_used_only_after_the_person_accepts_them(self) -> None:
         self.assertIn("公開した", self.a.admin("wiki-rules", "--file", self.file("- ビルドの話は common/build を先に見る。"), "--yes"))
         for name in ("query", "ingest", "maintain", "review"):
-            self.assertIn("common/build を先に見る", self.a.wiki("guide", name) + self.a.wiki("guide", name, "--part", "2"))
+            self.assertIn("common/build を先に見る", self.a.guide(name))
         for reply in (self.b.wiki("guide", "ingest"), self.b.save(evidence(), page())):
             self.assertState(reply, "rules_changed")
         reading = self.b.wiki("guide", "query")
@@ -220,7 +220,7 @@ class OwnTest(WikiTest):
         self.b.admin("wiki-rules", "--accept", mark)
         self.assertState(self.b.wiki("guide", "ingest"), "rules_changed")  # --yes を付けるまでは、見せるだけ
         self.b.admin("wiki-rules", "--accept", mark, "--yes")
-        self.assertIn("common/build を先に見る", self.b.wiki("guide", "ingest"))
+        self.assertIn("common/build を先に見る", self.b.guide("ingest"))
         self.b.write(evidence(), page())
         # 中身が変わったら、もう一度。前の印では認められない
         self.a.admin("wiki-rules", "--file", self.file("- 別の決まり。"), "--yes")

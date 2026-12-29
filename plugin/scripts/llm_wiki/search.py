@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable, Iterable, TypeVar
 
 from . import pages
-from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, scope_of, short
+from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, SLUG_RE, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, scope_of, short
 from .frontmatter import Doc, YamlError, strings_of, text_of
 from .repo import Repo, Tree
 
@@ -390,6 +390,16 @@ def render(hits: list[Hit], total: int, words: Iterable[str] = (), whole: bool =
 # ---------------------------------------------------------------------------
 # 似たページ
 # ---------------------------------------------------------------------------
+
+def used_tags(metas: dict[str, dict], skip: Iterable[str] = ()) -> dict[str, int]:
+    """使われているタグと、そのページの数。"""
+    tags: dict[str, int] = {}
+    for path, meta in metas.items():
+        if meta["status"] != "deprecated" and path not in skip:
+            for tag in filter(SLUG_RE.match, meta["tags"]):
+                tags[tag] = tags.get(tag, 0) + 1
+    return tags
+
 
 def topic_tokens(title: str, keywords: list[str]) -> set[str]:
     """話題を表す語。言い回しの違いで別の話題に見えないように、ひらがなを含む組は使わない。"""

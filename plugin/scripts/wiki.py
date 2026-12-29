@@ -64,7 +64,7 @@ def open_session(args: argparse.Namespace) -> Session:
 
 def browse(args: argparse.Namespace) -> str:
     """人がブラウザで読むための画面。動かし続けるサーバーは裏に残し、このコマンドは、すぐに戻る。"""
-    from llm_wiki.browse import process, wikis  # ほかのコマンドでは要らないので、ここで読む
+    from llm_wiki.browse import process, server, wikis  # ほかのコマンドでは要らないので、ここで読む
     if args.serve:
         process.serve(args.serve)
         return ""
@@ -77,9 +77,9 @@ def browse(args: argparse.Namespace) -> str:
     try:
         session = Session(local=True, url=setup.named_wiki(setup.load_person(), args.wiki) if args.wiki else "")
     except WikiError as e:
-        if args.clicked and e.state == "not_set_up":
-            raise WikiError("この PC では、まだ、使う wiki を決めていません。AI に「wiki のセットアップをして」と頼んでください。") from e
-        raise
+        if e.state != "not_set_up":
+            raise
+        return "まだ使う wiki を決めていないので、設定の画面を出す。人が画面で決めれば、読めるようになる\n" + process.show(server.PANEL, browser=not args.no_open, project=setup.project_root(Path.cwd()))
     place = f"/{wikis.place_of(session).id}/"
     text = process.show(place + (f"page/{quote(short(page_path(args.page)))}" if args.page else ""), browser=not args.no_open)
     launcher.prepare()
@@ -93,7 +93,8 @@ def settings_page(args: argparse.Namespace) -> str:
         if args.panel:
             raise WikiError(reason)
         return f"{reason}。設定は、`wiki_admin.py settings` でも変えられる"
-    return process.panel() if args.panel else process.show(server.PANEL, browser=not args.no_open)
+    here = setup.project_root(Path(args.folder or Path.cwd()))
+    return process.panel(here) if args.panel else process.show(server.PANEL, browser=not args.no_open, project=here)
 
 
 def run(session: Session, args: argparse.Namespace) -> str:
@@ -114,7 +115,7 @@ def run(session: Session, args: argparse.Namespace) -> str:
         if args.review and args.file:  # 黙って無視すると、直しも公開したつもりになる
             raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
         text = None if args.review else draft.decode(read_file(args.file) if args.file else read_stdin(optional=bool(args.id)))
-        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later)
+        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered)
         # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む
         args.again = f"save --id {reply.draft.id}" if reply.draft else ""
         return reply.render()
@@ -160,7 +161,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--review", default="", help="審査に合格したときの合い言葉")
     p.add_argument("--reviewer", default="", help="審査した AI。<ハーネス>/<モデル>")
     p.add_argument("--pick", nargs="*", metavar="パス", help="人が選んだ新しいページ。選ばれなかった分は取り消す")
-    p.add_argument("--later", action="store_true", help="人が答えられないので、新しいページを候補として残す")
+    p.add_argument("--later", nargs="?", const="", metavar="迷った所", help="人が答えられないので、答えをもらうまで、公開せずに残す。中身に迷った所を、1 行で添える")
+    p.add_argument("--answered", action="store_true", help="迷った所の答えをもらった。`--id` の下書きを、直した区切りと一緒に進める")
     p = add("packet", "審査する中身を読む")
     p.add_argument("id")
     p = add("discard", "書きかけの下書きを消す")
@@ -177,8 +179,9 @@ def parser() -> argparse.ArgumentParser:
     p = add("history", "だれが何を書いたかの履歴")
     p.add_argument("page", nargs="?")
     p.add_argument("--count", type=int, default=20)
-    p = add("settings", "人が設定(書き方・使う所・フォルダごとの wiki)を変える画面を開く")
+    p = add("settings", "人が設定する画面を開く(使い始める・wiki を足す・書き方・使う所・プロジェクト)")
     p.add_argument("--no-open", action="store_true", help="ブラウザを開かず、URL だけを出す")
+    p.add_argument("--folder", default="", help="「プロジェクトで使う」に入れておくフォルダ(省くと、今いる所)")
     p.add_argument("--panel", action="store_true", help=argparse.SUPPRESS)
     p = add("browse", "人がブラウザで読むための画面を開く")
     p.add_argument("page", nargs="?", default="", help="最初に開くページ(省くと、入口)")

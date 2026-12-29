@@ -4,14 +4,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import setup
-from .common import WikiError
+from . import launcher, manage, setup
+from .common import WikiError, one_plain_line
 from .publish import switched
 from .repo import wiki_key
 
 # 選べるもの: [値, 名前, 説明]。どの画面でも同じ言葉を使う
 CHOICES = {
-    "write": [["auto", "自動", "条件を満たす知見を、AI が聞かずに書く"], ["propose", "提案", "新しいページは、選択肢で聞いてから書く。今あるページの直しは聞かない"], ["ask", "頼んだときだけ", "頼まれるまで書かない。探して読むのは、いつもどおり"]],
+    "write": [["auto", "自動", "条件を満たす知見を、AI が書く。中身に迷った所だけを聞く"], ["propose", "提案", "新しいページは、選択肢で聞いてから書く。今あるページの直しは、迷った所だけを聞く"], ["ask", "頼んだときだけ", "頼まれるまで書かない。探して読むのは、いつもどおり"]],
     "everywhere": [["off", "設定を置いたプロジェクトだけ", "ほかのフォルダでは、頼んだときだけ使う"], ["on", "PC 全体", "どのフォルダの作業でも、AI が自分から探して書く"]],
     "submit": [["auto", "書き終わるたび", "審査を通ったら、すぐに公開する"], ["manual", "頼んだとき", "「公開して」と頼むまで、この PC に置いておく"]],
 }
@@ -20,7 +20,7 @@ CHOICES = {
 def show(person: dict | None = None) -> dict:
     person = setup.load_person() if person is None else person
     if not person.get("user"):
-        raise WikiError("この PC では、まだ wiki を使う設定をしていない。AI に「wiki のセットアップをして」と頼む", state="not_set_up")
+        raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に、設定の画面か setup-user で、使う wiki を決める", state="not_set_up")
     now = setup.settings_of(person)
     return {**now, "folders": setup.folders_shown(now), "names": {u: "/".join(wiki_key(u).split("/")[-2:]) for u in now["wikis"]}, "mark": setup.settings_mark(person), "choices": CHOICES, "home": str(Path.home()),
             "guides": [str(p) for p in setup.person_guides()]}
@@ -65,3 +65,70 @@ def _change(now: dict, wanted: object, mark: str, yes: bool) -> dict:
     if save and after["submit"] == now["submit"]:
         save()
     return {**show(), **after, "folders": setup.folders_shown(after), "changed": changed, "told": told, "kept": kept}
+
+
+# ---------------------------------------------------------------------------
+# 画面から頼まれること
+# ---------------------------------------------------------------------------
+
+# 人が押したときだけ動かすもの。コマンドから動かすときは、`--yes` が要る
+ACTS = ("register", "accept", "init", "scope", "icon")
+FIELDS = {"wiki": "URL", "user": "GitHub のユーザー名", "name": "scope の名前", "description": "scope の説明"}
+
+
+def look() -> dict:
+    """画面が最初に読むもの。ready でなければ、まだ使う wiki を決めていない(problem は、今の設定を読めない理由)。"""
+    problem = setup.broken(setup.person_file())
+    person = setup.load_person(repair=True)
+    if not person.get("user") or not person.get("wikis"):
+        return {"ready": False, "problem": problem, "user": person.get("user") or "", "choices": CHOICES, "home": str(Path.home())}
+    return {**show(person), "ready": True, "user": person["user"], **_icon()}
+
+
+def _icon() -> dict:
+    """icon は、アイコンを置いてあるか。icons は、置く所の呼び名(置けない環境では空)。"""
+    from .browse import process
+    try:
+        return {"icon": bool(launcher.placed()), "icons": [] if process.elsewhere() else [called for _, called in launcher.places()]}
+    except (OSError, WikiError):
+        return {"icon": False, "icons": []}
+
+
+def handle(asked: dict) -> dict:
+    """設定の画面から頼まれたこと 1 つ。do が無ければ、設定を変える(set)か、見せる。"""
+    do, person = asked.get("do"), None
+    if do is None:
+        return {**look(), **change(asked["set"], str(asked.get("mark") or ""), yes=asked.get("yes") is True)} if "set" in asked else look()
+    if do in ACTS and asked.get("yes") is not True:
+        raise WikiError("人が画面で押したときだけ動かす(コマンドからは `--yes` を付ける)", state="errors")
+
+    def text(name: str) -> str:
+        value = asked.get(name) or ""
+        if not isinstance(value, str) or not one_plain_line(value):
+            raise WikiError(f"{FIELDS.get(name, name)}は、改行や見えない文字の無い 1 行で書いてください", state="errors")
+        return value.strip()
+    if do == "register":
+        done = manage.register(text("wiki"), text("user"))
+        return {**look(), **done}
+    if do == "icon":
+        launcher.put() if asked.get("put") is True else launcher.remove()
+        return look()
+    person = setup.load_person()
+    if do == "project":
+        return manage.project(asked.get("folder"), person, asked if asked.get("wiki") else None, yes=asked.get("yes") is True)
+    if do not in ("wiki", "accept", "init", "scope"):
+        raise WikiError("頼まれたことが分からない", state="errors")
+    repo, notes, done = manage.known(person, asked.get("wiki")), [], ""
+    if do == "accept":
+        manage.accept(repo, text("mark"))
+    elif do == "init":
+        done = manage.init(repo, manage.open_latest(repo, person, notes), person, notes)
+    elif do == "scope":
+        name, description = text("name"), text("description")
+        if not description or len(description) > manage.MAX_DESCRIPTION:
+            raise WikiError(f"scope の説明を、{manage.MAX_DESCRIPTION} 文字までの 1 行で書いてください", state="errors")
+        tree = manage.open_latest(repo, person, notes)
+        if there := manage.scope_there(repo, tree, name):  # 足したと思わせない。渡された説明は、どこにも残らない
+            raise WikiError(f"{there}。説明は変えていない", state="errors")
+        done = manage.add_scope(repo, tree, person, notes, name, description)
+    return {**manage.state_of(repo), "done": done, "told": list(map(str, notes))}

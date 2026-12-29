@@ -286,7 +286,7 @@ export async function map({ params, signal }) {
     swap(aside, h('section', { class: 'about-page' },
       h('p', { class: 'acts' }, h('a', { class: 'button small', href: pageUrl(path) }, 'ページを開く'), h('button', { type: 'button', class: 'small', on: { click: close } }, icon('close'), '選ぶのをやめる')),
       h('h2', null, name),
-      h('p', { class: 'facts' }, h('span', { class: 'place' }, h('span', { class: `dot z${row.zone}` }), placed(row)), state(row.state), row.type ? h('span', null, typeName(row.type)) : null, troubles(row)),
+      h('p', { class: 'facts' }, h('span', { class: 'whereabouts' }, h('span', { class: `dot z${row.zone}` }), placed(row)), state(row.state), row.type ? h('span', null, typeName(row.type)) : null, troubles(row)),
       steps,
       h('h3', null, 'つながり', h('span', { class: 'count' }, number(next.length))),
       next.length ? paged(next, ([i, kinds]) => line(i, why(kinds, board.net.rows[i])), { name: 'near', first: 6, step: 30, wrap: all => h('ul', { class: 'seen' }, all) }) : h('p', { class: 'soft' }, me < 0 ? '廃止したページは、グラフには出しません。' : 'いま引いている線では、どのページともつながっていません。'), body), name);

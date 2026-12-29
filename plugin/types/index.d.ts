@@ -1,6 +1,9 @@
 /** off は、決めていなければ null。used は、上のフォルダの設定も合わせて、wiki を使うか。 */
 export type FolderRule = { path: string; wiki: string; write: string; off: boolean | null; used: boolean; above?: { wiki?: string; write?: string } }
+/** ready でなければ、まだ使う wiki を決めていない(ほかの項目は無い)。 */
 export type WikiSettings = {
+  ready: boolean
+  problem?: string
   write: string
   submit: string
   everywhere: boolean
@@ -12,12 +15,16 @@ export type WikiSettings = {
   told?: string[]
   kept?: string[]
 }
+/** 1 つの wiki の様子。words は、AI が指示として読む、この wiki だけの文章。 */
+export type WikiState = { wiki: string; started: boolean; scopes: string[]; words: string; mark: string; accepted: boolean; waiting: boolean; problem: string; unread?: boolean }
+/** プロジェクトの設定と、書くと変わるファイル。 */
+export type WikiProject = { folder: string; exists: boolean; problem: string; notes: string[]; changed: string[]; foreign: boolean; was?: string; wiki: string; scope: string; write: string }
 /** 変えたい所だけ。 */
 export type WikiChange = { write?: string; submit?: string; everywhere?: boolean; wikis?: string[]; folder?: Partial<FolderRule> & { path: string }; forget?: string }
 export type WikiWish = { set: WikiChange; told: string[] }
 
 declare module 'claude-code' {
   interface PluginState {
-    'llm-wiki': { settings: Shaped<WikiSettings | null>; said: Shaped<string>; asking: Shaped<WikiWish | null> }
+    'llm-wiki': { settings: Shaped<WikiSettings | null>; said: Shaped<string>; asking: Shaped<WikiWish | null>; states: Shaped<WikiState[]>; project: Shaped<WikiProject | null>; typed: Shaped<Record<string, string>> }
   }
 }

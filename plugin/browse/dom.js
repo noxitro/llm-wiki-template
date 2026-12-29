@@ -2,7 +2,7 @@
 // wiki の中身は、だれが書いたか分からない入力として扱う。HTML の文字列は作らず、いつも文字として入れる。
 
 const ATTRS = new Set(['role', 'type', 'name', 'for', 'title', 'id', 'open', 'hidden', 'disabled', 'tabindex', 'placeholder', 'autocomplete', 'autocapitalize', 'autofocus', 'spellcheck', 'min', 'max', 'step', 'rel', 'target',
-  'colspan', 'rowspan', 'scope', 'headers', 'lang', 'start', 'popover', 'inputmode', 'enterkeyhint', 'datetime', 'closedby', 'inert', 'maxlength', 'width', 'height', 'download', 'action']);
+  'colspan', 'rowspan', 'scope', 'headers', 'lang', 'start', 'popover', 'inputmode', 'enterkeyhint', 'datetime', 'closedby', 'inert', 'maxlength', 'width', 'height', 'download', 'action', 'required']);
 
 const VERBATIM = new Set(['code', 'pre', 'kbd']);  // ブラウザの翻訳で、名前やコマンドを変えさせない
 
@@ -241,7 +241,7 @@ export function say(text, undo = null) {
   fill(box, text, undo ? h('button', { type: 'button', on: { click: () => (box.replaceChildren(), undo()) } }, '元に戻す') : null);
   clearTimeout(say.timer);
   const close = () => box.matches(':hover, :focus-within') ? say.timer = setTimeout(close, 1000) : box.replaceChildren();
-  say.timer = setTimeout(close, undo ? 8000 : 4000);
+  say.timer = setTimeout(close, Math.max(undo ? 8000 : 4000, text.length * 120));  // 長い知らせは、読み終わるまで
 }
 
 export async function copy(text, done = 'コピーしました') {

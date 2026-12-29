@@ -60,6 +60,6 @@ export function openPrefs() {
     h('h3', null, 'キー'),
     h('dl', { class: 'keys' }, KEYS.map(([key, what]) => [h('dt', null, key.split(' + ').flatMap((k, i) => [i ? ' + ' : null, k.split(' ').map(one => h('kbd', null, one))])), h('dd', null, what)])),
     SWITCHES.map(([name, usual, text]) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: keep.get(name, usual), on: { change: event => keep.set(name, event.target.checked) } }), text)),
-    h('p', null, h('a', { href: '/app/settings.html' }, 'AI の書き方や、使う所を決める(設定の画面)')),
+    h('p', null, h('a', { href: '/app/settings.html' }, 'AI の書き方・使う wiki・プロジェクトを決める(設定の画面)')),
     h('p', { class: 'soft' }, icon('help'), 'ここで選んだことと、しおりは、このブラウザだけに残ります。wiki には何も書きません。'));
 }

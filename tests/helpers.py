@@ -112,7 +112,7 @@ class Pc:
         # 時間を置かずに続けて動かすので、少し前の取り込みを使い回さない
         config = {**(load_config() if self.headings else plain(load_config())), "fetch_interval_seconds": self.fetch_interval}
         env = {"LLM_WIKI_HOME": str(self.home), "LLM_WIKI_NOW": self.now, "CLAUDE_CODE_SESSION_ID": self.work or None, "COPILOT_AGENT_SESSION_ID": None}
-        with swapped(**env), mock.patch("llm_wiki.session.load_config", return_value=config), mock.patch("wiki_admin.load_config", return_value=config):
+        with swapped(**env), mock.patch("llm_wiki.session.load_config", return_value=config), mock.patch("wiki_admin.load_config", return_value=config), mock.patch("llm_wiki.manage.load_config", return_value=config):
             try:
                 sys.stdin, sys.stdout = _Input(stdin or ""), out
                 os.chdir(self.project)
@@ -125,8 +125,15 @@ class Pc:
     def wiki(self, *args: str, stdin: str | None = None) -> Reply:
         return self._run(wiki.main, args, stdin)
 
-    def admin(self, *args: str) -> Reply:
-        return self._run(wiki_admin.main, args, None)
+    def guide(self, name: str, *args: str) -> str:
+        """決まりを、続きも全部読む。"""
+        text = self.wiki("guide", name, *args)
+        for part in range(2, int((re.search(r"\[1/(\d+)\]", text) or [0, 1])[1]) + 1):
+            text += self.wiki("guide", name, *args, "--part", str(part))
+        return text
+
+    def admin(self, *args: str, stdin: str | None = None) -> Reply:
+        return self._run(wiki_admin.main, args, stdin)
 
     def set_up(self, scope: str | None = "render", submit: str = "auto") -> "Pc":
         self.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": self.user, "email": f"{self.user}@users.noreply.github.com", "submit": submit, "wikis": [self.world.url]}), encoding="utf-8")

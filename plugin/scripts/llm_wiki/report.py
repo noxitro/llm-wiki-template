@@ -14,7 +14,7 @@ from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import Outbox, base_of, names_of
 from .repo import Tree, Unreadable, is_page, wiki_key
 from .save import ONLY_ASKED, left_behind
-from .search import alike
+from .search import alike, used_tags
 from .session import Session
 
 UNREADABLE = f"{NOT_READ}。つながるときに、もう一度読む"
@@ -230,10 +230,10 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
 
     def fix(path: str, message: str) -> str:
         if "wiki_admin.py purge" in message:
-            return "人に伝える(消せるのは、wiki-setup スキルの purge)"
+            return "人に伝える(消せるのは、wiki-manage スキルの purge)"
         misplaced = check_page_path(path, config)
         if misplaced and path in unreadable:  # 名前のために page も、中身のために move も retire もできない
-            return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-setup スキルの purge)"
+            return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-manage スキルの purge)"
         return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
 
     def alike_to(path: str) -> str:
@@ -345,19 +345,27 @@ def status(session: Session) -> str:
         f"まだ出していない書き込み: {len(waiting)} 件" + ("(登録していないので、出さずに残してある。要らなければ `discard <番号>` で消す)" if waiting and not session.registered else ""),
         *(f"- {(c.get('draft') or {}).get('id') or c['id']}: {names_of(c)}" for c in waiting),
     ]
-    return "\n".join([*lines, "", *left_behind(session, 0)]).rstrip()
+    return "\n".join([*lines, *_old_guides(session), "", *left_behind(session, 0)]).rstrip()
+
+
+def _old_guides(session: Session) -> list[str]:
+    old = setup.old_guides(session.person)
+    return [f"- PC 全体で使うための案内が、前の版のまま({'、'.join(old)})。人に 1 行で伝え、頼まれたら `wiki-manage` スキルで置き直す(`wiki_admin.py settings --everywhere on --yes`)"] if old else []
 
 
 CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記録を付けたとき", "self": "書いたときとは別の作業で、確かめた記録を付けたとき(書いた本人でもよい)"}
 GUIDES = {"query": ("query",), "ingest": ("ingest", "schema"), "review": ("review",), "maintain": ("maintain", "ingest", "schema")}
 
 
-WRITES = {"auto": "人に聞かずに書く", "propose": "自分から聞かずに、下書きを `save` に渡す。新しいページがあれば、人に選んでもらうよう `state: ask` が返る", "ask": "頼まれたときだけ書く"}
+WRITES = {"auto": "自動。書いてよいかは聞かない。中身に迷った所だけを、下書きの前に聞く", "ask": "頼まれたときだけ書く",
+          "propose": "提案。新しいページは、先に聞かずに下書きを `save` に渡す。人に選んでもらうよう `state: ask` が返るので、中身に迷った所も、そこで一緒に聞く。今あるページの直しで迷ったら、先に聞く"}
+ASKED = "人に頼まれた。「頼まれて書くとき」から始める"
 
 
 def guide(session: Session, name: str, asked: bool = False) -> str:
     """決まりの本文と、その時点の種類・タグ・scope・上限。"""
-    text = "\n\n".join((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in GUIDES[name])
+    names = [*(["asked"] if name == "ingest" and asked else []), *GUIDES[name]]
+    text = "\n\n".join((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in names)
     own = "\n".join(session.own_rules()).strip()
     if name in ("query", "review"):
         return with_heading(session, f"{text}\n\n{own}" if own else text)
@@ -370,11 +378,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     allowed, note = session.writable_scopes(), "" if session.scope else "(このプロジェクトには scope の設定が無い)"
     if name == "maintain":  # 置き場所の間違いを直すために、どの scope へも移せる
         allowed, note = list(dict.fromkeys([COMMON, *session.open().scopes()])), "(見直しの下書きでは、どの scope にも置ける)"
-    tags: dict[str, int] = {}
-    for meta in metas.values():
-        if meta["status"] != "deprecated":
-            for tag in filter(SLUG_RE.match, meta["tags"]):
-                tags[tag] = tags.get(tag, 0) + 1
+    tags = used_tags(metas)
     folders: dict[str, int] = {}
     for path in metas:
         folder = short(path).rpartition("/")[0]
@@ -383,12 +387,12 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     scopes, mark = "、".join(f"`{s}/`" for s in allowed), new_mark()
     live = [
         "# 今の wiki", "",
-        *([f"- 書き方: {WRITES[session.write]}"] if name == "ingest" else []),
+        *([f"- 書き方: {ASKED if asked else WRITES[session.write]}", *_old_guides(session)] if name == "ingest" else []),
         f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
         *session.kinds(),
         f"- 確定になるのは: {CONFIRMED[config['confirm_by']]}",
-        f"- 使われているタグ: {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))[:200]) or 'まだ無い'}",
+        f"- 使われているタグ(表記をそろえるための一覧): {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))) or 'まだ無い'}",
         f"- 上限: 1 回 {config['max_pages_per_save']} ページ、1 ページ {config['max_page_lines']} 行、title {TITLE_MAX} 文字、description {DESCRIPTION_MAX} 文字、タグ {config['max_tags']} 個、"
         f"keywords {config['max_keywords']} 個(1 つ {KEYWORD_MAX} 文字)、recheck_when {RECHECK_MAX} 文字、決着していない矛盾 {config['max_contradictions']} 件、根拠 1 件 {config['max_evidence_chars']} 文字、パスは {DEPTH_MAX} 段まで、ページと根拠の名前は 1 つ {config['max_name_length']} 文字",
         f"- 下書きの合い言葉: `{mark}`(1 行目は `===== <合い言葉> draft {ENCODING_CHECK}`)",
