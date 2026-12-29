@@ -298,7 +298,7 @@ def _order(library: Library, found: Found, sort: str) -> list[int]:
 
 
 def match(library: Library, proofs: Proofs, text: str, plain: bool = False) -> dict:
-    """書いたとおりに当たったページの、全部の場所。一覧と案内図の絞り込みに使う。番号でなく場所で返す(返す間に Library が作り直されても、食い違わない)。"""
+    """書いたとおりに当たったページの、全部の場所。一覧とグラフの絞り込みに使う。番号でなく場所で返す(返す間に Library が作り直されても、食い違わない)。"""
     found = ask(library, proofs, text, plain)
     return {**_read(library, proofs, text, found), "paths": [library.rows[i]["path"] for i in alive(library, found, _order(library, found, ""))]}
 

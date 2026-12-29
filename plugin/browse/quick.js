@@ -4,7 +4,7 @@ import { fill, fold, fresh, h, icon, number, titled, typing } from './dom.js';
 import { lit } from './lit.js';
 import { recent } from './mine.js';
 import { go } from './nav.js';
-import { mark, plate, topic, typeName } from './parts.js';
+import { mark, place, typeName } from './parts.js';
 import { choose, chosen, openPrefs } from './prefs.js';
 import { alive, guess, pageUrl, pasted, site, to, wiki } from './store.js';
 
@@ -20,7 +20,7 @@ const dark = () => chosen('theme') ? chosen('theme') === 'dark' : matchMedia('(p
 /** 操作。[絵, 名前, 行き先か働き, ほかの呼び名]。ほかの道具で覚えた名前でも探せる。 */
 const acts = () => [
   ['home', '入口を開く', to(), 'ホーム home'],
-  ['map', '案内図を開く', to('map'), 'グラフビュー graph view map 地図'],
+  ['map', 'グラフを開く', to('map'), 'グラフビュー つながり 案内図 graph view map 地図'],
   ['list', '一覧(表)を開く', to('list'), 'テーブル bases database'],
   ['tag', 'タグを開く', to('tags'), 'tags'],
   ['care', '見直しを開く', to('care'), '手入れ 矛盾 期限 lint'],
@@ -44,7 +44,7 @@ function choices(text) {
 function line({ row, by, sign, name }, id, words) {
   return h('li', { role: 'option', id, 'aria-selected': false }, row
     ? [mark(row.state), h('span', { class: 'pick' }, titled(row.title, t => lit(t, words)), by ? h('span', { class: 'pick-by' }, '語: ', lit(by, words)) : null),
-      h('span', { class: 'pick-more' }, plate(row.scope, false), topic(row.folder), ' ', typeName(row.type), row.state === 'stable' ? '' : ` ${site.states[row.state]}`)]
+      h('span', { class: 'pick-more' }, place(row, false), typeName(row.type), row.state === 'stable' ? '' : ` ${site.states[row.state]}`)]
     : [icon(sign), h('span', { class: 'pick' }, name)]);
 }
 

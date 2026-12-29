@@ -19,14 +19,21 @@ const SOFT = [
   [/^点検のエラー/, '書き方が決まりに合っていません', 'AI に直してもらいます。', '点検のエラーが出ている。決まりに合うように直して'],
   [/使われていない根拠/, 'まだ文章に使っていない根拠があります', '根拠を読んで、文章に足してもらいます。', '文章に使っていない根拠がある。読んで、足りない事実があれば文章に足して'],
   [/同じ話題かもしれない/, '同じ話題のページがあるかもしれません', '読み比べて、同じ話なら 1 つにまとめてもらいます。', '似たページがある。読み比べて、同じ話なら 1 つにまとめて'],
-  [/^下書きのまま/, '下書きのまま、だれも確かめていません', 'AI に、手元でもう一度確かめてもらいます。', '下書きのまま、だれも確かめていない。手元で確かめて、合っていれば確かめた記録を付けて'],
   [/^確かめ直すきっかけ/, '確かめ直すきっかけが書いてあります', '書いてあることがもう起きたかを、AI に調べてもらいます。', '確かめ直すきっかけが書いてある。もう起きたかを調べて、起きていれば確かめ直して'],
   [/抜き取り/, '最近入ったページの抜き取り', '審査が効いているかを見るために、根拠と読み比べます。', '最近入ったページの抜き取り。文章を根拠と読み比べて、合わない文を直して'],
 ];
 
+/** 下書き。日がたつのを待つと、同じころに書いたものが一度に並ぶので、いつも、古い順に少しずつ出す。 */
+function drafts() {
+  const pages = alive(wiki.rows).filter(r => r.state === 'draft' && !needsCare(r)).sort((a, b) => (a.updated > b.updated) - (a.updated < b.updated));
+  if (!pages.length) return null;
+  return section({ name: 'まだ確かめ直していない下書き', what: '確かめた記録が付くと「確定」になります。古い順です。一度に全部でなくてよいので、AI に少しずつ頼みます。', wish: '下書きのまま、だれも確かめていない。手元で確かめて、合っていれば確かめた記録を付けて', pages, key: 'care-drafts', first: 5 });
+}
+
 export async function care({ signal }) {
   const hard = h('div');
   const soft = h('div');
+  const waits = drafts();
   let timer = 0;
   let told = '';  // いま出している、点検に失敗した知らせ。同じものを出し直すと、読み上げが、そのたびに割り込む
   const load = async () => {
@@ -54,15 +61,15 @@ export async function care({ signal }) {
   const soon = alive(wiki.rows).filter(r => r.until && r.state === 'stable' && new Date(r.until) - new Date() < 30 * 86400_000).length;
   return {
     title: '見直し',
-    body: h('div', { class: 'care' }, hard, soft),
+    body: h('div', { class: 'care' }, hard, waits, soft),
     aside: part('進め方', [h('p', null, 'この画面は、見つけるだけです。直すのは AI に頼みます。'), h('p', null, '全体をまとめて見直すときは、Claude Code なら ', h('code', null, '/llm-wiki:wiki-lint'), '、Copilot CLI なら ', h('code', null, '/wiki-lint'), ' を呼びます。'),
       soon ? h('p', null, h('a', { href: to('list', { q: `until:<30d state:${site.states.stable}`, sort: 'until' }) }, `あと 30 日で期限が来る ${number(soon)} ページ`)) : null,
       alone ? h('p', null, h('a', { href: to('list', { q: term('has', site.signs.orphan) }) }, `どのページともつながらない ${number(alone)} ページ`)) : null]),
   };
 }
 
-const section = ({ name, what, wish, pages, key, extra, like }) => h('section', null, h('h2', null, name, h('span', { class: 'count' }, number(pages.length))), h('p', { class: 'soft' }, what), asks(wish, pages, like),
-  paged(pages, r => pageRow(r, { about: false, extra: extra?.(r) }), { name: key, first: 10, step: 40, wrap: rowsOf }));
+const section = ({ name, what, wish, pages, key, extra, like, first = 10 }) => h('section', null, h('h2', null, name, h('span', { class: 'count' }, number(pages.length))), h('p', { class: 'soft' }, what), asks(wish, pages, like),
+  paged(pages, r => pageRow(r, { about: false, extra: extra?.(r) }), { name: key, first, step: 40, wrap: rowsOf }));
 
 /** 左の柱の「見直し」と同じ数になる分。 */
 function now() {

@@ -3,10 +3,10 @@
 import { fill, fresh, h, icon, keep, later, number, tool, typing } from './dom.js';
 import { marks, mine, toggleMark } from './mine.js';
 import { go } from './nav.js';
-import { leaf, mark, needsCare, tally, typeName, zone } from './parts.js';
+import { dot, leaf, mark, needsCare, tally, typeName } from './parts.js';
 import { alive, guess, site, to, unknown, wiki } from './store.js';
 
-const PLACES = [['', 'home', '入口'], ['map', 'map', '案内図'], ['list', 'list', '一覧'], ['tags', 'tag', 'タグ'], ['care', 'care', '見直し'], ['changes', 'changes', '変更の記録']];
+const PLACES = [['', 'home', '入口'], ['map', 'map', 'グラフ'], ['list', 'list', '一覧'], ['tags', 'tag', 'タグ'], ['care', 'care', '見直し'], ['changes', 'changes', '変更の記録']];
 const collator = new Intl.Collator('ja', { numeric: true });
 
 // 木の切り口。値は、行 → 入る枝(いくつでも)
@@ -82,7 +82,7 @@ function bookmarks() {
 // ---------------------------------------------------------------------------
 
 /** 枝 1 つ。中身は、初めて開いたときに作る(1 万ページでも、柱がすぐ出る)。 */
-function branch(name, count, inside, { key, badge, start = false } = {}) {
+function branch(name, count, inside, { key, badge } = {}) {
   const id = fresh('branch');
   const list = h('ul', { id, hidden: true });
   let made = false;
@@ -104,7 +104,7 @@ function branch(name, count, inside, { key, badge, start = false } = {}) {
   } } }, icon('right'), badge, h('span', { class: 'branch-name' }, name), h('span', { class: 'count' }, number(count)));
   const el = h('li', null, button, list);
   el.open = open;
-  if (start || mine.get('open', []).includes(key)) open(true);
+  if (mine.get('open', []).includes(key)) open(true);
   return el;
 }
 
@@ -124,20 +124,21 @@ function grow(text) {
 }
 
 function byPlace() {
-  const start = wiki.scopes.length === 1;
+  // scope が 1 つだけなら、その枝は飛ばして、話題から始める
+  if (!wiki.many) return wiki.scopes.flatMap(({ name }) => folders(alive(wiki.rows).filter(r => r.scope === name), name, true));
   return wiki.scopes.map(({ name: scope }) => {
     const rows = alive(wiki.rows).filter(r => r.scope === scope);
-    return branch(scope, rows.length, () => folders(rows, scope), { key: scope, badge: h('span', { class: `dot ${zone(scope)}` }), start });
+    return branch(scope, rows.length, () => folders(rows, scope), { key: scope, badge: dot(scope) });
   });
 }
 
 /** フォルダの中。下のフォルダを先に、ページを後に。 */
-function folders(rows, folder) {
+function folders(rows, folder, dots = false) {
   const below = tally(rows, r => r.folder === folder ? null : r.folder.slice(folder.length + 1).split('/')[0]).sort((a, b) => collator.compare(a[0], b[0]));
   return [...below.map(([name]) => {
     const path = `${folder}/${name}`;
     const inside = rows.filter(r => r.folder === path || r.folder.startsWith(`${path}/`));
-    return branch(name, inside.length, () => folders(inside, path), { key: path });
+    return branch(name, inside.length, () => folders(inside, path), { key: path, badge: dots ? dot(path) : null });
   }), ...leaves(rows.filter(r => r.folder === folder))];
 }
 

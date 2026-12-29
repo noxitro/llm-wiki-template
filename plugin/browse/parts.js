@@ -3,17 +3,17 @@
 import { ago, day, fill, h, icon, number, svg, titled, typing, when } from './dom.js';
 import { unseen } from './mine.js';
 import { kept, remember } from './nav.js';
-import { pageUrl, site, term, to, wiki } from './store.js';
-import { square, town } from './town.js';
+import { pageUrl, site, term, to, wiki, zone } from './store.js';
 
 // ---------------------------------------------------------------------------
 // 札と印
 // ---------------------------------------------------------------------------
 
-export const zone = scope => `z${wiki.zones.get(scope) ?? 0}`;
+/** 話題の色の点。色だけでは見分けられない組があるので、いつも名前と一緒に出す。 */
+export const dot = folder => h('span', { class: `dot z${zone(folder)}` });
 
-/** scope の札。色だけでは見分けられない組があるので、いつも名前と一緒に出す。 */
-export const plate = (scope, link = true) => h(link ? 'a' : 'span', { class: `plate ${zone(scope)}`, href: link ? to(`scope/${scope}`) : null }, scope);
+/** scope の札。 */
+export const plate = (scope, link = true) => h(link ? 'a' : 'span', { class: `plate z${zone(scope)}`, href: link ? to(`scope/${scope}`) : null }, scope);
 
 /** 表の枠。幅に収まる間は、ページと一緒に動かし、見出しは画面の上に留める。収まらないときだけ、枠の中で横に動かす。
  *  幅で中身を変える表は、fit を付ける。収まるかを測る前に呼ぶ(後だと、いったん枠に縮んで、見ていた所を失う)。 */
@@ -32,16 +32,14 @@ export function sheet(attrs, ...inside) {
   return el;
 }
 
-/** 住所の札: scope と、案内図の升目。町の計算が終わったら、番地が入る(幅は、先に取っておく)。 */
-export function address(row, link = true) {
-  if (row.state === 'deprecated') return plate(row.scope, link);
-  const block = h(link ? 'a' : 'span', { class: 'lot-at', href: link ? to('map', { at: row.path }) : null, title: link ? '案内図で見る' : '案内図の番地' });
-  town().then(found => {
-    const i = found.number.get(row.path);
-    if (i === undefined) block.remove();  // 町を組んだ後に、消されたか、廃止になった
-    else block.textContent = square(found, i);
-  }).catch(() => block.remove());
-  return h('span', { class: `plate lot ${zone(row.scope)}` }, link ? h('a', { href: to(`scope/${row.scope}`) }, row.scope) : row.scope, block);
+/** ページの置き場所の名前。scope が 1 つだけの wiki では、どのページにも同じ名前が付くだけなので、省く。 */
+export const placed = row => [wiki.many ? row.scope : '', topic(row.folder)].filter(Boolean).join(' / ') || row.scope;
+
+/** 色の点と、置き場所の名前。link なら、それぞれの一覧へ行ける。 */
+export function place(row, link = true) {
+  const name = topic(row.folder);
+  const steps = [wiki.many || !name ? [`scope/${row.scope}`, row.scope] : null, name ? [`folder/${row.folder}`, name] : null].filter(Boolean);
+  return h('span', { class: 'place' }, dot(row.folder), h('span', null, joined(steps.map(([where, text]) => link ? h('a', { href: to(where) }, text) : text), ' / ')));
 }
 
 // 状態は、色より先に、塗り・点線・斜線の形で見分ける
@@ -91,17 +89,17 @@ export const topic = folder => folder.split('/').slice(1).join(' / ');
 export const news = row => unseen(row) ? h('span', { class: 'fresh', title: 'まだ見ていない変更があります' }) : null;
 const odd = row => row.state === 'stable' ? null : h('span', { class: 'odd', title: site.states[row.state] }, mark(row.state), h('span', { class: 'unseen' }, site.states[row.state]));
 
-/** 一覧の 1 行。題名・説明・住所と状態。title と about に、印を付けたものを渡せる。about が false なら、説明を出さない。 */
+/** 一覧の 1 行。題名・説明・話題と状態。title と about に、印を付けたものを渡せる。about が false なら、説明を出さない。 */
 export function pageRow(row, { title, params, extra, about = titled(row.description) } = {}) {
   return h('article', { class: `row ${row.state}` },
     h('h3', null, news(row), pageLink(row.path, title, '', params)),
     about && row.description ? h('p', { class: 'about' }, about) : null,
-    h('p', { class: 'facts' }, address(row, false), topic(row.folder) ? h('span', null, topic(row.folder)) : null, state(row.state), row.type ? h('span', null, typeName(row.type)) : null, troubles(row), when(row.updated)),
+    h('p', { class: 'facts' }, place(row, false), state(row.state), row.type ? h('span', null, typeName(row.type)) : null, troubles(row), when(row.updated)),
     extra);
 }
 
 /** 題名だけの短い行(柱や、つながりの欄)。困った状態のときだけ、印を付ける。 */
-export const shortRow = (row, extra) => h('li', { class: row.state }, h('span', { class: `dot ${zone(row.scope)}`, title: row.scope }), h('span', { class: 'short' }, news(row), pageLink(row.path), odd(row), extra));
+export const shortRow = (row, extra) => h('li', { class: row.state }, h('span', { class: `dot z${row.zone}`, title: placed(row) }), h('span', { class: 'short' }, news(row), pageLink(row.path), odd(row), extra));
 
 /** 左の柱の木の 1 行。 */
 export const leaf = (row, current) => h('li', null, h('a', { href: pageUrl(row.path), data: { path: row.path }, class: row.state, 'aria-current': row.path === current ? 'page' : null }, news(row), h('span', { class: 'leaf-name' }, titled(row.title)), odd(row)));

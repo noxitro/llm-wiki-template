@@ -20,7 +20,7 @@ export function visited(path) {
 export const recent = (most, except = '') => mine.get('recent', []).filter(p => p !== except).map(path => wiki.by.get(path)).filter(Boolean).slice(0, most);
 
 // ---------------------------------------------------------------------------
-// しおり。ページだけでなく、検索・一覧・案内図の、いまの見方もはさめる
+// しおり。ページだけでなく、検索・一覧・グラフの、いまの見方もはさめる
 // ---------------------------------------------------------------------------
 
 export const marks = () => mine.get('marks', []);

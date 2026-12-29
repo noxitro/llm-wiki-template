@@ -1,7 +1,7 @@
 // 本文の木(サーバーの markup.py が作る)を、画面の要素にする。
 // 種類ごとに決まった要素だけを作るので、本文に何が書いてあっても、ほかのものは出ない。
 
-import { copy, h, icon, tool } from './dom.js';
+import { bare, copy, h, icon, tool } from './dom.js';
 import { headingId, pageUrl, to } from './store.js';
 
 const QUOTES = { conflict: ['caution', '矛盾'], note: ['help', '補足'], tip: ['check', 'ヒント'], important: ['here', '大事'], warning: ['caution', '注意'], caution: ['caution', '警告'] };
@@ -17,7 +17,7 @@ export function inline(nodes, notes = null) {
       case 's': return h('s', null, inside());
       case 'code': return h('code', null, x.x);
       case 'br': return h('br');
-      case 'note': return !notes ? h('sup', { class: 'cited' }, x.n) : h('button', { type: 'button', class: 'cite', 'aria-haspopup': 'dialog', 'aria-label': `根拠 ${x.n}${notes[x.id] ? `: ${notes[x.id]}` : ''}`, data: { note: x.id } }, x.n);
+      case 'note': return !notes ? h('sup', { class: 'cited' }, x.n) : h('button', { type: 'button', class: 'cite', 'aria-haspopup': 'dialog', 'aria-label': `根拠 ${x.n}${notes[x.id] ? `: ${bare(notes[x.id])}` : ''}`, data: { note: x.id } }, x.n);
       case 'a': return h('a', { class: 'outside', link: x.href, title: x.href }, inside(), icon('out', '(外のサイト)'));
       case 'page': return x.to ? h('a', { href: pageUrl(x.to, x.at), data: { path: x.to } }, inside()) : h('a', { href: `#${headingId(x.at)}` }, inside());
       case 'home': return h('a', { href: to() }, inside());

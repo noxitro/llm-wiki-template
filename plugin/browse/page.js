@@ -7,7 +7,7 @@ import { light } from './lit.js';
 import { blocks, inline, plain } from './markup.js';
 import { marked, onMarks, toggleMark, visited } from './mine.js';
 import { kept, write } from './nav.js';
-import { address, dated, empty, joined, pageLink, person, soon, SURE, topic, typeName, until } from './parts.js';
+import { dated, empty, joined, pageLink, person, place, soon, SURE, typeName, until } from './parts.js';
 import { proofs } from './proof.js';
 import { ask, detail, github, headingId, pageUrl, Problem, term, to, wiki } from './store.js';
 import { around } from './ties.js';
@@ -36,7 +36,7 @@ export async function page({ url, name, params, signal }) {
     fill(inside, view === 'history' ? past(name, signal) : !found.fetched ? slot : view === 'source' ? source(name, signal) : [slot, read(found, shelf), record(found), wrong(name)]);
   }
   const sight = h('div');
-  let lot = address(row);
+  const spot = h('span', null, place(row));
   look(params.get('view') ?? '');
   visited(name);
   return {
@@ -44,7 +44,7 @@ export async function page({ url, name, params, signal }) {
     heading: titled(found.title),
     above: trailBar(name),
     body: h('article', { class: 'page' }, h('div', { class: 'page-tools' }, tools(row)),
-      h('p', { class: 'facts' }, lot, topic(row.folder) ? h('a', { href: to(`folder/${row.folder}`) }, topic(row.folder)) : null, found.type ? h('a', { href: to(`type/${found.type}`) }, typeName(found.type)) : null, found.tag.map(t => h('a', { class: 'tag', href: to(`tag/${t}`) }, t))),
+      h('p', { class: 'facts' }, spot, found.type ? h('a', { href: to(`type/${found.type}`) }, typeName(found.type)) : null, found.tag.map(t => h('a', { class: 'tag', href: to(`tag/${t}`) }, t))),
       belief, news, sight, inside),
     aside: ties.el,
     guide,
@@ -64,9 +64,7 @@ export async function page({ url, name, params, signal }) {
       else if (row.behind && found.fetched && now?.has.includes('pending') && now.oid !== found.oid) fill(news, laid());
       else if (now?.oid !== found.oid && (found.fetched || !now)) fill(news, rewritten(now, name, found.fetched));
       else detail(name).then(fresh => {
-        const moved = address(now);  // ページが増えると、町が組み直されて、番地が変わることがある
-        lot.replaceWith(moved);
-        lot = moved;
+        fill(spot, place(now));  // ページが増えると、話題の色が変わることがある
         fill(belief, trust(fresh));
         fill(news, fresh.fetched && !found.fetched ? late() : null);
         if (changed.length) ties.again(fresh);
@@ -172,7 +170,8 @@ function read(found, shelf) {
     if (note && event.pointerType === 'mouse') show(note, true);
   });
   const notes = Object.entries(found.defs).map(([id, nodes]) => h('li', { value: found.notes.indexOf(id) + 1 }, inline(nodes)));
-  return [found.description && !repeats(found) ? h('p', { class: 'lead' }, titled(found.description)) : null, prose,
+  // 冒頭の「要点」があれば、それだけを出す。説明は、検索と一覧のためのもの
+  return [found.description && !prose.querySelector(':scope > .gist') && !repeats(found) ? h('p', { class: 'lead' }, titled(found.description)) : null, prose,
     notes.length ? h('section', { class: 'side-notes' }, h('h2', null, '注'), h('p', { class: 'soft' }, '書いた AI の説明です。根拠の記録は付いていません。'), h('ol', null, notes)) : null, shelf.el];
 }
 

@@ -79,7 +79,8 @@ export async function find({ params, signal }) {
 
   function draw(got) {
     last = got;
-    bar.tell(got, got.total);
+    if (got.total || !got.loose) bar.tell(got, got.total);
+    else bar.tell(got, got.loose, '一部の語に当たる ');
     const direct = pasted(bar.at.q);
     guide.show(facets(got.paths.map(p => wiki.by.get(p)).filter(Boolean), bar), bar.input);
     foot.hidden = !got.hits.length;
@@ -130,7 +131,7 @@ export async function find({ params, signal }) {
   };
 }
 
-const apart = got => h('h2', { class: 'apart' }, got.total ? `一部の語だけに当たる ${number(got.loose)} ページ` : `全部の語に当たるページはありません。一部の語に当たる ${number(got.loose)} ページ`);
+const apart = got => got.total ? h('h2', { class: 'apart' }, `一部の語だけに当たる ${number(got.loose)} ページ`) : h('p', { class: 'soft' }, '全部の語に当たるページはありません。近い順に並べています。');
 
 /** 1 件。当たった行を、すぐ上の見出しと一緒に見せる。見出しそのものに当たったときは、見出しだけ。 */
 function one(hit, words) {
