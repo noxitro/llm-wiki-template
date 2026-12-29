@@ -77,7 +77,7 @@ class RefusalTest(unittest.TestCase):
 class MergeCase(WikiTest):
     def check(self, pc, name: str):
         """別の人が確かめる。"""
-        return pc.save(evidence("again"), section("verify", name, base=pc.base(name), evidence="again"))
+        return pc.verify(name)
 
     def retire(self, pc, name: str, to: str, **kwargs):
         return pc.save(section("retire", name, base=pc.base(name), to=to, to_base=pc.base(to)), **kwargs)
@@ -463,7 +463,7 @@ class LinkCase(WikiTest):
         self.a.write(evidence(), page("common/gone", title="音が途切れる", keywords="gone"))
         self.a.write(evidence(), page("common/live", title="影がちらつく", keywords="live"))
         self.a.write(evidence("own"), page("common/foo", body=f"{self.TEXT}[^own]"))
-        self.assertState(self.b.save(evidence("x"), section("verify", "common/foo", base=self.b.base("common/foo"), evidence="x")), "published")
+        self.assertState(self.b.verify("common/foo", "x"), "published")
         self.stem = self.world.doc("common/foo").get("sources")[0]["id"]
         self.settled = self.world.doc("common/foo")
 

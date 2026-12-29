@@ -1,0 +1,353 @@
+"""書く流れと確定の守り。人が見ていない実行・自動の見直し・確定に変わるときの審査・合わせた文章の審査し直し。"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from helpers import APART, BY, NOW, WikiTest, evidence, git, page, plain, section, swapped
+from llm_wiki import pages
+from llm_wiki.browse import views
+from llm_wiki.common import X_AUTO, load_config, plugin_version, unattended
+from llm_wiki.frontmatter import Doc
+
+CONFIG = plain(load_config())
+NAME = "common/build/foo"
+THREE = "**要点**: a。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^log]"
+ALONE = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+MERGED = "ほかの人の直しと合わさったので、もう一度審査が要る。下書きに戻した"
+
+
+class GuardCase(WikiTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.a, self.b = self.world.pc("alice"), self.world.pc("bob")
+
+    def note(self, at: str = "main") -> str:
+        return git("log", "-1", "--format=%B", at, cwd=self.world.remote)
+
+    def offline(self, on: bool) -> None:
+        gone = self.world.dir / "gone"
+        self.world.remote.rename(gone) if on else gone.rename(self.world.remote)
+
+    def verify_only(self, pc, *more: str, maintain: bool = False, log: str = "again"):
+        """審査を通さずに、確かめた記録を渡しただけの返事。"""
+        return pc.save(evidence(log, "> build\nもう一度"), section("verify", NAME, base=pc.base(NAME), evidence=log), args=(*more, *(("--maintain",) if maintain else ())))
+
+
+class UnattendedTest(GuardCase):
+    def test_how_it_is_told(self) -> None:
+        for env, expected in (({}, False), ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, True), ({"CLAUDE_CODE_SESSION_ATTENDED": "1"}, False), ({"CLAUDE_CODE_SESSION_ATTENDED": ""}, False),
+                              ({"CI": "true"}, True), ({"CI": "1"}, True), ({"CI": "false"}, False), ({"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}, True)):
+            with self.subTest(env=env), swapped(**{"CI": None, "CLAUDE_CODE_SESSION_ATTENDED": None, **env}):
+                self.assertIs(unattended(), expected)
+
+    def test_the_last_lines_of_the_commit(self) -> None:
+        self.a.write(evidence(), page())
+        lines = self.note().split("\n\n")[-1].splitlines()
+        self.assertEqual([line.split(":")[0] for line in lines], ["Wiki-Change", "Wiki-By", "Wiki-Plugin", "Wiki-Review"])
+        self.assertIn(f"Wiki-Plugin: {plugin_version()}", lines)
+        self.a.env = {"CI": "true"}
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        told = subprocess.run(["git", "interpret-trailers", "--parse"], input=self.note().encode(), capture_output=True).stdout.decode()
+        self.assertEqual([line.split(":")[0] for line in told.splitlines()], ["Wiki-Change", "Wiki-By", "Wiki-Plugin", "Wiki-Review", "Wiki-Unattended"])
+        self.assertIn("Wiki-Unattended: yes", told)
+
+    def test_the_rules_branch_also_carries_the_version(self) -> None:
+        (self.world.dir / "config.json").write_text('{"confirm_by": "self"}', encoding="utf-8")
+        self.a.admin("wiki-config", "--file", str(self.world.dir / "config.json"), "--yes")
+        self.assertIn(f"\nWiki-By: llm-wiki/wiki_admin\nWiki-Plugin: {plugin_version()}", self.note("rules"))
+
+    def test_without_the_version_it_still_goes_out(self) -> None:
+        with mock.patch("llm_wiki.save.plugin_version", return_value=""):
+            self.a.write(evidence(), page())
+        self.assertNotIn("Wiki-Plugin", self.note())
+        self.assertRegex(self.note(), r"Wiki-By: .*\nWiki-Review: ")
+
+    def test_what_the_writer_was_is_kept_through_the_review(self) -> None:
+        """審査や、後から出すのを、人がいる所で動かしても、書いた時のことが残る。"""
+        self.a.set_up(submit="manual")
+        reply = self.a.save(evidence(), page(), args=("--unattended",))
+        self.assertState(self.a.approve(reply), "queued")
+        self.a.wiki("submit")
+        self.assertIn("Wiki-Unattended: yes", self.note())
+
+    def test_what_a_person_answered_is_not_unattended(self) -> None:
+        self.a.env = ALONE
+        reply = self.assertState(self.a.save(evidence(), page(), args=("--later", "範囲に迷う")), "later")
+        self.a.env = {}
+        self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--answered", stdin="")), "published")
+        self.assertNotIn("Wiki-Unattended", self.note())
+
+    def test_picked_up_by_someone_who_is_there(self) -> None:
+        """人のいない実行で書きかけた下書きを、人のいる別の作業で直して出した。"""
+        self.a.env, self.a.work = ALONE, "one"
+        reply = self.assertState(self.a.save(evidence(), page(confidence="高")), "errors")
+        self.a.env, self.a.work = {}, "two"
+        self.assertState(self.a.approve(self.a.save(page(body=None, confidence="◎"), draft=reply.id)), "published")
+        self.assertNotIn("Wiki-Unattended", self.note())
+
+
+class AutoTest(GuardCase):
+    """自動の見直し(人が見ていない、--maintain の書き込み)。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.a.write(evidence(), page())
+
+    def events(self) -> list[dict]:
+        return self.world.doc(NAME).get("verified") or []
+
+    def test_a_draft_stays_a_draft(self) -> None:
+        self.b.env = ALONE
+        before = self.world.commits()
+        self.assertIn("自動の見直しなので、下書きは確定にしない", self.assertState(self.verify_only(self.b, maintain=True), "published"))
+        self.assertEqual((self.events(), self.world.commits()), ([], before))
+        self.assertEqual(self.world.doc(NAME).get("status"), "draft")
+
+    def test_the_declaration_is_enough(self) -> None:
+        self.assertIn("下書きは確定にしない", self.verify_only(self.b, "--unattended", maintain=True))
+
+    def test_other_checks_count_as_usual(self) -> None:
+        """人が頼んだ見直しと、人が見ていない、見直しでない書き込み。"""
+        text = self.world.read(NAME)
+        for env, maintain in (({}, True), (ALONE, False)):
+            with self.subTest(env=env, maintain=maintain):
+                self.world.seed({f"wiki/{NAME}.md": text})
+                self.b.env = env
+                self.assertState(self.b.approve(self.assertState(self.verify_only(self.b, maintain=maintain), "review")), "published")
+                self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+                self.assertNotIn(X_AUTO, self.events()[0])
+
+    def test_a_settled_page_gets_more_time(self) -> None:
+        self.assertState(self.b.verify(NAME), "published")
+        self.b.now, self.b.env = "2027-07-01T10:00:00Z", ALONE
+        self.assertIn(NAME, self.b.wiki("maintain"))
+        # 要再確認を確定に戻すので、審査を通す
+        reply = self.assertState(self.verify_only(self.b, maintain=True, log="later"), "review")
+        self.assertState(self.b.approve(reply), "published")
+        self.assertIs(self.events()[-1][X_AUTO], True)
+        self.assertEqual(self.world.doc(NAME).get("stale_after"), "2027-12-28T10:00:00Z")
+        self.assertRegex(self.note(), r"Wiki-Review: verify-pass .*\nWiki-Unattended: yes")
+        self.assertIn("期限内なので、足さない", self.verify_only(self.b, maintain=True, log="more"))
+        self.assertIn("エラー 0 件", self.b.wiki("lint"))
+
+    def test_the_mark_is_decided_when_it_was_received(self) -> None:
+        """つながらない間に自動の見直しで確かめた分を、後から人のいる作業が送り出しても、自動の分のまま。"""
+        self.assertState(self.b.verify(NAME), "published")
+        self.b.now, self.b.env = "2027-07-01T10:00:00Z", ALONE
+        reply = self.assertState(self.verify_only(self.b, maintain=True, log="later"), "review")
+        self.offline(True)
+        self.b.env = {}
+        self.assertState(self.b.approve(reply), "pending")
+        self.offline(False)
+        self.b.repo.update_state(retry_after=0)
+        self.b.wiki("search", "x")
+        self.assertEqual(self.b.outbox(), [])
+        self.assertIs(self.events()[-1][X_AUTO], True)
+
+    def test_what_it_is_told_to_do(self) -> None:
+        """確かめても確定にできない下書きを、候補に出さない。"""
+        for pc in (self.a, self.b):
+            pc.now = "2027-03-01T10:00:00Z"
+        waiting, alone = "だれも確かめていない", "- 動かし方: 自動"
+        self.assertIn(waiting, self.b.wiki("maintain"))
+        self.assertNotIn(alone, self.b.guide("maintain"))
+        self.b.env = ALONE
+        self.assertNotIn(waiting, self.b.wiki("maintain"))
+        self.assertIn(alone, self.b.guide("maintain"))
+        self.assertNotIn(alone, self.b.guide("ingest"))
+
+    def test_the_count_and_the_term(self) -> None:
+        def doc(*checks: tuple[str, str, bool]) -> Doc:
+            rows = [{"by": "a/b", "at": at, "x-llm-wiki-user": user, "x-llm-wiki-read": NOW, **({X_AUTO: True} if auto else {})} for user, at, auto in checks]
+            return Doc({"type": "Finding", "generated": {"by": "a/b", "at": NOW, "x-llm-wiki-user": "alice"}, "verified": rows, "sources": [{"id": "x"}]}, "")
+
+        bob, carol = ("bob", "2027-01-01T00:00:00Z", False), ("carol", "2027-02-01T00:00:00Z", False)
+        auto = [("bob", "2027-03-01T00:00:00Z", True), ("dave", "2027-04-01T00:00:00Z", True)]
+        for checks, needed, expected in (
+                (auto, 1, ("draft", None)),
+                ([bob, *auto], 1, ("stable", "2027-09-28T00:00:00Z")),  # いちばん新しい自動の記録から 180 日
+                ([bob, *auto], 2, ("draft", None)),
+                ([bob, carol, *auto], 2, ("stable", "2027-07-31T00:00:00Z")),  # 自動の記録は、いくつあっても 1 人分
+                ([("alice", "2027-03-01T00:00:00Z", True), bob], 1, ("stable", "2027-06-30T00:00:00Z"))):  # 書いた本人の分は、自動でも数えない
+            with self.subTest(checks=checks, needed=needed):
+                self.assertEqual(pages.expected_status(doc(*checks), {**CONFIG, "min_verifications": needed}), expected)
+
+
+    def test_the_screen_says_why_it_is_not_counted(self) -> None:
+        rows = [{"by": "a/b", "at": f"2027-0{n}-01T00:00:00Z", "x-llm-wiki-user": user, "x-llm-wiki-read": NOW, **more} for n, user, more in ((1, "bob", {}), (2, "bob", {X_AUTO: True}), (3, "alice", {X_AUTO: True}))]
+        doc = Doc({"type": "Finding", "generated": {"by": "a/b", "at": NOW, "x-llm-wiki-user": "alice"}, "verified": rows, "sources": [{"id": "x"}]}, "")
+        got = views.trust(SimpleNamespace(config=CONFIG), SimpleNamespace(doc=doc, meta={"updated": NOW, "stale_after": ""}))["checks"]
+        self.assertEqual([(c["counted"], "自動の見直し" in c["why"]) for c in got], [(False, True), (False, True), (True, False)])
+
+
+class SettleTest(GuardCase):
+    """確かめた記録だけでも、確定に変わるなら、別の AI の審査を通す。"""
+
+    def test_becoming_settled_needs_a_review(self) -> None:
+        self.a.write(evidence(), page())
+        reply = self.assertState(self.verify_only(self.b), "review")
+        self.assertIn("ページが確定になる", reply)
+        self.assertEqual(self.world.doc(NAME).get("status"), "draft")
+        packet = self.b.wiki("packet", reply.id)
+        self.assertIn(f"## 確かめたページ {NAME}(この記録で確定になる)", packet)
+        for part in ("bar.lib が要る。", "もう一度", "show raw/2026/12/22/log-"):  # ページ・今回の根拠・前の根拠の読み方
+            self.assertIn(part, packet)
+        self.assertState(self.b.approve(reply), "published")
+        self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+        self.assertIn("Wiki-Review: verify-pass claude-code/claude-sonnet-5-6", self.note())
+
+    def test_a_record_that_does_not_settle_it_yet(self) -> None:
+        self.world.rules({"wiki.config.json": json.dumps({"min_verifications": 2})})
+        self.a.write(evidence(), page())
+        self.assertState(self.verify_only(self.b), "published")
+        self.assertIn("Wiki-Review: not-needed", self.note())
+        self.assertState(self.verify_only(self.world.pc("carol")), "review")
+
+    def test_a_longer_term_needs_no_review(self) -> None:
+        """きっかけの出来事が起きて、期限の前に確かめ直した分。"""
+        self.a.write(evidence(), page(recheck_when="foo 4.0 が出たとき"))
+        self.b.verify(NAME)
+        self.b.now = "2027-02-28T10:00:00Z"
+        self.assertState(self.verify_only(self.b, log="later"), "published")
+        self.assertIn("Wiki-Review: not-needed", self.note())
+
+    def test_the_text_was_never_reviewed(self) -> None:
+        """確かめた記録の審査を、文章の審査とは数えない。"""
+        self.a.write(evidence(), page())
+        text = self.world.read(NAME)
+        self.world.seed({f"wiki/{NAME}.md": text.replace("bar.lib が要る。", "bar.lib が要る。直接入れた文。")})
+        self.assertIn("審査を通らずに入った", self.a.wiki("maintain"))
+        self.assertState(self.b.verify(NAME), "published")
+        self.assertIn("審査を通らずに入った", self.a.wiki("maintain"))
+
+    def test_the_page_changed_after_the_review(self) -> None:
+        """確かめたページの文章が変わっていれば、前の審査では公開しない。"""
+        self.a.write(evidence(), page())
+        reply = self.verify_only(self.b)
+        token = self.b.review(reply)
+        stem = self.world.doc(NAME).get("sources")[0]["id"]
+        self.a.write(page(base=self.a.base(NAME), body=f"**要点**: 別の文。[^{stem}]"))
+        self.assertState(self.b.approve(reply, token), "conflict")
+        self.assertEqual(self.world.doc(NAME).get("status"), "draft")
+
+    def test_two_people_settle_it_at_the_same_time(self) -> None:
+        """2 人目が要る wiki で、審査の要らなかった記録が、つながらない間に、確定にする記録になった。"""
+        self.world.rules({"wiki.config.json": json.dumps({"min_verifications": 2})})
+        self.a.write(evidence(), page())
+        carol = self.world.pc("carol")
+        given = evidence("again", "> build\nもう一度"), section("verify", NAME, base=self.b.base(NAME), evidence="again")
+        self.offline(True)
+        self.assertState(self.b.save(*given), "pending")
+        self.offline(False)
+        self.assertState(self.verify_only(carol), "published")
+        self.b.repo.update_state(retry_after=0)
+        self.assertIn("もう一度審査が要る", self.b.wiki("search", "x"))
+        self.assertEqual(self.world.doc(NAME).get("status"), "draft")
+
+
+class MergedTest(GuardCase):
+    """2 人の直しを機械が合わせた文章は、だれも読んでいない。公開する前に、もう一度審査する。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.a.write(evidence(), page(body=THREE))
+        self.body = THREE.replace("[^log]", f"[^{self.world.doc(NAME).get('sources')[0]['id']}]")
+
+    def mine(self, pc, old: str, new: str):
+        return pc.save(page(base=pc.base(NAME), body=self.body.replace(old, new)))
+
+    def finish(self, reply) -> None:
+        packet = self.b.wiki("packet", reply.id)
+        self.assertIn("2 つの直しを、機械が合わせた文章", packet)
+        self.assertIn("A の文。", packet)
+        self.assertIn("B の文。", packet)
+        self.assertState(self.b.approve(reply), "published")
+        text = self.world.read(NAME)
+        self.assertIn("A の文。", text)
+        self.assertIn("B の文。", text)
+        self.assertIn("Wiki-Review: pass", self.note())
+
+    def test_changed_after_the_review(self) -> None:
+        reply = self.mine(self.b, "二つ目。", "B の文。")
+        token = self.b.review(reply)
+        self.a.approve(self.mine(self.a, "一つ目。", "A の文。"))
+        self.finish(self.assertState(self.b.approve(reply, token), "review"))
+
+    def test_changed_while_it_is_being_sent(self) -> None:
+        """当てた後、push するまでの間に、先を越された。"""
+        reply, other = self.mine(self.b, "二つ目。", "B の文。"), self.mine(self.a, "一つ目。", "A の文。")
+        words = [(pc, [*APART, "save", "--id", r.id, "--review", pc.review(r), "--reviewer", BY]) for pc, r in ((self.a, other), (self.b, reply))]
+        started = [subprocess.Popen(args, cwd=pc.project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env={**os.environ, "LLM_WIKI_HOME": str(pc.home)}) for pc, args in words]
+        told = [p.communicate(timeout=100)[0].decode("utf-8") for p in started]
+        self.assertEqual(sorted(re.search(r"^state: (\S+)", t, re.MULTILINE)[1] for t in told), ["published", "review"])
+        text = self.world.read(NAME)
+        self.assertNotEqual("A の文。" in text, "B の文。" in text, "合わせた文章は、まだ出ていない")
+
+    def test_what_waited_comes_back(self) -> None:
+        reply = self.mine(self.b, "二つ目。", "B の文。")
+        token = self.b.review(reply)
+        self.offline(True)
+        self.assertState(self.b.approve(reply, token), "pending")
+        self.offline(False)
+        self.a.approve(self.mine(self.a, "一つ目。", "A の文。"))
+        self.b.repo.update_state(retry_after=0)
+        told = self.b.wiki("search", "x")
+        self.assertIn(MERGED, told)
+        self.assertNotRegex(told, r"\(\s*\)")
+        self.assertIn(f"`save --id {reply.id}`", told)
+        self.assertNotIn("B の文。", self.world.read(NAME))
+        self.assertEqual(self.b.outbox(), [])
+        self.finish(self.assertState(self.b.wiki("save", "--id", reply.id), "review"))
+
+    def test_what_was_kept_until_asked(self) -> None:
+        self.b.set_up(submit="manual")
+        reply = self.mine(self.b, "二つ目。", "B の文。")
+        self.assertState(self.b.approve(reply), "queued")
+        self.a.approve(self.mine(self.a, "一つ目。", "A の文。"))
+        told = self.assertState(self.b.wiki("submit"), "conflict")
+        self.assertIn(MERGED, told)
+        self.assertIn(f"- {reply.id}: {NAME}", told)
+        self.assertNotIn("今のページに合わなかった", told)
+        self.assertState(self.b.approve(self.b.wiki("save", "--id", reply.id)), "queued")
+        self.b.wiki("submit")
+        self.assertIn("B の文。", self.world.read(NAME))
+
+    def test_other_pages_do_not_matter(self) -> None:
+        """ほかのページや、文章でない所が変わっただけなら、審査し直さない。"""
+        reply = self.mine(self.b, "二つ目。", "B の文。")
+        token = self.b.review(reply)
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        self.assertState(self.a.save(page(base=self.a.base(NAME), body=None, tags="msvc, linker")), "published")
+        self.assertState(self.b.approve(reply, token), "published")
+
+    def test_a_reviewed_page_that_is_not_needed_any_more(self) -> None:
+        """審査した時より、審査の要るページが減っただけなら、そのまま進む。"""
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        stem = self.world.doc("common/two").get("sources")[0]["id"]
+        same = lambda pc: page("common/two", base=pc.base("common/two"), body=f"**要点**: 濃い影。[^{stem}]")
+        reply = self.b.save(page(base=self.b.base(NAME), body=self.body.replace("二つ目。", "B の文。")), same(self.b))
+        token = self.b.review(reply)
+        self.a.write(same(self.a))
+        self.assertState(self.b.approve(reply, token), "published")
+
+    def test_it_stops_when_it_never_ends(self) -> None:
+        reply = self.mine(self.b, "二つ目。", "B の文。")
+        limit = load_config()["max_reviews"]
+        for n in range(limit):
+            token = self.b.review(reply)
+            self.a.approve(self.mine(self.a, "一つ目。", f"A の文 {n}。"))
+            self.assertState(self.b.approve(reply, token), "review")
+        told = self.assertState(self.b.wiki("packet", reply.id), "stopped")
+        self.assertIn("公開まで進まない", told)
+        self.assertNotIn("B の文。", self.world.read(NAME))
+        self.assertIn(reply.id, self.b.wiki("status"))
+
+
+if __name__ == "__main__":
+    unittest.main()

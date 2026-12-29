@@ -28,6 +28,10 @@ from llm_wiki.common import load_config, parse_time  # noqa: E402
 from llm_wiki.frontmatter import Doc  # noqa: E402
 from llm_wiki.repo import GitError, Repo, Tree  # noqa: E402
 
+# 人のいない実行(CI や、AI が動かしているとき)でテストしても、人がいるときと同じに動かす。見分けるテストは、swapped で付ける
+for name in ("CI", "CLAUDE_CODE_SESSION_ATTENDED"):
+    os.environ.pop(name, None)
+
 NOW = "2026-12-22T10:00:00Z"
 MARK = "7c2e90b4"
 BY = "claude-code/claude-opus-5-6"
@@ -106,12 +110,13 @@ class Pc:
         self.fetch_interval = 0
         self.headings = False  # 種類ごとの見出しも点検するか
         self.work = ""  # AI のセッションの番号
+        self.env: dict[str, str] = {}  # ほかに足す環境変数(人が見ていない実行など)
 
     def _run(self, main, args: tuple[str, ...], stdin: str | None) -> Reply:
         out, old = io.StringIO(), (sys.stdin, sys.stdout, os.getcwd())
         # 時間を置かずに続けて動かすので、少し前の取り込みを使い回さない
         config = {**(load_config() if self.headings else plain(load_config())), "fetch_interval_seconds": self.fetch_interval}
-        env = {"LLM_WIKI_HOME": str(self.home), "LLM_WIKI_NOW": self.now, "CLAUDE_CODE_SESSION_ID": self.work or None, "COPILOT_AGENT_SESSION_ID": None}
+        env = {"LLM_WIKI_HOME": str(self.home), "LLM_WIKI_NOW": self.now, "CLAUDE_CODE_SESSION_ID": self.work or None, "COPILOT_AGENT_SESSION_ID": None, **self.env}
         with swapped(**env), mock.patch("llm_wiki.session.load_config", return_value=config), mock.patch("wiki_admin.load_config", return_value=config), mock.patch("llm_wiki.manage.load_config", return_value=config):
             try:
                 sys.stdin, sys.stdout = _Input(stdin or ""), out
@@ -187,11 +192,17 @@ class Pc:
         return token.group(1)
 
     def approve(self, reply: Reply, token: str = "") -> Reply:
-        """別の AI が合格を返したことにして、公開まで進める。"""
-        token = token or self.review(reply)
-        if not token:
+        """別の AI が合格を返したことにして、公開まで進める。token(前の合い言葉)を渡さなければ、ほかの人の直しと合わさるたびに、審査し直す。"""
+        word = token or self.review(reply)
+        if not word:
             return self.wiki("save", "--id", reply.id)
-        return self.wiki("save", "--id", reply.id, "--review", token, "--reviewer", "claude-code/claude-sonnet-5-6")
+        done = self.wiki("save", "--id", reply.id, "--review", word, "--reviewer", "claude-code/claude-sonnet-5-6")
+        return self.approve(done) if done.state == "review" and not token else done
+
+    def verify(self, name: str, log: str = "again", body: str = "> build\nもう一度", **fields: str) -> Reply:
+        """確かめた記録を足す。確定になるなら、審査も通す。"""
+        reply = self.save(evidence(log, body), section("verify", name, base=fields.pop("base", "") or self.base(name), evidence=log), **fields)
+        return self.approve(reply) if reply.state == "review" else reply
 
     def write(self, *sections: str, args: tuple[str, ...] = ()) -> Reply:
         reply = self.approve(self.save(*sections, args=args))

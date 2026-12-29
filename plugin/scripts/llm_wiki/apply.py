@@ -15,7 +15,7 @@ from typing import Iterable
 
 from . import pages
 from .check import Refusal, merge_problem
-from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, FORMAT, HIDDEN_RE, INDEX, X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED,
+from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, FORMAT, HIDDEN_RE, INDEX, X, X_AUTO, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED,
                      X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, parse_time, resource_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, Unreadable, run_git
@@ -62,6 +62,8 @@ class Outcome:
         # 行き先の無くなったリンクだけを直したページ(文章は変わらないので、確かめた記録はそのまま数え、これだけなら審査も要らない)
         self.relinked: list[str] = []
         self.retired: list[str] = []
+        # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)。確定のままの延長は入らない
+        self.settled: list[str] = []
         self.evidence: list[str] = []
         self.conflicts: list[Conflict] = []
         # 送り直しで外した操作(確かめた記録と、見直した印)
@@ -72,8 +74,8 @@ class Outcome:
 
     @property
     def needs_review(self) -> bool:
-        """文章を書いた・変えた・消したか。"""
-        return bool(self.rewritten or self.retired)
+        """文章を書いた・変えた・消したか、確かめた記録で確定に変わったか。"""
+        return bool(self.rewritten or self.retired or self.settled)
 
 
 def load(tree: Tree, path: str, soft: bool = False) -> Doc | None:
@@ -335,8 +337,6 @@ class Applier:
         doc.set(X_VALID_DAYS, merged["valid_days"])
         changed = [name for name in (*TEXT_FIELDS, "text") if merged[name] != current[name]]
         relinked = changed == ["text"] and pages.only_links_fixed(current["text"], merged["text"], path, self._reached)
-        if changed and not relinked and op.get("plain"):  # 文章は変わらないものとして受け取った後に、消えていた行き先が、また書かれた
-            raise Conflict("text", path)
         if relinked:
             self.outcome.relinked.append(path)
         elif changed:
@@ -379,14 +379,22 @@ class Applier:
             self.outcome.notes.append(f"{short(path)}: {why}")
             return
         status, stale_after = pages.expected_status(doc, self.config)
-        last = max(pages.counted(doc, self.config), default=None)
+        auto = bool(self.change.get("auto"))
+        if auto and status != "stable":
+            self.outcome.notes.append(f"{short(path)}: 自動の見直しなので、下書きは確定にしない。確かめた記録は足さない(人がいる作業で確かめたときに足す)")
+            return
+        last = max(pages.counted(doc, self.config, auto=True), default=None)
         happened = doc.get(X_RECHECK_WHEN) and last and at - last >= pages.ANOTHER_WORK  # きっかけの出来事が起きて、期限の前に確かめ直した分
-        if status == "stable" and not pages.is_stale(stale_after, self.now) and not happened:
+        settled = status == "stable" and not pages.is_stale(stale_after, self.now)
+        if settled and not happened:
             self.outcome.notes.append(f"{short(path)}: すでに確定していて期限内なので、足さない")
             return
-        event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {})}
+        event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {}), **({X_AUTO: True} if auto else {})}
         doc.set("verified", [*list_of(doc.get("verified")), event])
         self._finish(path, doc)
+        status, stale_after = pages.expected_status(doc, self.config)
+        if not settled and status == "stable" and not pages.is_stale(stale_after, self.now):
+            self.outcome.settled.append(path)
 
     def _move(self, op: dict) -> None:
         path, target = op["path"], op["to"]

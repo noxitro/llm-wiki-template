@@ -210,7 +210,7 @@ class TogetherTest(PublishCase):
         a.write(evidence(), page())
         s, base = self.stem(), b.base("common/build/foo")
         c.write(page(base=c.base("common/build/foo"), body=f"**要点**: 変えた。[^{s}]"))
-        self.assertState(b.save(evidence("x"), section("verify", "common/build/foo", base=base, evidence="x")), "conflict")
+        self.assertState(b.verify("common/build/foo", "x", base=base), "conflict")
         self.assertEqual(self.world.doc("common/build/foo").get("status"), "draft")
 
     def test_retire_needs_the_text_that_was_read(self) -> None:
@@ -451,7 +451,7 @@ class OfflineTest(PublishCase):
         b.write(page("common/p2", base=b.base("common/p2"), body=f"**要点**: 変えた。[^{self.stem('common/p2')}]"))
         self.offline(True)
         reply = a.save(evidence("x"), *(section("verify", f"common/{n}", base=base[n], evidence="x") for n in ("p1", "p2")))
-        self.assertState(reply, "pending")
+        self.assertState(a.approve(reply), "pending")
         self.offline(False)
         self.retry_now(a)
         self.assertIn("根拠だけを common/p2 に置いた", a.wiki("search", "x"))
@@ -714,21 +714,21 @@ class MixedTest(PublishCase):
         """page と一緒に渡した seen だけが外れたときに、文章も入らなかったとは言わない。"""
         a, b = self.world.pc("alice"), self.world.pc("bob")
         a.write(evidence(), page(body=THREE))
-        stem, base = self.stem(), b.base("common/build/foo")
-        text = THREE.replace("[^log]", f"[^{stem}]")
-        reply = b.save(page(base=base, body=text.replace("二つ目", "直した二つ目")), section("seen", "common/build/foo", base=base))
+        a.write(evidence(), page("common/two", title="二つ目の話題", keywords="two"))
+        text = THREE.replace("[^log]", f"[^{self.stem()}]")
+        reply = b.save(page(base=b.base("common/build/foo"), body=text.replace("二つ目", "直した二つ目")), section("seen", "common/two", base=b.base("common/two")))
         token = b.review(reply)
         self.offline(True)
         self.assertState(b.approve(reply, token), "pending")
         self.offline(False)
         a.now = "2026-12-22T10:05:00Z"
-        a.write(page(base=a.base("common/build/foo"), body=text.replace("**要点**: ", "**要点**: 相手の直し。")))
+        a.write(page("common/two", base=a.base("common/two"), body=f"**要点**: 相手の直し。[^{self.stem('common/two')}]"))
         self.retry_now(b)
         told = b.wiki("search", "x")
         self.assertIn("前に出せなかった分を出した: common/build/foo", told)
         self.assertIn("見直した印は入れずに終えた", told)
         self.assertIn("直した二つ目", self.world.read("common/build/foo"))
-        self.assertIn("入れなかった操作: 見直す common/build/foo", git("log", "-1", "--format=%B", "main", cwd=self.world.remote))
+        self.assertIn("入れなかった操作: 見直す common/two", git("log", "-1", "--format=%B", "main", cwd=self.world.remote))
 
     def test_both_merged_the_same_pages(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")
@@ -909,7 +909,7 @@ class ResendTest(PublishCase):
         a.write(evidence(), page())
         checked = section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="chk")
         self.offline(True)
-        self.assertState(b.save(evidence("chk"), checked), "pending")
+        self.assertState(b.approve(b.save(evidence("chk"), checked)), "pending")
         self.offline(False)
         self.assertIn("消した", a.admin("purge", "common/build/foo", "--yes"))
         self.retry_now(b)
@@ -926,7 +926,7 @@ class ResendTest(PublishCase):
         a.wiki("show", "common/aaa", "common/bbb")
         self.offline(True)
         self.assertState(a.save(*(section("move", f"common/{n}", base=a.base(f"common/{n}"), to=f"render/{n}") for n in ("aaa", "bbb"))), "pending")
-        self.assertState(a.save(evidence("chk"), section("verify", "render/bbb", base=a.base("render/bbb"), evidence="chk")), "pending")
+        self.assertState(a.verify("render/bbb", "chk"), "pending")
         self.offline(False)
         b.write(page("common/aaa", base=b.base("common/aaa"), body=f"**要点**: B が直した。[^{self.stem('common/aaa')}]"))
         self.retry_now(a)
@@ -1156,7 +1156,7 @@ class LayerTest(PublishCase):
         for old, new in (("common/foo", "render/foo"), ("common/ppp", "common/qqq"), ("common/qqq", "render/rrr")):
             self.assertState(a.save(section("move", old, base=a.base(old), to=new)), "pending")
         for name in ("render/foo", "render/rrr"):
-            self.assertState(a.save(evidence("chk", f"{name} の出力"), section("verify", name, base=a.base(name), evidence="chk")), "pending")
+            self.assertState(a.verify(name, "chk", f"{name} の出力"), "pending")
         self.offline(False)
         # 1 つは移す先に別の話のページができ、1 つは移す前のページが変わった
         b.write(evidence("other"), page("render/foo", title="まったく別の話", description="別の話。", keywords="zzz", body="**要点**: 別の話。[^other]"))
@@ -1234,7 +1234,7 @@ class LayerTest(PublishCase):
         a.wiki("discard", both.id)
         # 移すのが合わなくなり、根拠だけが元のページに付いたときは、そのページに印が出る
         self.assertState(a.save(section("move", "common/foo", base=a.base("common/foo"), to="render/foo")), "queued")
-        self.assertState(a.save(evidence("chk", "確かめた出力"), section("verify", "render/foo", base=a.base("render/foo"), evidence="chk")), "queued")
+        self.assertState(a.verify("render/foo", "chk", "確かめた出力"), "queued")
         b.write(page("common/foo", base=b.base("common/foo"), body=f"**要点**: B が直した。[^{self.stem('common/foo')}]"))
         self.assertIn("chk-", a.wiki("show", "common/foo"))
         self.assertRegex(a.base("common/foo"), r"^u.*\+")
@@ -1571,7 +1571,7 @@ class ClockTest(PublishCase):
         a, b = self.world.pc("alice"), self.world.pc("bob")
         a.now = "2026-12-23T15:00:00Z"
         a.write(evidence(), page())
-        reply = b.save(evidence("x"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="x"))
+        reply = b.verify("common/build/foo", "x")
         self.assertState(reply, "published")
         self.assertEqual(self.world.doc("common/build/foo").get("status"), "stable")
 
@@ -1608,7 +1608,7 @@ class CrashTest(PublishCase):
         with mock.patch.object(Repo, "push", lost), self.assertRaises(KeyboardInterrupt):
             a.approve(reply)
         self.assertEqual(len(a.outbox()), 1)
-        b.save(evidence("x"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="x"))
+        b.verify("common/build/foo", "x")
         before = self.world.commits()
         a.wiki("search", "x")
         self.assertEqual((a.outbox(), self.world.commits()), ([], before))

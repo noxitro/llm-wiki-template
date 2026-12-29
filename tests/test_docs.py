@@ -11,7 +11,7 @@ from unittest import mock
 from helpers import PLUGIN, ROOT
 import wiki
 import wiki_admin
-from llm_wiki import common, draft, report
+from llm_wiki import check, common, draft, report
 from llm_wiki.common import FORMAT, load_config
 from llm_wiki.draft import parse
 from llm_wiki.frontmatter import Doc
@@ -212,6 +212,13 @@ class PackageTest(unittest.TestCase):
         for path in ["plugin/skills/wiki-lint/SKILL.md", *re.findall(r"llm-wiki/(plugin/[\w./-]+)(?![\w./*-])", text)]:  # 取り出したプラグインの中の場所
             self.assertIn(f"llm-wiki/{path}", text)
             self.assertTrue((ROOT / path).is_file(), path)
+        # 最後に点検し直し、エラーの行があれば失敗にする
+        last = text[text.rindex("      - name: "):]
+        self.assertIn("scripts/wiki.py lint", last)
+        self.assertIn("exit 1", last)
+        found = re.search(r"grep '(.+?)'", last)[1]
+        for level, expected in ((check.ERROR, True), (check.WARN, False)):
+            self.assertEqual(bool(re.search(found, check.render([check.Finding(level, "common/x", "ERROR のこと")]), re.MULTILINE)), expected)
 
 
 if __name__ == "__main__":

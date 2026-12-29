@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from urllib.parse import quote as url_quote, unquote
 
-from .common import (BUNDLE, MAX_LINE, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
+from .common import (BUNDLE, MAX_LINE, X_AUTO, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
                      one_line, parse_time, path_of_resource, resource_of)
 from .frontmatter import Doc, dicts_of, strings_of, text_of
 
@@ -356,25 +356,35 @@ def own_check_counts(doc: Doc, at: datetime, session: str, config: dict) -> bool
     return at >= written and session != wrote_in if session and wrote_in else at - written >= ANOTHER_WORK
 
 
-def confirmed(doc: Doc, config: dict) -> dict[str, datetime]:
-    """今の文章を確かめた人(小文字)のうち、数える人と、その日時(人ごとに最新の 1 件)。"""
+def _checks(doc: Doc, config: dict) -> list[tuple[str, datetime, bool]]:
+    """今の文章を確かめた記録のうち、数えられるもの。(人(小文字), 日時, 自動の見直しか)。"""
     written, author = generated_of(doc)
     if not written or not author:
-        return {}
-    authors, latest = authors_of(doc), {}
+        return []
+    authors, out = authors_of(doc), []
     for event in dicts_of(doc.get("verified")):
         at, user = parse_time(event.get("at")), text_of(event.get(X_USER)).lower()
         if not at or not user or not text_of(event.get("by")) or user in authors and not own_check_counts(doc, at, text_of(event.get(X_SESSION)), config):
             continue
         # どの版を確かめたかが書いてあれば、それで決める(PC の時計がずれていても取り違えない)
         if (parse_time(event.get(X_READ)) == written) if event.get(X_READ) else (at >= written):
+            out.append((user, at, bool(event.get(X_AUTO))))
+    return out
+
+
+def confirmed(doc: Doc, config: dict) -> dict[str, datetime]:
+    """今の文章を確かめた人(小文字)のうち、確定の人数に数える人と、その日時(人ごとに最新の 1 件)。自動の見直しの記録は、数えない。"""
+    latest: dict[str, datetime] = {}
+    for user, at, auto in _checks(doc, config):
+        if not auto:
             latest[user] = max(at, latest.get(user, at))
     return latest
 
 
-def counted(doc: Doc, config: dict) -> list[datetime]:
-    """確かめた記録のうち、数えるものの日時。新しい順。"""
-    return sorted(confirmed(doc, config).values(), reverse=True)
+def counted(doc: Doc, config: dict, auto: bool = False) -> list[datetime]:
+    """確かめた記録のうち、数えるものの日時。新しい順。auto なら(期限を数えるとき)、いちばん新しい自動の見直しの記録も、1 人分として入れる。"""
+    newest = [max(times)] if auto and (times := [at for _, at, by_auto in _checks(doc, config) if by_auto]) else []
+    return sorted([*confirmed(doc, config).values(), *newest], reverse=True)
 
 
 def valid_days(doc: Doc, config: dict) -> int:
@@ -386,10 +396,10 @@ def expected_status(doc: Doc, config: dict) -> tuple[str, str | None]:
     """記録から決まる (status, stale_after)。"""
     if text_of(doc.get("status")) == "deprecated":
         return "deprecated", None
-    times, needed = counted(doc, config), config["min_verifications"]
-    if len(times) >= needed:
+    needed = config["min_verifications"]
+    if len(counted(doc, config)) >= needed:  # 確定かどうかは、自動の見直しの記録を除いて決める。期限だけは、それも数える
         try:
-            return "stable", format_time(times[needed - 1] + days(valid_days(doc, config)))
+            return "stable", format_time(counted(doc, config, auto=True)[needed - 1] + days(valid_days(doc, config)))
         except OverflowError:  # 日付として表せない先の記録は、確かめたことにしない
             pass
     return "draft", None

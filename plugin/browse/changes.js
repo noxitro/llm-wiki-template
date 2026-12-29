@@ -10,8 +10,8 @@ const last = path => path.split('/').at(-1);
 /** 変更の名前。場所で書いてある所は、いまもあるページなら、題名にする。 */
 const called = change => change.title.replace(/^wiki: /, '').split(/(?<= )|(?= )/).map(word => wiki.by.has(word) ? `「${bare(wiki.by.get(word).title)}」` : word).join('').replaceAll('」 ', '」');
 
-/** 審査の結果。確かめた記録を足すだけのときは、審査が要らない。 */
-const review = value => value.startsWith('pass') ? h('span', { title: value.slice(5) }, '別の AI の審査を通りました') : value === 'none' ? h('span', { class: 'trouble' }, icon('caution'), '審査なし') : null;
+/** 審査の結果。確かめた記録を足しても、確定に変わらなければ、審査は要らない。 */
+const review = value => value.startsWith('verify-pass') ? h('span', { title: value.slice(12) }, '確かめた記録が、別の AI の審査を通りました') : value.startsWith('pass') ? h('span', { title: value.slice(5) }, '別の AI の審査を通りました') : value === 'none' ? h('span', { class: 'trouble' }, icon('caution'), '審査なし') : null;
 
 /** 日ごとに分けて並べる。path を渡すと、そのページの分だけを見せる。open は、いちばん新しい差分を開いておくか。 */
 export function changeList(found, { path = '', open = false } = {}) {

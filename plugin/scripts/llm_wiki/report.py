@@ -7,7 +7,7 @@ from typing import Callable, Iterable
 from . import custom, pages, setup
 from .check import DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, RECHECK_MAX, TITLE_MAX, WARN, Finding, can_merge, check_page_path, check_tree, render as render_findings, which_stays
 from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
-                     WikiError, path_of_resource, scope_of, short, unmangle)
+                     WikiError, path_of_resource, scope_of, short, unattended, unmangle)
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
@@ -184,8 +184,8 @@ OWN = "書いた本人なので verify はできない。根拠と読み比べ�
 MAX_TWINS = 5
 
 
-def candidates(session: Session, top: int | None = None, findings: list[Finding] | None = None, tip: str | None = None) -> list[tuple[str, list[tuple[str, str]]]]:
-    """見直した方がよいページを、(パス, [(理由, すること), …]) で、急ぐ順に。findings は、もう点検してあれば、その結果(lint_findings)。
+def candidates(session: Session, top: int | None = None, findings: list[Finding] | None = None, tip: str | None = None, auto: bool = False) -> list[tuple[str, list[tuple[str, str]]]]:
+    """見直した方がよいページを、(パス, [(理由, すること), …]) で、急ぐ順に。findings は、もう点検してあれば、その結果(lint_findings)。auto は、人が見ていない見直しか。
 
     理由ごとに集める。理由の中では、長く見ていないものを先にし、同じページばかりが挙がらないようにする。
     理由をまたいでも、前の見直しで見たページは、まだ見ていないページより後にする(期限切れなどは、見ただけでは無くならず、くり返し候補に戻る)。
@@ -280,7 +280,8 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     earlier = {p: found for p, others in near.items() if (found := [other for other in others if turn[other] < turn[p]])}
     collect((p, alike_to(p), merge(p)) for p in oldest(earlier))
     waiting = [p for p in oldest(live) if live[p]["status"] == "draft" and (written := parse_time(live[p]["updated"])) and now - written > recheck]
-    collect((p, "下書きのまま、だれも確かめていない", check(p, "確かめて verify。確かめられなければ seen")) for p in waiting)
+    if not auto:  # 自動の見直しでは、確かめても確定にできない。AI の費用だけがかかる
+        collect((p, "下書きのまま、だれも確かめていない", check(p, "確かめて verify。確かめられなければ seen")) for p in waiting)
     collect((p, "確かめ直すきっかけが書いてある", "show で recheck_when を読み、もう起きたかを確かめる(版の一覧などを見る)。起きていれば、確かめ直して、合っていれば verify と seen、違っていれば page。まだなら seen")
             for p in oldest(live) if live[p]["recheck_when"] and (written := parse_time(live[p]["updated"])) and now - written > recheck)
     # 「見た」印を付けられず、片付くまで挙がり続けるので、最後にする
@@ -303,7 +304,7 @@ def unreviewed(session: Session, metas: dict[str, dict], tip: str | None = None)
     out: dict[str, str] = {}
     judged: set[str] = set()
     for info, files in _commits(session, tip):
-        if info["review"] == "not-needed":  # 文章を変えていない書き込みは、審査の有無を決めない
+        if info["review"] == "not-needed" or info["review"].startswith("verify-pass"):  # 文章を変えていない書き込み(審査したのは、確かめた記録だけ)は、文章の審査の有無を決めない
             continue
         for path in files:
             # 新しい順に見て、今の文章を入れた書き込みだけで決める
@@ -325,7 +326,7 @@ def unreviewed(session: Session, metas: dict[str, dict], tip: str | None = None)
 
 
 def maintain(session: Session, top: int | None = None) -> str:
-    rows = candidates(session, top)
+    rows = candidates(session, top, auto=unattended())
     lines = [f"見直すページ {len(rows)} 件(急ぐ順)"] + [f"{i}. {short(path)}" + "".join(f"\n   理由: {why}\n   すること: {what}" for why, what in found) for i, (path, found) in enumerate(rows, 1)]
     return with_heading(session, "\n".join(lines) if rows else "見直すページは無い", listed=bool(rows))
 
@@ -390,12 +391,13 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     live = [
         "# 今の wiki", "",
         *([f"- 書き方: {ASKED if asked else WRITES[session.write]}", *_old_guides(session)] if name == "ingest" else []),
+        *(["- 動かし方: 自動(人が見ていない)。`verify` は、一度確定したページの期限を延ばすだけで、下書きは確定にしない"] if name == "maintain" and unattended() else []),
         f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
         *session.kinds(),
         f"- 確定になるのは: {CONFIRMED[config['confirm_by']]}{many}",
         f"- 使われているタグ(表記をそろえるための一覧): {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))) or 'まだ無い'}",
-        f"- 上限: 1 回 {config['max_pages_per_save']} ページ、1 ページ {config['max_page_lines']} 行、title {TITLE_MAX} 文字、description {DESCRIPTION_MAX} 文字、タグ {config['max_tags']} 個、"
+        f"- 上限: 1 回 {config['max_pages_per_save']} ページ、1 ページ {config['max_page_lines']} 行、title {TITLE_MAX} 文字、description {DESCRIPTION_MAX} 文字、タグ 1〜{config['max_tags']} 個、"
         f"keywords {config['max_keywords']} 個(1 つ {KEYWORD_MAX} 文字)、recheck_when {RECHECK_MAX} 文字、決着していない矛盾 {config['max_contradictions']} 件、根拠 1 件 {config['max_evidence_chars']} 文字、パスは {DEPTH_MAX} 段まで、ページと根拠の名前は 1 つ {config['max_name_length']} 文字",
         f"- 下書きの合い言葉: `{mark}`(1 行目は `===== <合い言葉> draft {ENCODING_CHECK}`)",
     ]

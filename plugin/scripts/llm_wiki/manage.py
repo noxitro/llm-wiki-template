@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 from . import custom, setup
-from .common import BUNDLE, COMMON, CONFIRM_BY, INDEX, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line
-from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, layers_of, publish, read_view, refresh, refresh_view, settle, switched, why_returned
+from .common import BUNDLE, COMMON, CONFIRM_BY, INDEX, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version
+from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, layers_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
 from .repo import RULES_BRANCH, Busy, Repo, Tree, Unreadable, check_url, run_git, ssh_env, wiki_key
 
 HOME_PAGE = f"{BUNDLE}/{INDEX}"
@@ -88,7 +88,7 @@ def publish_own(repo: Repo, person: dict, notes: list[str], *ops: dict, done: st
     if not person.get("user") or setup.registered(person, repo.url) is None:
         raise WikiError("先に setup-user で、この wiki を登録する")
     moment = now()
-    change = {"id": f"{moment:%Y%m%d%H%M%S}-admin{secrets.token_hex(3)}", "by": "llm-wiki/wiki_admin", "user": person["user"], "email": person["email"], "at": format_time(moment), "evidence": [], "ops": list(ops)}
+    change = {"id": f"{moment:%Y%m%d%H%M%S}-admin{secrets.token_hex(3)}", "by": "llm-wiki/wiki_admin", "plugin": plugin_version(), "user": person["user"], "email": person["email"], "at": format_time(moment), "evidence": [], "ops": list(ops)}
     result = publish(repo, load_config(), moment, own=change)
     settle(notes, result)
     others = "".join(f"\n- {n}" for n in result.notes(skip=change["id"]))  # できなかったときも、ほかの書き込みがどうなったかは伝える
@@ -262,7 +262,7 @@ def change_rules(repo: Repo, person: dict, path: str, text: str, mark: str | Non
         tree = Tree(repo, tip)
         tree.write(path, f"{text}\n") if text else tree.remove(path)
         what = "確定の条件" if path == WIKI_CONFIG else f"{scope} の方針"
-        tree.save(f"wiki: {what}を{'変える' if text else '消す'}\n\nWiki-By: llm-wiki/wiki_admin\n", (person["user"], person["email"]))
+        tree.save(f"wiki: {what}を{'変える' if text else '消す'}\n\nWiki-By: llm-wiki/wiki_admin\n{plugin_line(plugin_version())}", (person["user"], person["email"]))
         reason = repo.push(tree.commit, rules=True)
         if reason and not reason.startswith("!"):  # 断られたのではなく、返事が来なかった。届いているかもしれない
             if repo.sync():

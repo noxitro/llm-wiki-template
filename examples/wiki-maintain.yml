@@ -12,7 +12,7 @@
 #   WIKI_TOKEN         別のリポジトリに置くときだけ。ページのリポジトリだけに Contents: Read and write を付けた fine-grained PAT
 #                      ページのリポジトリに置くなら要らない(実行のたびに GitHub が作る鍵で書く)
 #
-# Copilot CLI で動かすときは、下の「AI で見直す」を差し替える。
+# Copilot CLI で動かすときは、下の「AI の道具を入れる」と「AI で見直す」を差し替える。
 name: wiki maintain
 
 on:
@@ -119,7 +119,7 @@ jobs:
       #     mkdir "$RUNNER_TEMP/bin"
       #     cat > "$RUNNER_TEMP/bin/llm-wiki" <<EOF
       #     #!/bin/sh
-      #     exec /usr/bin/env -i HOME='$HOME' PATH=/usr/bin:/bin GH_TOKEN="\$GH_TOKEN" LLM_WIKI_COMMAND=llm-wiki python3 -I '$PWD/llm-wiki/plugin/scripts/wiki.py' "\$@"
+      #     exec /usr/bin/env -i HOME='$HOME' PATH=/usr/bin:/bin GH_TOKEN="\$GH_TOKEN" CI="\$CI" LLM_WIKI_COMMAND=llm-wiki python3 -I '$PWD/llm-wiki/plugin/scripts/wiki.py' "\$@"
       #     EOF
       #     chmod +x "$RUNNER_TEMP/bin/llm-wiki"
       #     export PATH="$RUNNER_TEMP/bin:$PATH"
@@ -129,3 +129,15 @@ jobs:
       #     copilot -p "llm-wiki/plugin/skills/wiki-lint/SKILL.md を読み、その手順のとおりに、上から $TOP 件を見直す。動かせるコマンドは llm-wiki だけ" \
       #       --allow-tool='shell(llm-wiki:*)' --no-ask-user --allow-url=learn.microsoft.com --allow-url=docs.github.com \
       #       | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # AI が直した後の姿で決める。人にしか直せないもの(管理者が消すファイルなど)が残っていれば、失敗にして知らせる
+      - name: もう一度点検し、エラーが残っていれば失敗にする
+        if: ${{ !cancelled() && steps.look.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.WIKI_TOKEN || github.token }}
+        run: |
+          python llm-wiki/plugin/scripts/wiki.py lint | tee "$RUNNER_TEMP/lint.txt"
+          if grep '^ERROR ' "$RUNNER_TEMP/lint.txt"; then
+            echo "::error::wiki の点検に、エラーが残っている"
+            exit 1
+          fi

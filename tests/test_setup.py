@@ -548,7 +548,7 @@ class PurgeTest(WikiTest):
         """写しが壊れて、つながらない。公開済みのページを「無い」「どこにも公開していない」と答えない。"""
         a = self.world.pc("alice", submit="manual")
         self.world.pc("bob").write(evidence(), page())
-        self.assertState(a.save(evidence("chk", "> build\nもう一度"), section("verify", "common/build/foo", base=a.base("common/build/foo"), evidence="chk")), "queued")
+        self.assertState(a.verify("common/build/foo", "chk", "> build\nもう一度"), "queued")
         (a.repo.git_dir / "HEAD").write_bytes(b"")
         self.world.remote.rename(self.world.dir / "gone")
         for command in (("purge", "common/build/foo"), ("purge", "common/build/foo", "--yes"), ("init-wiki",), ("scopes",)):
@@ -621,7 +621,7 @@ class PurgeTest(WikiTest):
         a, m = self.world.pc("alice"), self.world.pc("mia", submit="manual")
         a.write(evidence(), page())
         base = m.base("common/build/foo")
-        self.assertState(m.save(evidence("chk"), section("verify", "common/build/foo", base=base, evidence="chk")), "queued")
+        self.assertState(m.verify("common/build/foo", "chk", base=base), "queued")
         self.assertIn("公開済みのファイルも消す", m.admin("purge", "common/build/foo"))
         self.assertIn("消した(", m.admin("purge", "common/build/foo", "--yes"))
         self.assertEqual(m.outbox(), [])
@@ -710,7 +710,7 @@ class MaintainTest(WikiTest):
         a.write(evidence(), page())
         a.write(evidence(), page("common/build/two", title="二つ目の題", keywords="two", body="**要点**: b。[^log]\n\n> ⚠️ 矛盾: 甲と乙。[^log]"))
         a.write(evidence(), page("render/three", title="描画が毎回おそい", description="毎回作り直していた。", keywords="three"))
-        b.save(evidence("x"), section("verify", "render/three", base=b.base("render/three"), evidence="x"))
+        b.verify("render/three", "x")
         b.now = "2027-08-01T00:00:00Z"
         got = b.wiki("maintain")
         for expected in ("矛盾", "期限が切れた", "だれも確かめていない"):
@@ -785,7 +785,7 @@ class MaintainTest(WikiTest):
         self.assertIn("審査を通らずに入った", a.wiki("maintain"))
         # 確かめた記録を足しても残り、審査を通して書き直せば消える
         b = self.world.pc("bob")
-        b.save(evidence("x"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="x"))
+        b.verify("common/build/foo", "x")
         self.assertIn("審査を通らずに入った", a.wiki("maintain"))
         # 読み比べて印を付けたら、日がたっても挙がり直さない
         c = self.world.pc("carol")
@@ -883,7 +883,7 @@ class MaintainTest(WikiTest):
         a.now = b.now = "2027-03-01T00:00:00Z"
         self.assertIn("verify はできない", a.wiki("maintain"))
         self.assertIn("確かめて verify", b.wiki("maintain"))
-        reply = a.save(evidence("x"), section("verify", "common/build/foo", base=a.base("common/build/foo"), evidence="x"), args=("--maintain",))
+        reply = a.verify("common/build/foo", "x", args=("--maintain",))
         self.assertIn("seen を渡す", reply)
 
     def test_evidence_added_after_reading_is_kept(self) -> None:

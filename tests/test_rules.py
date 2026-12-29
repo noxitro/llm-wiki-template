@@ -172,7 +172,7 @@ class FetchTest(_Rules):
         base = self.a.base("common/build/foo")
         away = self.world.dir / "gone"
         self.world.remote.rename(away)
-        self.assertState(self.a.save(evidence("again", body="> build\nok"), section("verify", "common/build/foo", base=base, evidence="again")), "pending")
+        self.assertState(self.a.verify("common/build/foo", base=base), "pending")
         away.rename(self.world.remote)
         self.a.repo.update_state(retry_after=0)
         self.a.now = "2026-12-24T11:00:00Z"
@@ -187,7 +187,7 @@ class FetchTest(_Rules):
         a.work = "one"
         a.approve(a.save(evidence(), page()))
         a.now, a.work = "2026-12-24T10:00:00Z", "two"
-        a.save(evidence("again", body="> build\nok"), section("verify", "common/build/foo", base=a.base("common/build/foo"), evidence="again"))
+        a.verify("common/build/foo")
         self.assertIn("確定", a.wiki("list"))
         self.world.rules({CONFIG: "{}"})
         self.assertNotIn("確定", a.wiki("list"))
@@ -207,7 +207,7 @@ class BrowseTest(_Rules):
         self.a.work = "one"
         self.a.write(evidence(), page())
         self.a.now, self.a.work = "2026-12-24T10:00:00Z", "two"
-        self.a.save(evidence("again", body="> build\nok"), section("verify", "common/build/foo", base=self.a.base("common/build/foo"), evidence="again"))
+        self.a.verify("common/build/foo")
         env = swapped(LLM_WIKI_HOME=str(self.a.home), LLM_WIKI_NOW=NOW)
         env.__enter__()
         self.addCleanup(env.__exit__, None, None, None)

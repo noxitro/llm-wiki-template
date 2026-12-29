@@ -1,7 +1,7 @@
 """公開: まだ出していない変更を、最新の main に当て直して push する。
 
 変更は `outbox/<id>.json` に 1 件ずつ置く。通信できない・先を越され続けたときも、ここに残り、
-次に探すか書くときに、自動でもう一度出す。そのときに文章が今のページに合わなければ、何も公開せずに下書きに戻す。
+次に探すか書くときに、自動でもう一度出す。そのときに文章が今のページに合わないか、合わせた結果をだれも審査していなければ、何も公開せずに下書きに戻す。
 """
 from __future__ import annotations
 
@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Callable, ContextManager, Iterable
 
 from . import custom, pages
-from .apply import TEXT_OPS, Applier, Outcome
-from .check import ERROR, IN_FUTURE, Finding, check_evidence, check_page, errors
+from .apply import TEXT_OPS, Applier, Outcome, load, text_mark
+from .check import ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
-from .frontmatter import Doc, YamlError
+from .frontmatter import Doc, YamlError, strings_of
 from .repo import Busy, Repo, Tree, Unreadable, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
@@ -165,6 +165,9 @@ def names_of(change: dict) -> str:
     return ", ".join(dict.fromkeys(map(_name, change["ops"])))
 
 
+UNJUDGED = "ほかの人の直しと合わさったので、もう一度審査が要る。下書きに戻した"
+
+
 class Unsent(str):
     """出せずに残っている、という知らせ。後で全部を出し終えたら、もう古いので外す(settle)。"""
 
@@ -174,7 +177,9 @@ class Result:
         self.published: list[tuple[dict, Outcome]] = []
         # 書いている最中の AI に返すもの(ぶつかった・点検に落ちた)
         self.returned: list[tuple[dict, Outcome, dict[str, list]]] = []
-        # 送り直しで文章が今のページに合わず、下書きに戻したもの
+        # 書いている最中か、頼まれて出した分のうち、公開の直前に合わせた結果を、だれも審査していなかったもの(下書きに戻した)
+        self.unjudged: list[tuple[dict, Outcome]] = []
+        # 送り直しで文章が今のページに合わず、下書きに戻したもの。理由が空なら、もう一度審査が要るだけ
         self.put_back: list[tuple[dict, str]] = []
         # サーバーが受け取らなかったもの。refused は中身が理由なので下書きに戻した。stuck は中身か権限か分からないので残してある
         self.refused: list[tuple[dict, str]] = []
@@ -184,7 +189,7 @@ class Result:
 
     def has(self, change: dict) -> bool:
         """もう行き先が決まったか(まだなら、残しておく)。"""
-        return any(row[0]["id"] == change["id"] for row in [*self.published, *self.returned, *self.refused])
+        return any(row[0]["id"] == change["id"] for row in [*self.published, *self.returned, *self.unjudged, *self.refused])
 
     def notes(self, skip: str = "") -> list[str]:
         """今の作業とは別の書き込みが、どうなったか。"""
@@ -197,7 +202,8 @@ class Result:
         return out + self.troubles(skip)
 
     def troubles(self, skip: str = "") -> list[str]:
-        back = [f"前に出せなかった書き込みが、今のページに合わなくなっていたので、公開せずに{'下書きに戻した' if c.get('draft') else 'やめた'}({one_line(reason)})。"
+        back = [f"前に出せなかった書き込み({names_of(c)})は、{UNJUDGED}。wiki-ingest スキルで `save --id {c['draft']['id']}` を動かして、審査を頼む(直しは渡さない)" if not reason else
+                f"前に出せなかった書き込みが、今のページに合わなくなっていたので、公開せずに{'下書きに戻した' if c.get('draft') else 'やめた'}({one_line(reason)})。"
                 + (f"wiki-ingest スキルで `save --id {c['draft']['id']}` を動かして、続きを直す" if c.get("draft") else "")
                 for c, reason in self.put_back if c["id"] != skip]
         rows = [(c, reason, str, "下書きに戻した") for c, reason in self.refused] + [(c, reason, Unsent, "この PC に残してある") for c, reason in self.stuck]
@@ -236,9 +242,12 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
             continue
         found = errors(check_page(path, text, after.__contains__, config, now))
         home = path if path in before else sources.get(path, path)  # 移した先なら、移す前の場所
-        if found and path not in outcome.rewritten and home in before:
-            # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、時計のずれた PC が書いた、だれにも直せない日時だけ
-            known = {f.message for f in errors(check_page(home, before.read(home) or "", before.__contains__, config, now)) if home == path or IN_FUTURE in f.message}
+        if found and home in before:
+            # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、時計のずれた PC が書いた、だれにも直せない日時だけ。
+            known = {f.message for f in errors(check_page(home, before.read(home) or "", before.__contains__, config, now)) if home == path or IN_FUTURE in f.message} if path not in outcome.rewritten else set()
+            old = load(before, home, soft=True)
+            if old is not None and not strings_of(old.get("tags")):  # 前からタグの無いページは、何をするときも、それだけでは止めない
+                known.add(NO_TAGS)
             found = [f for f in found if f.message not in known]
         if found:
             out[path] = found
@@ -269,6 +278,16 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
         give_up = more
 
 
+def marks(trial: Tree, outcome: Outcome) -> dict[str, str]:
+    """審査の要るページごとの、審査する中身の印。書いた文章と確かめた文章は、当てた後の形で見る(ほかの人の直しと合わさると、変わる)。"""
+    return {**{path: "retired" for path in outcome.retired}, **{path: f"{kind}:{text_mark(load(trial, path))}" for kind, found in (("text", outcome.rewritten), ("settled", outcome.settled)) for path in found}}
+
+
+def judged(seen: object, now: dict[str, str]) -> bool:
+    """いま審査が要るページのそれぞれが、審査した時(seen)と同じ中身か。審査の要るページが減った分は、かまわない。"""
+    return all(isinstance(seen, dict) and seen.get(path) == mark for path, mark in now.items())
+
+
 VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "init": "始める", "purge": "消す"}
 
 
@@ -280,8 +299,15 @@ def message(change: dict, outcome: Outcome) -> str:
         lines += [*(f"- {VERBS[op['op']]}: {_name(op)}" for op in ops), ""]
     if outcome.dropped:
         lines += [f"今のページに合わず、入れなかった操作: {', '.join(VERBS[op['op']] + ' ' + _name(op) for op in outcome.dropped)}", ""]
-    reviewed = "not-needed" if not outcome.needs_review else f"pass {change['reviewer']}" if change.get("reviewer") else "none"
-    return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"Wiki-Review: {reviewed}"]) + "\n"
+    # 確かめた記録だけの審査は、文章の審査と分ける(審査を通らずに入った文章まで、審査に通ったことにしない)
+    reviewed = "not-needed" if not outcome.needs_review else "none" if not change.get("reviewer") else f"{'pass' if outcome.rewritten or outcome.retired else 'verify-pass'} {change['reviewer']}"
+    # 末尾の行の間には、空行を入れない(git が、最後のまとまりだけを読む)
+    return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change.get('plugin'))}Wiki-Review: {reviewed}"]) + ("\nWiki-Unattended: yes" if change.get("unattended") else "") + "\n"
+
+
+def plugin_line(version: str | None) -> str:
+    """書いた時の、プラグインの版。分からなければ、行ごと省く。"""
+    return f"Wiki-Plugin: {version}\n" if version else ""
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +433,10 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
                 reason = why_returned(outcome, problems)
                 take_out(change, "conflict", reason)
                 result.put_back.append((change, reason))
+                continue
+            if not judged(change.get("judged"), marks(trial, outcome)):
+                take_out(change, "review", "")
+                (result.unjudged if answering else result.put_back).append((change, outcome if answering else ""))
                 continue
             moved = trial.save(message(change, outcome), (change["user"], change["email"])) or moved
             tree = trial

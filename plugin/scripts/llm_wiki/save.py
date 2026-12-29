@@ -14,15 +14,15 @@ from datetime import timedelta
 from pathlib import Path
 
 from . import pages
-from .apply import TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
+from .apply import TEXT_FIELDS, TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
 from .check import Refusal, check_local, repeats_folder, scope_problem, tag_key
-from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, read_json,
-                     resource_of, scope_of, short, some_of, work_mark, write_json)
+from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, plugin_version, read_json,
+                     resource_of, scope_of, short, some_of, unattended, work_mark, write_json)
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import (Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, layers_of, left_on_pc, names_of, publish, read_base, refers, refresh_view, refused_hint,
-                      settle, why_returned, withdraw)
+from .publish import (UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
+                      refused_hint, settle, why_returned, withdraw)
 from .repo import Busy, GitError, Repo, Tree, Unreadable, is_page
 from .search import similar, used_tags
 from .session import Session
@@ -93,6 +93,21 @@ class Draft:
     @property
     def sections(self) -> list[Section]:
         return [Section.from_dict(s) for s in self.data["sections"]]
+
+    @property
+    def unattended(self) -> bool:
+        return bool(self.data.get("unattended"))
+
+    def sign(self, given: bool, answered: bool, declared: bool) -> None:
+        """どの作業が、人のいる所で書いたかを、区切りを受け取った時(given)に残す。後で決めると、審査した AI や、後から出した人のことになる。
+
+        人が答えた(answered)なら、人がいたことになるので、決め直す。同じ作業の中では、申告(declared)を付け忘れても消さない。
+        """
+        mark = work_mark()
+        still = self.unattended and not answered and (not given or self.data.get("session") == mark)
+        self.data["unattended"] = declared or still or (given or answered) and unattended()
+        if given:
+            self.data["session"] = mark
 
     def store(self, state: str) -> None:
         """自分が変えた項目だけを書く。読んだ後に、別のコマンドが区切りを直したか消していれば、上書きせずに止まる。"""
@@ -260,8 +275,8 @@ class Builder:
         moment, lost = now, self.session.repo.state().get("lost") or {}
         while (number := f"{moment:%Y%m%d%H%M%S}-{self.draft.id}") in lost:  # 取り消した前の分と、同じ番号にしない
             moment += timedelta(seconds=1)
-        return {"id": number, "by": self.draft.data["by"], "user": person["user"], "email": person["email"], "at": format_time(now), "session": work_mark(),
-                "evidence": evidence, "ops": ops, "draft": self.draft.data}
+        return {"id": number, "by": self.draft.data["by"], "user": person["user"], "email": person["email"], "at": format_time(now), "session": self.draft.data.get("session", ""),
+                "plugin": plugin_version(), "unattended": self.draft.unattended, "auto": self.draft.unattended and self.draft.data["maintain"], "evidence": evidence, "ops": ops, "draft": self.draft.data}
 
     def _overlaps(self) -> list[str]:
         """この下書きで廃止するページに、ほかの区切りが重なっている所。当ててしまうと、自分の操作どうしが「ほかの人が変えた」とぶつかる。"""
@@ -455,8 +470,8 @@ GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使�
 
 
 def receive(session: Session, text: str | None, draft_id: str | None, by: str, maintain: bool = False, review: str = "", reviewer: str = "",
-            asked: bool = False, pick: list[str] | None = None, later: str | None = None, answered: bool = False) -> Reply:
-    """asked: 人に頼まれた。pick: 人が選んだ新しいページ(空なら、どれも選ばなかった)。later: 人が答えられないので、答えをもらうまで残す(中身は、次に聞く、迷った所。無ければ空)。answered: 迷った所の答えをもらった。"""
+            asked: bool = False, pick: list[str] | None = None, later: str | None = None, answered: bool = False, declared: bool = False) -> Reply:
+    """asked: 人に頼まれた。pick: 人が選んだ新しいページ(空なら、どれも選ばなかった)。later: 人が答えられないので、答えをもらうまで残す(中身は、次に聞く、迷った所。無ければ空)。answered: 迷った所の答えをもらった。declared: 人が見ていない実行だという、AI の申告。"""
     session.require_writable()
     if session.write == "ask" and not (asked or maintain or draft_id):
         raise WikiError(ONLY_ASKED, state="off")
@@ -504,6 +519,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
                 clashed.pop(name, None)
         draft.data["sections"] = [s.as_dict() for s in merge(draft.sections, parsed)]
         more = draft.data["more"] = parsed.more
+        draft.sign(True, pick is not None or answered, declared)
         if decided:
             draft.data["chosen"] = [*(draft.data.get("chosen") or []), *_undecided(session, draft)]
     elif draft.data.get("more"):  # 半分だけを出すと、続きで別のページに移すはずだった事実が消える
@@ -514,6 +530,8 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
             draft.store("more")
         return Reply("more", ["まだ途中までしか受け取っていない。続きの区切りを渡し、最後の分を `end` で終える(もう残りが無ければ、区切りを 1 つ、そのまま渡して `end` で終える)。",
                               _next_mark(), *_written(draft)], draft)
+    else:
+        draft.sign(False, pick is not None or answered, declared)
     if pick is not None:
         given_now = {s.name for s in parsed.sections if s.kind == "page"} if parsed else set()
         if left := [p for p in _undecided(session, draft) if p in given_now and p not in chosen]:  # 渡したばかりのページを、黙って捨てない
@@ -672,16 +690,13 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
     if new or unsure:  # 答えをもらうまで、審査にも公開にも進めない
         return _wait(session, draft, new, alike, later)
     if outcome.needs_review:
-        digest = _digest(change, outcome)
         record = draft.data["review"]
-        if not review or record.get("digest") != digest or record.get("token") != review:
-            return _ask_review(session, draft, bool(review), record.get("digest") == digest)
+        same = _same(record, change, trial, outcome)
+        if not review or not same or record.get("token") != review:
+            return _ask_review(session, draft, outcome, "" if not review else "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。")
         if not ACTOR_RE.match(reviewer):
             raise WikiError("--reviewer に、審査した AI を <ハーネス>/<モデル> の形で書く", state="errors")
-        change["reviewer"] = reviewer
-    for op in change["ops"]:
-        if op["op"] == "page" and op["path"] not in outcome.rewritten:
-            op["plain"] = True
+        change.update(reviewer=reviewer, judged=record["judged"])  # 公開の直前に当て直した結果と比べる(publish.judged)
     with session.repo.lock():
         # 順番を待つ間に、別のコマンドが同じ下書きを出した・消した・直したなら、ここで止まる
         Draft.load(session, draft.id)
@@ -804,13 +819,23 @@ def _spelled(session: Session, draft: Draft, change: dict) -> list[str]:
     return ["使われているタグと、表記だけが違うタグがある。同じものなら、使われている表記にして、tags の行だけを渡し直す。別のものなら、その区切りを、そのまま渡し直す(次は知らせない)。", "", *lines, ""] if lines else []
 
 
-def _digest(change: dict, outcome: Outcome) -> str:
-    """審査した中身の指紋。審査の間に、文章が変わるページか、リンクを直しただけのページかが入れ替わったら、審査をやり直す。"""
+def _digest(change: dict) -> str:
+    """下書きの中身の指紋。当てた後の文章は、ほかの人の直しでも変わるので、別に比べる(publish.marks)。"""
     parts: list = [[op["path"], op["fields"], op["text"], (op["base"] or {}).get("text")] for op in change["ops"] if op["op"] == "page"]
     parts += [[op["path"], op["to"], op["read"], op["to_read"]] for op in change["ops"] if op["op"] == "retire"]
-    parts.append([sorted(outcome.rewritten), sorted(outcome.relinked)])
-    evidence = [[pages.stem_of(e["path"]).rsplit("-", 1)[0], e["title"], e["kind"], e["from"], e["url"], e["body"]] for e in change["evidence"]]
+    parts += [[op["path"], op["read"], [_name_of(i) for i in op["evidence"]]] for op in change["ops"] if op["op"] == "verify"]
+    evidence = [[_name_of(pages.stem_of(e["path"])), e["title"], e["kind"], e["from"], e["url"], e["body"]] for e in change["evidence"]]
     return hashlib.sha256(json.dumps([parts, evidence], ensure_ascii=False, sort_keys=True).encode("utf-8", "replace")).hexdigest()
+
+
+def _name_of(stem: str) -> str:
+    """下書きで付けた、根拠の名前(後ろの印を除いたもの)。"""
+    return stem.rsplit("-", 1)[0]
+
+
+def _same(record: dict, change: dict, trial: Tree, outcome: Outcome) -> bool:
+    """審査した中身と同じか。"""
+    return record.get("digest") == _digest(change) and judged(record.get("judged"), marks(trial, outcome))
 
 
 def _entry() -> str:
@@ -822,12 +847,11 @@ def _entry() -> str:
     return os.environ.get("LLM_WIKI_COMMAND") or f'{name} "{ENTRY}"'
 
 
-def _ask_review(session: Session, draft: Draft, tried: bool, same: bool) -> Reply:
-    lines = []
-    if tried:
-        lines += ["合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。", ""]
-    lines += [
-        "点検は通った。文章を書いた・変えた・まとめたので、別の AI の審査が要る。",
+def _ask_review(session: Session, draft: Draft, outcome: Outcome, why: str = "") -> Reply:
+    """why は、審査を頼み直す理由。"""
+    lines = [
+        *([why, ""] if why else []),
+        f"点検は通った。{'文章を書いた・変えた・まとめた' if outcome.rewritten or outcome.retired else '確かめた記録で、ページが確定になる'}ので、別の AI の審査が要る。",
         f"1. `wiki-review` のサブエージェントに、次の文だけを渡して頼む: 「`{_entry()} packet {draft.id}{session.picked}` を読んで審査する」",
         f"2. 合格なら、返ってきた合い言葉と審査役の名前で `save --id {draft.id} --review <合い言葉> --reviewer <ハーネス>/<モデル>` を動かす(下書きは渡さない)。",
         f"3. 不合格なら、指摘された区切りだけを直して `save --id {draft.id}` で渡し直す。{_next_mark()}",
@@ -857,13 +881,16 @@ def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Rep
             if outcome.conflicts:
                 return _conflict(draft, outcome)
             return _again(draft, "errors", ["最新に合わせると、点検に落ちた。", "", *_found(problems)])
+    for unjudged, outcome in result.unjudged:
+        if unjudged["id"] == change["id"]:
+            return _ask_review(session, draft, outcome, f"{UNJUDGED}。")
     for refused, reason in result.refused:
         if refused["id"] == change["id"]:
             return _again(draft, "errors", ["サーバーがこの書き込みを受け取らなかった。理由を読み、根拠や本文に鍵などが無いかを確かめて直す。直せなければ `discard` で消し、人に伝える。", "", reason])
     forget_draft(session.repo, change)
     for published, outcome in result.published:
         if published["id"] == change["id"]:
-            return Reply("published", ["審査に通った文章を公開した。" if change.get("reviewer") else "公開した。", *_summary(change, outcome)])
+            return Reply("published", ["公開した。" if not change.get("reviewer") else "審査に通った文章を公開した。" if outcome.rewritten or outcome.retired else "審査に通ったので、公開した。", *_summary(change, outcome)])
     for stuck, reason in result.stuck:
         if stuck["id"] == change["id"]:
             return Reply("pending", [f"push が通らなかったので、この PC に残した。{refused_hint(change)}。", "", f"通らなかった理由: {reason}"], draft)
@@ -895,8 +922,10 @@ def submit(session: Session) -> Reply:
         later = "つながるようになったら、もう一度「wiki を出して」と頼んでもらう" if session.manual else "次に wiki を使うときに、自動でもう一度出る"
         names = " / ".join(map(names_of, Outbox(session.repo).load()))
         left = [f"出せなかった分は、まだこの PC にある{f': {names}' if names else ''}。{later}。", "", f"出せなかった理由: {result.pending}"]
-    if back:
-        return Reply("conflict", ["次の分は、今のページに合わなかったので、公開せずに下書きに戻した。1 件ずつ、`save --id <番号>` で中身を読み、直して渡し直す。", "", *back, *(["", "出せた分:", *lines] if lines else []), *_spaced(left)])
+    again = [f"- {change['draft']['id']}: {names_of(change)}" for change, _ in result.unjudged]
+    if back or again:
+        return Reply("conflict", [*(["次の分は、今のページに合わなかったので、公開せずに下書きに戻した。1 件ずつ、`save --id <番号>` で中身を読み、直して渡し直す。", "", *back] if back else []), *([""] if back and again else []),
+                                  *([f"次の分は、{UNJUDGED}。1 件ずつ、`save --id <番号>` を動かし、審査を頼む(直しは渡さない)。", "", *again] if again else []), *(["", "出せた分:", *lines] if lines else []), *_spaced(left)])
     if left:
         return Reply("pending", [*lines, *left])
     return Reply("published", ["公開した。" if lines else "公開したものは無い。", *lines, *_spaced(left_behind(session, 0))])
@@ -925,13 +954,12 @@ def packet(session: Session, draft_id: str) -> str:
     if builder.problems or problems or outcome.conflicts:
         why = "ほかの人の書き込みとぶつかっている" if outcome.conflicts else "点検を通っていない"
         raise WikiError(f"下書き {draft_id} は、{why}。審査はせずに、書いた AI に「`save --id {draft_id}` を動かして、出てきた所を直す」と返す", state="conflict" if outcome.conflicts else "errors")
-    digest = _digest(change, outcome)
-    if draft.data["review"].get("digest") != digest:
+    if not _same(draft.data["review"], change, trial, outcome):
         if draft.data["packets"] >= session.config["max_reviews"]:
             draft.store("stopped")
-            raise WikiError(f"{session.config['max_reviews']} 回審査しても通らないので、ここでやめる。書けなかったことと理由を、1 行で人に伝える", state="stopped")
+            raise WikiError(f"{session.config['max_reviews']} 回審査しても公開まで進まないので、ここでやめる。書けなかったことと理由を、1 行で人に伝える", state="stopped")
         draft.data["packets"] += 1
-        draft.data["review"] = {"digest": digest, "token": secrets.token_hex(4)}
+        draft.data["review"] = {"digest": _digest(change), "judged": marks(trial, outcome), "token": secrets.token_hex(4)}
         draft.store("review")
     scopes = [*session.writable_scopes(), *(scope_of(p) for op in change["ops"] for p in (op["path"], op.get("to") or ""))]  # 見直しでは、このプロジェクトのほかの scope のページもある
     out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
@@ -940,6 +968,14 @@ def packet(session: Session, draft_id: str) -> str:
     # リンクを直しただけのページも見せる(審査の結果は 1 回の書き込みに 1 つなので、見せないページまで、審査に通ったことになる)
     shown = [*outcome.rewritten, *outcome.relinked]
     origins = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}
+
+    def beside(doc: Doc, rivals: list[str]) -> None:
+        """一緒に読む、食い違う相手と根拠。"""
+        for rival in rivals:
+            path = next((to for to, origin in origins.items() if origin == rival), rival)
+            against[origins.get(path, path)] = path
+        cited.extend(r for r in dict.fromkeys(text_of(s.get("resource")) for s in dicts_of(doc.get("sources"))) if r not in cited)
+
     for op in change["ops"]:
         if op["op"] != "page" or op["path"] not in shown:
             continue
@@ -953,16 +989,24 @@ def packet(session: Session, draft_id: str) -> str:
             old = load(view, came or op["path"]) or Doc({})
             if came:
                 old.body = pages.rewrite_links(old.body, op["path"], view.__contains__, old_source=came)
+            now = snapshot(old, op["path"], view)
+            if any(now[k] != op["base"].get(k, "") for k in (*TEXT_FIELDS, "text")):
+                out += ["書いた AI が読んだ後に、ほかの人が直している。上は、2 つの直しを、機械が合わせた文章。", ""]
             rivals += pages.rivals(old.body, op["path"])  # 消した印の相手も(もう食い違わないかを見る)
             fields = _changed_fields(old, doc)
             diff = list(difflib.unified_diff(old.body.split("\n"), doc.body.split("\n"), "前", "後", lineterm="", n=1))
             out += ["前の文章からの違い:", "", fence("違い", "\n".join([*fields, *diff]) or "(文章は変わらない)"), ""]
             if fields:
                 out += ["項目が変わっている。本文が同じでも、前からある根拠を読んで、新しい項目(とくに説明と確度)が言えるかを見る。", ""]
-        for rival in rivals:
-            path = next((to for to, origin in origins.items() if origin == rival), rival)
-            against[origins.get(path, path)] = path
-        cited += [resource for resource in (text_of(s.get("resource")) for s in dicts_of(doc.get("sources"))) if resource not in cited]
+        beside(doc, rivals)
+    for op in change["ops"]:
+        if op["op"] != "verify" or op["path"] not in outcome.settled:
+            continue
+        after = trial.read(op["path"]) or ""
+        out += [f"## 確かめたページ {short(op['path'])}(この記録で確定になる)", "", f"文章は{'上に出した' if op['path'] in shown else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", "",
+                *([] if op["path"] in shown else [fence(short(op["path"]), after), ""])]
+        doc = Doc.parse(after)
+        beside(doc, pages.rivals(doc.body, op["path"]))
     for op in change["ops"]:
         if op["op"] != "retire" or op["path"] not in outcome.retired:
             continue
@@ -977,7 +1021,7 @@ def packet(session: Session, draft_id: str) -> str:
             out += [fence(resource[1:], trial.read(BUNDLE + resource) or ""), ""]
     older = [r[1:] for r in cited if r not in fresh]
     if older:
-        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show {' '.join(older)}{session.picked}`", ""]
+        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページ・確かめたページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show {' '.join(older)}{session.picked}`", ""]
     # show で読めるのは、公開してある文章だけ。この下書きで書くページは、束の中の文章で見る
     here = [short(p) for p in against.values() if p in shown]
     there = {short(old): short(p) for old, p in against.items() if p not in shown and old in view}

@@ -30,7 +30,7 @@ class WriteTest(WikiTest):
         doc = self.world.doc("common/build/foo")
         self.assertEqual((doc.get("status"), doc.get("generated")["x-llm-wiki-user"], doc.get("verified")), ("draft", "alice", None))
         self.assertIn("下書き", b.wiki("search", "LNK2019"))
-        self.assertState(b.save(evidence("again"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="again")), "published")
+        self.assertState(b.verify("common/build/foo"), "published")
         doc = self.world.doc("common/build/foo")
         self.assertEqual((doc.get("status"), doc.get("stale_after")), ("stable", "2027-06-20T10:00:00Z"))
         self.assertEqual(len(doc.get("sources")), 2)
@@ -44,7 +44,7 @@ class WriteTest(WikiTest):
     def test_the_writer_cannot_settle_it(self) -> None:
         a = self.world.pc("alice")
         a.write(evidence(), page())
-        reply = a.save(evidence("again"), section("verify", "common/build/foo", base=a.base("common/build/foo"), evidence="again"))
+        reply = a.verify("common/build/foo")
         self.assertIn("書いた本人", reply)
         self.assertIn("何も出していない", reply)
         self.assertNotIn("公開した", reply)
@@ -58,8 +58,8 @@ class WriteTest(WikiTest):
         stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
         b.write(page(base=b.base("common/build/foo"), body=f"**要点**: a。[^{stem}]\n\n- 二つ目を直した。[^{stem}]"))
         self.assertEqual(self.world.doc("common/build/foo").get("generated")["x-llm-wiki-with"], ["alice"])
-        self.assertIn("書いた本人", a.save(evidence("x"), section("verify", "common/build/foo", base=a.base("common/build/foo"), evidence="x")))
-        c.save(evidence("x"), section("verify", "common/build/foo", base=c.base("common/build/foo"), evidence="x"))
+        self.assertIn("書いた本人", a.verify("common/build/foo", "x"))
+        c.verify("common/build/foo", "x")
         self.assertEqual(self.world.doc("common/build/foo").get("status"), "stable")
         # 別の人が確かめた文章から先は、直した人だけが書いた人
         c.write(page(base=c.base("common/build/foo"), body=f"**要点**: a。[^{stem}]\n\n- もう一度直した。[^{stem}]"))
@@ -69,7 +69,7 @@ class WriteTest(WikiTest):
     def test_tags_do_not_undo_a_check(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")
         a.write(evidence(), page())
-        b.save(evidence("again"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="again"))
+        b.verify("common/build/foo")
         before = self.world.doc("common/build/foo")
         self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="msvc, linker", keywords="LNK2019, LNK2001")), "published")
         after = self.world.doc("common/build/foo")
@@ -80,8 +80,29 @@ class WriteTest(WikiTest):
         a = self.world.pc("alice")
         a.write(evidence(), page(tags="build, Builds, common, msvc"))
         self.assertEqual(self.world.doc("common/build/foo").get("tags"), ["msvc"])
-        self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="build")), "published")
-        self.assertIsNone(self.world.doc("common/build/foo").get("tags"))
+        self.assertIn("タグが無い", self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="build")), "errors"))
+        self.assertEqual(self.world.doc("common/build/foo").get("tags"), ["msvc"])
+
+    def test_a_page_needs_a_tag(self) -> None:
+        a, name = self.world.pc("alice"), "common/build/foo"
+        reply = self.assertState(a.save(evidence(), page(tags="")), "errors")
+        self.assertIn("タグが無い", reply)
+        self.assertState(a.approve(a.save(page(body=None, tags="msvc"), draft=reply.id)), "published")
+        self.assertIn("タグが無い", self.assertState(a.save(page(base=a.base(name), body=None, tags="")), "errors"))
+
+    def test_a_page_that_never_had_a_tag(self) -> None:
+        """前からタグの無いページは、警告だけ。ほかの直しも、移すのも、止めない。"""
+        a, b, name = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo"
+        a.write(evidence(), page())
+        self.world.seed({f"wiki/{name}.md": self.world.read(name).replace('tags: ["msvc"]\n', "")})
+        lint = a.wiki("lint")
+        self.assertRegex(lint, r"WARN .*タグが無い")
+        self.assertIn("エラー 0 件 / 警告 1 件", lint)
+        self.assertState(b.verify(name), "published")
+        a.write(page(base=a.base(name), body=None, description="直した説明。"))
+        self.assertState(a.save(section("move", name, base=a.base(name), to="common/foo")), "published")
+        self.assertIsNone(self.world.doc("common/foo").get("tags"))
+        self.assertState(a.save(page("common/foo", base=a.base("common/foo"), body=None, tags="msvc")), "published")
 
     def test_saving_the_same_thing_makes_no_commit(self) -> None:
         a = self.world.pc("alice")
@@ -134,8 +155,8 @@ class WriteTest(WikiTest):
         s, t = (self.world.doc(n).get("sources")[0]["id"] for n in ("common/build/foo", "common/bar"))
         c.write(page("common/bar", base=c.base("common/bar"), body=f"**要点**: 別。[^{t}]\n\n- bar.lib が要る。[^{s}]"), section("retire", "common/build/foo", base=c.base("common/build/foo"), to="common/bar"))
         self.assertEqual(self.world.doc("common/bar").get("generated")["x-llm-wiki-with"], ["alice", "bob"])
-        self.assertIn("書いた本人", a.save(evidence("x"), section("verify", "common/bar", base=a.base("common/bar"), evidence="x")))
-        self.assertState(d.save(evidence("x"), section("verify", "common/bar", base=d.base("common/bar"), evidence="x")), "published")
+        self.assertIn("書いた本人", a.verify("common/bar", "x"))
+        self.assertState(d.verify("common/bar", "x"), "published")
         self.assertEqual(self.world.doc("common/bar").get("status"), "stable")
         # 確かめ済みの文章をまとめたときと、残す方の文章を変えていないときは、引き継がない
         a.write(evidence(), page("common/three", title="三つ目の題", keywords="three", body="**要点**: 三。[^log]"))
@@ -143,7 +164,7 @@ class WriteTest(WikiTest):
         c.write(section("retire", "render/bar", base=c.base("render/bar"), to="common/three", to_base=c.base("common/three")))
         self.assertNotIn("x-llm-wiki-with", self.world.doc("common/three").get("generated"))
         b.write(evidence(), page("render/four", title="四つ目の話", keywords="four", body="**要点**: 四。[^log]"))
-        c.save(evidence("x"), section("verify", "render/four", base=c.base("render/four"), evidence="x"))
+        c.verify("render/four", "x")
         u, v = (self.world.doc(n).get("sources")[0]["id"] for n in ("common/three", "render/four"))
         a.write(page("common/three", base=a.base("common/three"), body=f"**要点**: 三。[^{u}]\n\n- 四。[^{v}]"), section("retire", "render/four", base=a.base("render/four"), to="common/three"))
         self.assertNotIn("x-llm-wiki-with", self.world.doc("common/three").get("generated"))
@@ -566,7 +587,7 @@ class ReadOnlyTest(WikiTest):
         self.assertIn("ERROR  common/build/foo  画面を書き換える文字か、目に見えない文字がある", b.wiki("lint"))
         self.assertIn("画面を書き換える文字", b.wiki("maintain"))
         # 文章を変えない「確かめた」は、前からある文字では止めない
-        self.assertState(b.save(evidence("chk"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="chk")), "published")
+        self.assertState(b.verify("common/build/foo", "chk"), "published")
 
     def test_what_another_tool_hid_does_not_stop_a_fix(self) -> None:
         a = self.world.pc("alice")

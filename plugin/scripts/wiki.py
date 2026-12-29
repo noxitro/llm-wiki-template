@@ -115,7 +115,7 @@ def run(session: Session, args: argparse.Namespace) -> str:
         if args.review and args.file:  # 黙って無視すると、直しも公開したつもりになる
             raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
         text = None if args.review else draft.decode(read_file(args.file) if args.file else read_stdin(optional=bool(args.id)))
-        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered)
+        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended)
         # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む
         args.again = f"save --id {reply.draft.id}" if reply.draft else ""
         return reply.render()
@@ -163,6 +163,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--pick", nargs="*", metavar="パス", help="人が選んだ新しいページ。選ばれなかった分は取り消す")
     p.add_argument("--later", nargs="?", const="", metavar="迷った所", help="人が答えられないので、答えをもらうまで、公開せずに残す。中身に迷った所を、1 行で添える")
     p.add_argument("--answered", action="store_true", help="迷った所の答えをもらった。`--id` の下書きを、直した区切りと一緒に進める")
+    p.add_argument("--unattended", action="store_true", help="人が見ていない実行で書いている(履歴に残る。Claude Code の `-p` と GitHub Actions では、付けなくても分かる)")
     p = add("packet", "審査する中身を読む")
     p.add_argument("id")
     p = add("discard", "書きかけの下書きを消す")
