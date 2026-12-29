@@ -14,6 +14,7 @@ from llm_wiki import pages
 from llm_wiki.browse import views
 from llm_wiki.common import X_AUTO, load_config, plugin_version, unattended
 from llm_wiki.frontmatter import Doc
+from llm_wiki.repo import Repo, Tree
 
 CONFIG = plain(load_config())
 NAME = "common/build/foo"
@@ -162,6 +163,41 @@ class AutoTest(GuardCase):
         self.assertIn(alone, self.b.guide("maintain"))
         self.assertNotIn(alone, self.b.guide("ingest"))
 
+    def test_a_draft_with_a_reason_to_check_again(self) -> None:
+        """きっかけの付いた下書きも、自動の見直しには出さない(verify は捨てられ、見た印だけが付く)。確定のページは出す。"""
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]", recheck_when="bar 2.0 が出たとき"))
+        self.b.now, why = "2027-02-01T10:00:00Z", "確かめ直すきっかけ"
+        self.assertIn(why, self.b.wiki("maintain"))
+        self.b.env = ALONE
+        self.assertNotIn(why, self.b.wiki("maintain"))
+        self.b.env = {}
+        self.assertState(self.b.verify("common/two"), "published")
+        self.b.env = ALONE
+        self.assertIn(why, self.b.wiki("maintain"))
+
+    def test_one_more_does_not_help_when_two_people_are_needed(self) -> None:
+        """自動の分は、合わせて 1 人分。2 件目からは、足しても期限が延びないので、足さず、候補にも出さない。"""
+        self.world.rules({"wiki.config.json": json.dumps({"min_verifications": 2})})
+        carol, dave, expired = self.world.pc("carol"), self.world.pc("dave"), "期限が切れた"
+        for pc in (self.b, carol):
+            self.assertState(pc.verify(NAME), "published")
+        dave.env, dave.now = ALONE, "2027-07-05T10:00:00Z"
+        self.assertIn(expired, dave.wiki("maintain"))
+        self.assertIn("残りの人が確かめると延びる", self.assertState(self.verify_only(dave, maintain=True), "published"))
+        self.assertEqual((len(self.events()), self.world.doc(NAME).get("stale_after")), (3, "2027-06-20T10:00:00Z"))
+        dave.now = "2027-07-12T10:00:00Z"
+        self.assertNotIn(expired, dave.wiki("maintain"))
+        self.assertIn("もう 1 人分として数えてある", self.assertState(self.verify_only(dave, maintain=True, log="more"), "published"))
+        self.assertEqual(len(self.events()), 3)
+        # 人のいる見直しには出る。あと 1 人が確かめると延びる
+        self.b.now = "2027-07-13T10:00:00Z"
+        self.assertIn(expired, self.b.wiki("maintain"))
+        self.assertState(self.b.verify(NAME, "third"), "published")
+        self.assertEqual(self.world.doc(NAME).get("stale_after"), "2028-01-01T10:00:00Z")
+        # 自動の分の期限が過ぎれば、また足せる
+        dave.now = "2028-02-01T10:00:00Z"
+        self.assertIn(expired, dave.wiki("maintain"))
+
     def test_the_count_and_the_term(self) -> None:
         def doc(*checks: tuple[str, str, bool]) -> Doc:
             rows = [{"by": "a/b", "at": at, "x-llm-wiki-user": user, "x-llm-wiki-read": NOW, **({X_AUTO: True} if auto else {})} for user, at, auto in checks]
@@ -226,6 +262,36 @@ class SettleTest(GuardCase):
         self.assertState(self.b.verify(NAME), "published")
         self.assertIn("審査を通らずに入った", self.a.wiki("maintain"))
 
+    def test_checked_together_with_another_page(self) -> None:
+        """ほかのページの文章と一緒に審査しても、確かめただけのページの文章まで、審査に通ったことにしない。"""
+        self.a.write(evidence(), page())
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        self.world.seed({f"wiki/{NAME}.md": self.world.read(NAME).replace("bar.lib が要る。", "bar.lib が要る。直接入れた文。")})
+        stem = self.world.doc("common/two").get("sources")[0]["id"]
+        self.b.write(page("common/two", base=self.b.base("common/two"), body=f"**要点**: 濃い影。[^{stem}]"),
+                     evidence("again", "> build\nもう一度"), section("verify", NAME, base=self.b.base(NAME), evidence="again"))
+        self.assertRegex(self.note(), rf"Wiki-Review: pass .*\nWiki-Verified: wiki/{NAME}\.md$")
+        self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+        self.assertIn("審査を通らずに入った", self.a.wiki("maintain"))
+
+    def test_more_days_do_not_settle_it_again(self) -> None:
+        """期限の切れたページは、日数を延ばすだけでは、確定に戻らない。"""
+        self.a.write(evidence(), page(valid_days="30"))
+        self.b.verify(NAME)
+        self.b.now, before = "2027-03-01T10:00:00Z", self.world.doc(NAME)
+        told = self.b.save(page(base=self.b.base(NAME), body=None, valid_days="180", tags="msvc, linker"))
+        self.assertIn("日数を延ばしただけでは確定に戻さない", self.assertState(told, "published"))
+        after = self.world.doc(NAME)
+        self.assertEqual([after.get(k) for k in ("stale_after", "x-llm-wiki-valid-days", "tags")], [before.get("stale_after"), 30, ["msvc", "linker"]])
+        # 確かめた記録も一緒なら、記録を足して、審査に回す
+        reply = self.b.save(page(base=self.b.base(NAME), body=None, valid_days="180"), evidence("later", "> build\nもう一度"), section("verify", NAME, base=self.b.base(NAME), evidence="later"))
+        self.assertState(self.b.approve(self.assertState(reply, "review")), "published")
+        after = self.world.doc(NAME)
+        self.assertEqual((len(after.get("verified")), after.get("stale_after")), (2, "2027-03-31T10:00:00Z"))
+        # 期限内なら、今までどおり変えられる
+        self.assertState(self.b.save(page(base=self.b.base(NAME), body=None, valid_days="90")), "published")
+        self.assertEqual(self.world.doc(NAME).get("stale_after"), "2027-05-30T10:00:00Z")
+
     def test_the_page_changed_after_the_review(self) -> None:
         """確かめたページの文章が変わっていれば、前の審査では公開しない。"""
         self.a.write(evidence(), page())
@@ -251,9 +317,7 @@ class SettleTest(GuardCase):
         self.assertEqual(self.world.doc(NAME).get("status"), "draft")
 
 
-class MergedTest(GuardCase):
-    """2 人の直しを機械が合わせた文章は、だれも読んでいない。公開する前に、もう一度審査する。"""
-
+class MergedCase(GuardCase):
     def setUp(self) -> None:
         super().setUp()
         self.a.write(evidence(), page(body=THREE))
@@ -272,6 +336,10 @@ class MergedTest(GuardCase):
         self.assertIn("A の文。", text)
         self.assertIn("B の文。", text)
         self.assertIn("Wiki-Review: pass", self.note())
+
+
+class MergedTest(MergedCase):
+    """2 人の直しを機械が合わせた文章は、だれも読んでいない。公開する前に、もう一度審査する。"""
 
     def test_changed_after_the_review(self) -> None:
         reply = self.mine(self.b, "二つ目。", "B の文。")
@@ -336,15 +404,62 @@ class MergedTest(GuardCase):
         self.a.write(same(self.a))
         self.assertState(self.b.approve(reply, token), "published")
 
+
+class ReviewAgainTest(MergedCase):
+    """審査をやり直すときの、合い言葉と、止まり方。"""
+
+    def test_it_changed_while_it_was_being_read(self) -> None:
+        """2 部目を読む前に合わさったら、合い言葉を出さず、1 部目から読み直させる。"""
+        long = "\n".join(f"{n} 行目の、長い出力。" for n in range(400))
+        reply = self.b.save(*(evidence(name, f"> build\n{name}\n{long}") for name in ("m1", "m2")), page(base=self.b.base(NAME), body=self.body.replace("二つ目。", "B の文。[^m1][^m2]")))
+        first = self.b.wiki("packet", self.assertState(reply, "review").id)
+        parts = int(re.search(r"\[1/(\d+)\]", first)[1])
+        self.a.approve(self.mine(self.a, "一つ目。", "A の文。"))
+        self.b.wiki("search", "x")  # 同じ PC の別の AI が、読む位置を新しくする
+        for part in range(2, parts + 1):
+            told = self.assertState(self.b.wiki("packet", reply.id, "--part", str(part)), "errors")
+            self.assertIn("1 部目から読み直す", told)
+            self.assertNotRegex(told, r"合格 \w{8}")
+        self.assertState(self.b.approve(reply), "published")
+
+    def test_a_link_to_a_page_whose_move_was_refused(self) -> None:
+        """サーバーに断られて残っている移動の先へ、リンクが張り替わる。審査をくり返さず、移動と一緒に待つ。"""
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        real = Repo.push
+
+        def push(repo: Repo, commit: str) -> str:
+            return "! [remote rejected] main -> main (hook declined)" if "wiki/common/gfx/two.md" in Tree(repo, commit) else real(repo, commit)
+
+        with mock.patch.object(Repo, "push", push):
+            self.assertState(self.b.save(section("move", "common/two", base=self.b.base("common/two"), to="common/gfx/two")), "pending")
+            reply = self.mine(self.b, "二つ目。", "[影](/common/two.md) を見る。")
+            self.assertState(self.b.approve(reply, self.b.review(reply)), "pending")
+        self.b.repo.update_state(retry_after=0)
+        self.b.wiki("search", "x")
+        self.assertEqual(self.b.outbox(), [])
+        self.assertIn("](../gfx/two.md)", self.world.read(NAME))
+
+    def test_a_mark_that_never_matches(self) -> None:
+        """公開の直前に戻されたら、前の審査は使わない。中身が同じに見えても、次の審査を数えて、必ず止まる。"""
+        reply, seen = self.mine(self.b, "二つ目。", "B の文。"), []
+        with mock.patch("llm_wiki.publish.marks", return_value={NAME: "x"}):
+            for _ in range(load_config()["max_reviews"]):
+                seen.append(self.b.approve(reply, self.b.review(reply)).state)
+        self.assertEqual(seen, ["review"] * (len(seen) - 1) + ["stopped"])
+
     def test_it_stops_when_it_never_ends(self) -> None:
         reply = self.mine(self.b, "二つ目。", "B の文。")
         limit = load_config()["max_reviews"]
         for n in range(limit):
             token = self.b.review(reply)
             self.a.approve(self.mine(self.a, "一つ目。", f"A の文 {n}。"))
-            self.assertState(self.b.approve(reply, token), "review")
-        told = self.assertState(self.b.wiki("packet", reply.id), "stopped")
-        self.assertIn("公開まで進まない", told)
+            told = self.assertState(self.b.approve(reply, token), "review" if n < limit - 1 else "stopped")
+        # もう審査に進めないので、審査を頼ませない。出口と、出直すのに要る中身を見せる
+        for told in (told, self.assertState(self.b.wiki("save", "--id", reply.id), "stopped")):
+            self.assertIn("公開まで進まない", told)
+            self.assertIn(f"`discard {reply.id}` の後に、新しい下書きとして", told)
+            self.assertIn("B の文。", told)
+        self.assertIn(f"`discard {reply.id}`", self.assertState(self.b.wiki("packet", reply.id), "stopped"))
         self.assertNotIn("B の文。", self.world.read(NAME))
         self.assertIn(reply.id, self.b.wiki("status"))
 

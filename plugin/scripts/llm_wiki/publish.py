@@ -127,7 +127,8 @@ def give_back(repo: Repo, change: dict, state: str, reason: str) -> None:
         clashed = {s["name"]: s["head"].get("base", "") for s in draft["sections"] if s["kind"] == "page"}
         # updated が 0 なら、次に探すか書いた人に、すぐ知らせる
         with drafts_lock(repo):
-            write_json(draft_file(repo, draft["id"]), {**draft, "tries": 0, "state": state, "reason": one_line(reason), "clashed": clashed, "updated": 0})
+            # 審査に戻すなら、前の審査は使わない(同じ中身に見えても、次の審査を 1 回と数え、max_reviews で必ず止まるように)
+            write_json(draft_file(repo, draft["id"]), {**draft, **({"review": {}} if state == "review" else {}), "tries": 0, "state": state, "reason": one_line(reason), "clashed": clashed, "updated": 0})
 
 
 def paths_of(change: dict) -> list[str]:
@@ -301,8 +302,11 @@ def message(change: dict, outcome: Outcome) -> str:
         lines += [f"今のページに合わず、入れなかった操作: {', '.join(VERBS[op['op']] + ' ' + _name(op) for op in outcome.dropped)}", ""]
     # 確かめた記録だけの審査は、文章の審査と分ける(審査を通らずに入った文章まで、審査に通ったことにしない)
     reviewed = "not-needed" if not outcome.needs_review else "none" if not change.get("reviewer") else f"{'pass' if outcome.rewritten or outcome.retired else 'verify-pass'} {change['reviewer']}"
+    # 一緒に確かめただけのページの文章は、審査していない(report.unreviewed が読む)
+    only = [path for path in outcome.verified if path not in (*outcome.rewritten, *outcome.relinked, *outcome.retired)] if reviewed.startswith("pass ") else []
     # 末尾の行の間には、空行を入れない(git が、最後のまとまりだけを読む)
-    return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change.get('plugin'))}Wiki-Review: {reviewed}"]) + ("\nWiki-Unattended: yes" if change.get("unattended") else "") + "\n"
+    return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change.get('plugin'))}Wiki-Review: {reviewed}", *(["Wiki-Unattended: yes"] if change.get("unattended") else []),
+                      *(f"Wiki-Verified: {path}" for path in only)]) + "\n"
 
 
 def plugin_line(version: str | None) -> str:

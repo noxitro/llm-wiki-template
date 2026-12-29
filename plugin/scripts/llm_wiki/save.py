@@ -402,6 +402,7 @@ class Builder:
             return []
         tip = self.session.repo.tip()
         main = Tree(self.session.repo, tip) if tip else ()
+        linked = list(dict.fromkeys([*linked, *map(self._live, linked)]))  # 移した先へ張り替えて出すので、まだ公開していない移動にも寄りかかっている
         return [*(i for p in linked if p not in main for i in self.layers.get(p, [])),
                 *(c["id"] for c in Outbox(self.session.repo).load() for e in c.get("evidence", []) if pages.stem_of(e["path"]) in cited and e["path"] in self.view and e["path"] not in main)]
 
@@ -693,7 +694,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         record = draft.data["review"]
         same = _same(record, change, trial, outcome)
         if not review or not same or record.get("token") != review:
-            return _ask_review(session, draft, outcome, "" if not review else "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。")
+            return _ask_review(session, draft, outcome, same, "" if not review else "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。")
         if not ACTOR_RE.match(reviewer):
             raise WikiError("--reviewer に、審査した AI を <ハーネス>/<モデル> の形で書く", state="errors")
         change.update(reviewer=reviewer, judged=record["judged"])  # 公開の直前に当て直した結果と比べる(publish.judged)
@@ -847,8 +848,11 @@ def _entry() -> str:
     return os.environ.get("LLM_WIKI_COMMAND") or f'{name} "{ENTRY}"'
 
 
-def _ask_review(session: Session, draft: Draft, outcome: Outcome, why: str = "") -> Reply:
-    """why は、審査を頼み直す理由。"""
+def _ask_review(session: Session, draft: Draft, outcome: Outcome, same: bool, why: str = "") -> Reply:
+    """same は、前の審査役に見せたのと同じ中身か。why は、審査を頼み直す理由。"""
+    if not same and draft.data["packets"] >= session.config["max_reviews"]:  # 頼んでも、審査役が止められるだけ
+        draft.store("stopped")
+        return Reply("stopped", [_no_more(session, draft), "", "受け取ってある区切り(新しい下書きには、根拠も全部渡す):", *_written(draft)[2:]], draft)
     lines = [
         *([why, ""] if why else []),
         f"点検は通った。{'文章を書いた・変えた・まとめた' if outcome.rewritten or outcome.retired else '確かめた記録で、ページが確定になる'}ので、別の AI の審査が要る。",
@@ -858,6 +862,11 @@ def _ask_review(session: Session, draft: Draft, outcome: Outcome, why: str = "")
     ]
     draft.store("review")
     return Reply("review", lines, draft)
+
+
+def _no_more(session: Session, draft: Draft) -> str:
+    return (f"{session.config['max_reviews']} 回審査しても公開まで進まないので、ここでやめる。書けなかったことと理由を、1 行で人に伝える。"
+            f"この下書きは、もう審査に進めない。今も要るなら、`show` で今のページを読み直し、`discard {draft.id}` の後に、新しい下書きとして全部を渡す")
 
 
 def _hold(session: Session, draft: Draft, change: dict, outcome: Outcome) -> Reply:
@@ -883,7 +892,7 @@ def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Rep
             return _again(draft, "errors", ["最新に合わせると、点検に落ちた。", "", *_found(problems)])
     for unjudged, outcome in result.unjudged:
         if unjudged["id"] == change["id"]:
-            return _ask_review(session, draft, outcome, f"{UNJUDGED}。")
+            return _ask_review(session, draft, outcome, False, f"{UNJUDGED}。")
     for refused, reason in result.refused:
         if refused["id"] == change["id"]:
             return _again(draft, "errors", ["サーバーがこの書き込みを受け取らなかった。理由を読み、根拠や本文に鍵などが無いかを確かめて直す。直せなければ `discard` で消し、人に伝える。", "", reason])
@@ -944,8 +953,8 @@ def _changed_fields(old: Doc, new: Doc) -> list[str]:
     return [f"{name}: {value(old, key) or '(無し)'} → {value(new, key) or '(無し)'}" for name, key in keys.items() if value(old, key) != value(new, key)]
 
 
-def packet(session: Session, draft_id: str) -> str:
-    """審査する AI が読むもの。合い言葉は最後の部にだけ出す(読み終える前に、合格と返すのを防ぐ)。"""
+def packet(session: Session, draft_id: str, part: int = 1) -> str:
+    """審査する AI が読むもの。合い言葉は最後の部にだけ出す(読み終える前に、合格と返すのを防ぐ)。part は、読もうとしている部。"""
     session.require_writable()
     draft, view = Draft.load(session, draft_id), session.open()
     builder = Builder(session, draft, view)
@@ -955,9 +964,11 @@ def packet(session: Session, draft_id: str) -> str:
         why = "ほかの人の書き込みとぶつかっている" if outcome.conflicts else "点検を通っていない"
         raise WikiError(f"下書き {draft_id} は、{why}。審査はせずに、書いた AI に「`save --id {draft_id}` を動かして、出てきた所を直す」と返す", state="conflict" if outcome.conflicts else "errors")
     if not _same(draft.data["review"], change, trial, outcome):
+        if part > 1:  # 新しい合い言葉を出すと、前の部で読んでいない文章まで、審査に通ったことになる
+            raise WikiError("読んでいる間に、審査する中身が変わった。読んだ分は使わず、`--part` を付けずに、1 部目から読み直す", state="errors")
         if draft.data["packets"] >= session.config["max_reviews"]:
             draft.store("stopped")
-            raise WikiError(f"{session.config['max_reviews']} 回審査しても公開まで進まないので、ここでやめる。書けなかったことと理由を、1 行で人に伝える", state="stopped")
+            raise WikiError(_no_more(session, draft), state="stopped")
         draft.data["packets"] += 1
         draft.data["review"] = {"digest": _digest(change), "judged": marks(trial, outcome), "token": secrets.token_hex(4)}
         draft.store("review")

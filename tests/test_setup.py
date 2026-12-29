@@ -339,7 +339,18 @@ class SetupTest(WikiTest):
         self.assertIn("もうある", a.admin("add-scope", "render", "--description", "d", "--yes"))
 
 
-class PurgeTest(WikiTest):
+class PurgeCase(WikiTest):
+    def pending(self, a, *sections: str):
+        """圏外で書いた後、つながって、送り直しの待ち時間も過ぎた状態。"""
+        reply = a.save(*sections)
+        token = a.review(reply) if reply.state == "review" else ""
+        with mock.patch.object(Repo, "push", return_value="通信できない"):
+            a.approve(reply, token) if token else a.save_again(reply.id)
+        self.assertEqual(len(a.outbox()), 1)
+        a.repo.update_state(retry_after=0)
+
+
+class PurgeTest(PurgeCase):
     def test_the_contents_go_and_the_file_stays(self) -> None:
         a = self.world.pc("alice")
         a.write(evidence(title="消したい題名", body="消したい行"), page())
@@ -388,15 +399,6 @@ class PurgeTest(WikiTest):
         self.assertIn("消した(", a.admin("purge", "why?.txt", "--yes"))
         self.assertNotIn("why?.txt", self.world.files())
         self.assertIn("が無い", a.admin("purge", "none.txt", "--yes"))
-
-    def pending(self, a, *sections: str):
-        """圏外で書いた後、つながって、送り直しの待ち時間も過ぎた状態。"""
-        reply = a.save(*sections)
-        token = a.review(reply) if reply.state == "review" else ""
-        with mock.patch.object(Repo, "push", return_value="通信できない"):
-            a.approve(reply, token) if token else a.save_again(reply.id)
-        self.assertEqual(len(a.outbox()), 1)
-        a.repo.update_state(retry_after=0)
 
     def test_it_looks_again_right_after_a_failure(self) -> None:
         """取り込んだばかりでも、つながらなかった直後でも、手元の古い分だけを見て「無い」と答えない。"""
@@ -502,6 +504,10 @@ class PurgeTest(WikiTest):
         self.pending(a, evidence("two"), page("common/link", title="別の話題", keywords="z", body="**要点**: [old](/common/old.md) を見る。[^two]"))
         self.assertIn("下書きに戻した", a.admin("purge", "common/old", "--yes"))
         self.assertIn("エラー 0 件", a.wiki("lint"))
+
+
+class PurgeWaitingTest(PurgeCase):
+    """消すものと同じ中身や、同じページの書き込みが、まだ公開されずに残っているとき。"""
 
     def test_reading_what_stays_does_not_publish_what_goes(self) -> None:
         """下見の「そのまま残る」を、消す前に読みに行っても、取り消すはずの書き込みは公開されない。"""
@@ -820,6 +826,10 @@ class MaintainTest(WikiTest):
                          + f"M 100644 inline wiki/net/n{i % 9}.txt\ndata {len(str(i))}\n{i}\n\n" for i in range(700))
         git("fast-import", "--quiet", cwd=self.world.remote, data=stream.encode())
         self.assertIn("審査を通らずに入った", a.wiki("maintain"))
+
+
+class MaintainPageTest(WikiTest):
+    """候補に挙がったページを直すときと、使われていない根拠。"""
 
     def test_files_that_are_not_pages(self) -> None:
         self.world.seed({"wiki/common/plain.md": "# 手で置いたメモ\n", "wiki/common/untyped.md": "---\ntitle: x\n---\n# x\n"})

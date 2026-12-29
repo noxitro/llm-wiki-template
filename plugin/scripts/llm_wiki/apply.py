@@ -64,6 +64,8 @@ class Outcome:
         self.retired: list[str] = []
         # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)。確定のままの延長は入らない
         self.settled: list[str] = []
+        # 確かめた記録を足したページ(settled と、確定に変わらなかったものも)
+        self.verified: list[str] = []
         self.evidence: list[str] = []
         self.conflicts: list[Conflict] = []
         # 送り直しで外した操作(確かめた記録と、見直した印)
@@ -334,9 +336,13 @@ class Applier:
             raise Conflict("text", path)
         for name, key in LIST_FIELDS.items():
             doc.set(key, merge_list(base[name], current[name], mine[name]) or None)
-        doc.set(X_VALID_DAYS, merged["valid_days"])
         changed = [name for name in (*TEXT_FIELDS, "text") if merged[name] != current[name]]
         relinked = changed == ["text"] and pages.only_links_fixed(current["text"], merged["text"], path, self._reached)
+        expired, before = not self._in_term(doc) and pages.expected_status(doc, self.config)[0] == "stable", doc.get(X_VALID_DAYS)
+        doc.set(X_VALID_DAYS, merged["valid_days"])
+        if expired and (relinked or not changed) and self._in_term(doc):  # 確かめ直しも審査も無しに、確定へ戻る道になる
+            doc.set(X_VALID_DAYS, before)
+            self.outcome.notes.append(f"{short(path)}: 要再確認のページは、日数を延ばしただけでは確定に戻さないので、日数は元のままにした。確かめ直して verify する。日数は、その後に変える")
         if relinked:
             self.outcome.relinked.append(path)
         elif changed:
@@ -353,6 +359,11 @@ class Applier:
                 doc.set(X_CREATED, format_time(self.now)[:10])
         doc.body = merged["text"]
         self._finish(path, doc, base)
+
+    def _in_term(self, doc: Doc) -> bool:
+        """確定していて、期限内か。"""
+        status, stale_after = pages.expected_status(doc, self.config)
+        return status == "stable" and not pages.is_stale(stale_after, self.now)
 
     def _new_page(self, op: dict) -> None:
         fields = op["fields"]
@@ -378,23 +389,26 @@ class Applier:
                 "今の文章を書いた本人なので、確かめた記録は足さない(見直しの作業なら、代わりに seen を渡す)"
             self.outcome.notes.append(f"{short(path)}: {why}")
             return
-        status, stale_after = pages.expected_status(doc, self.config)
-        auto = bool(self.change.get("auto"))
-        if auto and status != "stable":
+        auto, settled = bool(self.change.get("auto")), self._in_term(doc)
+        if auto and pages.expected_status(doc, self.config)[0] != "stable":
             self.outcome.notes.append(f"{short(path)}: 自動の見直しなので、下書きは確定にしない。確かめた記録は足さない(人がいる作業で確かめたときに足す)")
+            return
+        if auto and not settled and pages.within(pages.auto_until(doc, self.config), self.now):
+            self.outcome.notes.append(f"{short(path)}: 自動の見直しの分は、もう 1 人分として数えてあるので、足さない。期限は、人がいる作業で確かめると延びる")
             return
         last = max(pages.counted(doc, self.config, auto=True), default=None)
         happened = doc.get(X_RECHECK_WHEN) and last and at - last >= pages.ANOTHER_WORK  # きっかけの出来事が起きて、期限の前に確かめ直した分
-        settled = status == "stable" and not pages.is_stale(stale_after, self.now)
         if settled and not happened:
             self.outcome.notes.append(f"{short(path)}: すでに確定していて期限内なので、足さない")
             return
         event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {}), **({X_AUTO: True} if auto else {})}
         doc.set("verified", [*list_of(doc.get("verified")), event])
         self._finish(path, doc)
-        status, stale_after = pages.expected_status(doc, self.config)
-        if not settled and status == "stable" and not pages.is_stale(stale_after, self.now):
+        self.outcome.verified.append(path)
+        if not settled and self._in_term(doc):
             self.outcome.settled.append(path)
+        elif auto and not settled:
+            self.outcome.notes.append(f"{short(path)}: 確かめた記録を足した。ただし、自動の見直しの分は 1 人分なので、期限は、残りの人が確かめると延びる")
 
     def _move(self, op: dict) -> None:
         path, target = op["path"], op["to"]
