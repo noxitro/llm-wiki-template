@@ -225,6 +225,22 @@ class GateTest(WikiTest):
         reply = a.save(evidence(), near)
         self.assertState(a.save(page("common/build/foo-two", title="foo のリンクで止まる", body=None, different_from="common/build/foo"), draft=reply.id), "review")
 
+    def test_a_tag_spelled_in_another_way(self) -> None:
+        """使われているタグと表記だけが違えば、1 度だけ知らせる。近いだけの新しいタグは止めない。"""
+        a = self.world.pc("alice")
+        a.write(evidence(), page(tags="github-action, testing"))
+        self.assertIn("使われているタグ(表記をそろえるための一覧): github-action(1), testing(1)", a.wiki("guide", "ingest", "--part", "2") + a.wiki("guide", "ingest"))
+        other = dict(title="pytest の設定が読まれない", keywords="conftest")
+        reply = self.assertState(a.save(evidence(), page("common/py/conf", tags="githubactions, pytest", **other)), "errors")
+        self.assertIn("タグ `githubactions` は、使われている `github-action`(1) と、表記だけが違う", reply)
+        self.assertNotIn("`pytest`", reply)
+        self.assertState(a.approve(a.save(page("common/py/conf", body=None, tags="github-action, pytest", **other), draft=reply.id)), "published")
+        self.assertEqual(self.world.doc("common/py/conf").get("tags"), ["github-action", "pytest"])
+        # 別のものなら、そのまま渡し直せば通る
+        again = page("common/py/other", title="別の道具の話", keywords="zzz", tags="testings")
+        reply = self.assertState(a.save(evidence(), again), "errors")
+        self.assertState(a.save(again, draft=reply.id), "review")
+
     def test_items_of_a_page_sent_one_by_one(self) -> None:
         """直しを何度かに分けて渡しても、前に渡した項目が黙って消えない。"""
         a = self.world.pc("alice")

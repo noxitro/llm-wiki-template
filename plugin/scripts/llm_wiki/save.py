@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import pages
 from .apply import TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
-from .check import Refusal, check_local, repeats_folder, scope_problem
+from .check import Refusal, check_local, repeats_folder, scope_problem, tag_key
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, read_json,
                      resource_of, scope_of, short, some_of, work_mark, write_json)
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
@@ -24,7 +24,7 @@ from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import (Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, layers_of, left_on_pc, names_of, publish, read_base, refers, refresh_view, refused_hint,
                       settle, why_returned, withdraw)
 from .repo import Busy, GitError, Repo, Tree, Unreadable, is_page
-from .search import similar
+from .search import similar, used_tags
 from .session import Session
 
 # 点検や似たページで返し続けたときに、あきらめるまでの回数
@@ -660,8 +660,11 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
     if alike and later and not draft.data.get("unsure"):
         draft.data["unsure"] = "似たページに足すか、別のページにするか"
     unsure = "unsure" in draft.data
+    spelled = [] if unsure or review else _spelled(session, draft, change)
     if alike and not unsure:  # 迷った所の答えを待っているなら、似たページのことも一緒に聞く
-        return _again(draft, "similar", [*alike, f"読み比べても決められず、人にも聞けないなら: `save --id {draft.id} --later \"<迷った所>\"`", *kept])
+        return _again(draft, "similar", [*spelled, *alike, f"読み比べても決められず、人にも聞けないなら: `save --id {draft.id} --later \"<迷った所>\"`", *kept])
+    if spelled:
+        return _again(draft, "errors", [*spelled, *kept])
     if reason:  # 点検には通るので、このまま進めると、同じ中身を審査して、また断られる
         return _again(draft, "errors", [f"前に出せなかった理由: {reason}", "", "直した区切りだけを渡し直す(理由がもう当てはまらなければ、区切りを 1 つ、そのまま渡す)。", *kept])
     new = [op for op in change["ops"] if op["op"] == "page" and op["base"] is None and op["path"] in outcome.created]
@@ -784,6 +787,21 @@ def _similar(session: Session, draft: Draft, change: dict, outcome: Outcome) -> 
         # つながらない間も書ける。まだ取り込んでいないページと同じで、重なっていれば、見直しでまとめる
         session.notes.append(f"つながらないので、次のページとは、似ているかを比べていない: {some_of(sorted(absent))}")
     return lines
+
+
+def _spelled(session: Session, draft: Draft, change: dict) -> list[str]:
+    """使われているタグと、表記だけが違うタグ。別のものかもしれないので、1 度だけ知らせて、そのまま渡し直せば通す。"""
+    told, lines = draft.data.setdefault("spelled", []), []
+    with session.index() as index:
+        metas = index.all()
+    for op in change["ops"]:
+        used = used_tags(metas, (op["path"],)) if op["op"] == "page" and op["fields"].get("tags") else {}
+        for tag in op["fields"]["tags"] if used else []:
+            same = [t for t in used if tag_key(t) == tag_key(tag)]
+            if same and tag not in used and tag not in told:
+                told.append(tag)
+                lines.append(f"- page {short(op['path'])}: タグ `{tag}` は、使われている {'、'.join(f'`{t}`({used[t]})' for t in same)} と、表記だけが違う")
+    return ["使われているタグと、表記だけが違うタグがある。同じものなら、使われている表記にして、tags の行だけを渡し直す。別のものなら、その区切りを、そのまま渡し直す(次は知らせない)。", "", *lines, ""] if lines else []
 
 
 def _digest(change: dict, outcome: Outcome) -> str:
