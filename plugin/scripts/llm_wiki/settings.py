@@ -126,11 +126,13 @@ def handle(asked: dict) -> dict:
             raise WikiError("確定の条件を選んでください", state="errors")
         done = manage.init(repo, manage.open_latest(repo, person, notes), person, notes, confirm_by)
     elif do == "confirm":
+        manage.open_latest(repo, person, notes)  # 最初の中身がまだ手元にあれば、先に出す
         done = manage.change_rules(repo, person, WIKI_CONFIG, manage.config_text(text("confirm_by"), asked.get("min_verifications")), text("mark"))
     elif do == "policy":
         path, words = custom.policy_path(text("name")), asked.get("text")
         if not custom.scope_of_policy(path) or not isinstance(words, str):
             raise WikiError("方針を、scope の名前と文章(空なら消す)で渡す", state="errors")
+        manage.open_latest(repo, person, notes)
         done = manage.change_rules(repo, person, path, words, text("mark"))
     elif do == "scope":
         name, description = text("name"), text("description")
