@@ -388,7 +388,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
         *session.kinds(),
         f"- 確定になるのは: {CONFIRMED[config['confirm_by']]}",
-        f"- 使われているタグ: {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))[:60]) or 'まだ無い'}",
+        f"- 使われているタグ: {', '.join(f'{t}({n})' for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0]))[:200]) or 'まだ無い'}",
         f"- 上限: 1 回 {config['max_pages_per_save']} ページ、1 ページ {config['max_page_lines']} 行、title {TITLE_MAX} 文字、description {DESCRIPTION_MAX} 文字、タグ {config['max_tags']} 個、"
         f"keywords {config['max_keywords']} 個(1 つ {KEYWORD_MAX} 文字)、recheck_when {RECHECK_MAX} 文字、決着していない矛盾 {config['max_contradictions']} 件、根拠 1 件 {config['max_evidence_chars']} 文字、パスは {DEPTH_MAX} 段まで、ページと根拠の名前は 1 つ {config['max_name_length']} 文字",
         f"- 下書きの合い言葉: `{mark}`(1 行目は `===== <合い言葉> draft {ENCODING_CHECK}`)",

@@ -361,8 +361,9 @@ def find(index: Index, words: list[str], scope: str | None, config: dict, now: d
         if path not in hits:
             hits[path] = Hit(path, meta, now, via)
     limit = top or config["search_results"]
-    near = [h for h in hits.values() if h.scope in (COMMON, scope)] if scope else [h for h in hits.values() if h.scope == COMMON]
-    far = [h for h in hits.values() if h not in near]
+    mine = {COMMON, scope or COMMON}
+    near = [h for h in hits.values() if h.scope in mine]
+    far = [h for h in hits.values() if h.scope not in mine]
     # 上が埋まっていても、ほかの scope の当たりを少しは見せる
     kept = near[:max(limit - min(len(far), config["search_other_scopes"]), 1)]
     return kept + far[:limit - len(kept)], len(hits)

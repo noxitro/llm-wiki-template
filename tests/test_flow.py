@@ -71,20 +71,27 @@ class WriteTest(WikiTest):
         a.write(evidence(), page())
         b.save(evidence("again"), section("verify", "common/build/foo", base=b.base("common/build/foo"), evidence="again"))
         before = self.world.doc("common/build/foo")
-        self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="build, linker", keywords="LNK2019, LNK2001")), "published")
+        self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="msvc, linker", keywords="LNK2019, LNK2001")), "published")
         after = self.world.doc("common/build/foo")
-        self.assertEqual(after.get("tags"), ["build", "linker"])
+        self.assertEqual(after.get("tags"), ["msvc", "linker"])
         self.assertEqual([after.get(k) for k in ("status", "generated", "verified")], [before.get(k) for k in ("status", "generated", "verified")])
+
+    def test_a_tag_that_repeats_the_folder_is_dropped(self) -> None:
+        a = self.world.pc("alice")
+        a.write(evidence(), page(tags="build, Builds, common, msvc"))
+        self.assertEqual(self.world.doc("common/build/foo").get("tags"), ["msvc"])
+        self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="build")), "published")
+        self.assertIsNone(self.world.doc("common/build/foo").get("tags"))
 
     def test_saving_the_same_thing_makes_no_commit(self) -> None:
         a = self.world.pc("alice")
         a.write(evidence(), page())
         before = self.world.commits()
-        self.assertIn("何も出していない", self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="build")), "published"))
+        self.assertIn("何も出していない", self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="msvc")), "published"))
         self.assertEqual(self.world.commits(), before)
         # 頼まれたときに出す人でも、出すものが無いのに、ためたことにはしない
         m = self.world.pc("alice", submit="manual")
-        self.assertIn("何も出していない", self.assertState(m.save(page(base=m.base("common/build/foo"), body=None, tags="build")), "published"))
+        self.assertIn("何も出していない", self.assertState(m.save(page(base=m.base("common/build/foo"), body=None, tags="msvc")), "published"))
         self.assertEqual(m.outbox(), [])
 
     def test_records_of_other_tools_survive(self) -> None:
@@ -166,7 +173,7 @@ class GateTest(WikiTest):
         a = self.world.pc("alice")
         reply = self.assertState(a.save(evidence(), page(type="Note", tags="Build Tool")), "errors")
         self.assertIn("一覧に無い", reply)
-        self.assertState(a.save(page(body=None, type="Trap", tags="build"), draft=reply.id), "review")
+        self.assertState(a.save(page(body=None, type="Trap", tags="msvc"), draft=reply.id), "review")
 
     def test_an_unreadable_draft_keeps_what_was_received(self) -> None:
         a = self.world.pc("alice")
@@ -222,11 +229,11 @@ class GateTest(WikiTest):
         """直しを何度かに分けて渡しても、前に渡した項目が黙って消えない。"""
         a = self.world.pc("alice")
         a.write(evidence(), page())
-        reply = self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="build, new", type="Nothing")), "errors")
+        reply = self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="msvc, new", type="Nothing")), "errors")
         reply = a.save(section("page", "common/build/foo", type="Finding", description="新しい説明。"), draft=reply.id)
         self.assertState(a.approve(reply) if reply.state == "review" else reply, "published")
         doc = self.world.doc("common/build/foo")
-        self.assertEqual((doc.get("tags"), doc.get("description")), (["build", "new"], "新しい説明。"))
+        self.assertEqual((doc.get("tags"), doc.get("description")), (["msvc", "new"], "新しい説明。"))
 
     def test_review_is_bound_to_the_text(self) -> None:
         a = self.world.pc("alice")
@@ -279,7 +286,7 @@ class GateTest(WikiTest):
         a.write(evidence(), page())
         base, real = a.base("common/build/foo"), repo_module.file_lock
         with file_lock(a.repo.dir / "lock", 1), mock.patch.object(repo_module, "file_lock", lambda path, timeout: real(path, 0.2)):
-            reply = self.assertState(a.save(page(base=base, body=None, tags="build, linker")), "busy")
+            reply = self.assertState(a.save(page(base=base, body=None, tags="msvc, linker")), "busy")
             self.assertIn(f"`save --id {reply.id}` だけを", reply)
         self.assertState(a.save_again(reply.id), "published")
         self.assertEqual(list((a.repo.dir / "drafts").glob("*.json")), [])
@@ -662,6 +669,7 @@ class EncodingTest(unittest.TestCase):
         """文字コードの環境変数を外して、画面に出すものが PC の既定の文字コードにならないこと。"""
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
         with tempfile.TemporaryDirectory() as home:
+            (Path(home) / ".git").mkdir()  # 一時フォルダの上に、この PC の人の設定があっても、プロジェクトの設定として拾わない
             done = subprocess.run([sys.executable, str(SCRIPTS / "wiki.py"), "status"], cwd=home, env={**env, "LLM_WIKI_HOME": home}, stdin=subprocess.DEVNULL, capture_output=True)
         self.assertIn("まだ wiki を使う設定をしていない", done.stdout.decode("utf-8"))
 

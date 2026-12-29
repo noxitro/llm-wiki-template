@@ -401,6 +401,14 @@ class TreeTest(WikiTest):
         for more, count in (("", 1), ('x-llm-wiki-from: "foo SDK 3.2 の include/foo.h"\n', 0)):
             self.assertEqual(len(check.errors(check.check_evidence("wiki/raw/2026/12/22/log-1.md", f"---\n{head}{more}---\nx\n", CONFIG, self.now))), count)
 
+    def test_tags_already_in_the_wiki_only_warn(self) -> None:
+        """上限やフォルダと同じ名前の決まりが後から変わっても、前からあるページをエラーにしない。"""
+        self.world.seed({"wiki/raw/2026/12/22/log-1.md": "x", "wiki/common/build/a.md": text(tags="[build, a, b, c, d]"), "wiki/common/build/b.md": text(BODY.replace("# 題", "# 別"), tags="[msvc]", title="別")})
+        got = self.findings()
+        self.assertIn("エラー 0 件 / 警告 2 件", got)
+        self.assertIn("フォルダと同じ名前が付いている: build(1)", got)
+        self.assertIn("タグが多すぎる(4 個まで)", got)
+
     def test_whole_tree_rules(self) -> None:
         raw = {"wiki/raw/2026/12/22/log-1.md": "x", "wiki/raw/bad.md": "x"}
         self.world.seed({**raw, "wiki/common/a.md": text(tags="[builds]"), "wiki/common/b.md": text(), "wiki/common/A.md": text(), "why?.md": "x", "tool.py": "x", "wiki/common/x.txt": "x", "wiki/common/a\n# b.md": "x", "wiki/common/broken.md": "---\na: [\n---\n"})
