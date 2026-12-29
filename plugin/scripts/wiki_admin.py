@@ -405,7 +405,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--submit", default="", choices=["", *setup.SUBMITS], help="auto: 書き終わるたびに出す / manual: 頼んだときに出す")
     p.add_argument("--default", action="store_true", help="--wiki の wiki を、プロジェクトの設定が無い所で使う(既定にする)")
     p = add("settings", "人ごとの設定を見る・変える(書き方、PC 全体で使うか、フォルダごとの wiki)")
-    p.add_argument("--write", default="", choices=["", *setup.WRITES], help="新しいページの書き方。auto: 聞かずに書く / propose: 選んでもらってから書く / ask: 頼んだときだけ書く")
+    p.add_argument("--write", default="", choices=["", *setup.WRITES], help="新しいページの書き方。auto: 中身に迷った所だけ聞いて書く / propose: 選んでもらってから書く / ask: 頼んだときだけ書く")
     p.add_argument("--submit", default="", choices=["", *setup.SUBMITS], help="auto: 書き終わるたびに出す / manual: 頼んだときに出す")
     p.add_argument("--everywhere", default="", choices=["", "on", "off"], help="設定の無いフォルダでも、AI が自分から使うか")
     p.add_argument("--folder", default="", help="このフォルダ(下も含む)だけの設定にする。--wiki・--write・--off と一緒に使う")

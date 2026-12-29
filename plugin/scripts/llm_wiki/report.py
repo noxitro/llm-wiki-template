@@ -352,7 +352,9 @@ CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記�
 GUIDES = {"query": ("query",), "ingest": ("ingest", "schema"), "review": ("review",), "maintain": ("maintain", "ingest", "schema")}
 
 
-WRITES = {"auto": "人に聞かずに書く", "propose": "自分から聞かずに、下書きを `save` に渡す。新しいページがあれば、人に選んでもらうよう `state: ask` が返る", "ask": "頼まれたときだけ書く"}
+WRITES = {"auto": "自動。書いてよいかは聞かない。中身に迷った所だけを、下書きの前に聞く", "ask": "頼まれたときだけ書く",
+          "propose": "提案。新しいページは、先に聞かずに下書きを `save` に渡す。人に選んでもらうよう `state: ask` が返るので、中身に迷った所も、そこで一緒に聞く"}
+ASKED = "人に頼まれた。「頼まれて書くとき」の手順で進める"
 
 
 def guide(session: Session, name: str, asked: bool = False) -> str:
@@ -383,7 +385,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     scopes, mark = "、".join(f"`{s}/`" for s in allowed), new_mark()
     live = [
         "# 今の wiki", "",
-        *([f"- 書き方: {WRITES[session.write]}"] if name == "ingest" else []),
+        *([f"- 書き方: {ASKED if asked else WRITES[session.write]}"] if name == "ingest" else []),
         f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",
         *session.kinds(),

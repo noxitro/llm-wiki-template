@@ -160,7 +160,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--review", default="", help="審査に合格したときの合い言葉")
     p.add_argument("--reviewer", default="", help="審査した AI。<ハーネス>/<モデル>")
     p.add_argument("--pick", nargs="*", metavar="パス", help="人が選んだ新しいページ。選ばれなかった分は取り消す")
-    p.add_argument("--later", action="store_true", help="人が答えられないので、新しいページを候補として残す")
+    p.add_argument("--later", nargs="?", const="", metavar="迷った所", help="人が答えられないので、新しいページを候補として残す。中身に迷った所があれば、1 行で添える")
     p = add("packet", "審査する中身を読む")
     p.add_argument("id")
     p = add("discard", "書きかけの下書きを消す")

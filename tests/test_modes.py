@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import WikiTest, World, evidence, git, page, section, swapped
+from helpers import MARK, WikiTest, World, evidence, git, page, section, swapped
 from llm_wiki import common, settings
 from llm_wiki.repo import Busy, wiki_key
 
@@ -85,6 +85,43 @@ class WriteTest(WikiTest):
         for _ in range(2):  # 頼まれた印は、選んでもらうのをやめる印ではない
             self.assertState(self.a.wiki("save", "--id", reply.id, "--asked", stdin=""), "ask")
         self.assertState(self.a.wiki("save", "--id", reply.id, "--asked", "--pick", "common/build/foo", stdin=""), "review")
+
+    def test_doubts_are_kept_with_the_candidate_in_every_mode(self) -> None:
+        """人に聞けない所で迷ったら、書き方の設定がどれでも、黙ってやめずに候補に残し、次に人がいるときに一緒に聞く。"""
+        doubt = "範囲は foo だけか bar も入れるか"
+        for write, args in (("auto", ()), ("propose", ()), ("ask", ("--asked",))):
+            with self.subTest(write=write):
+                self.setting(write=write)
+                reply = self.assertState(self.a.save(evidence(), page(), args=(*args, "--later", doubt)), "later")
+                self.assertNotIn("wiki/common/build/foo.md", self.world.files())
+                self.assertIn(doubt, self.assertState(self.a.save_again(reply.id), "ask"))
+                self.a.wiki("discard", reply.id)
+        # 答えで変わった所は、選んだ印と一緒に渡せる(パスが変わっても)
+        self.setting(write="auto")
+        reply = self.a.save(evidence(), page(), args=("--later", doubt))
+        moved = self.a.save(f"===== {MARK} remove page common/build/foo", page("common/build/foo-and-bar"), draft=reply.id, args=("--pick", "common/build/foo-and-bar"))
+        self.assertState(self.a.approve(self.assertState(moved, "review")), "published")
+        self.assertIn("wiki/common/build/foo-and-bar.md", self.world.files())
+        self.assertNotIn("wiki/common/build/foo.md", self.world.files())
+
+    def test_a_doubtful_change_is_not_published(self) -> None:
+        self.setting(write="auto")
+        self.a.write(evidence(), page())
+        change = page(base=self.a.base("common/build/foo"), description="迷っている直し。", body=None)
+        self.assertIn("新しいページだけ", self.assertState(self.a.save(change, args=("--later",)), "errors"))
+        self.assertIn("見直しの下書き", self.assertState(self.a.save(change, args=("--later",), maintain=True), "errors"))
+        self.assertNotIn("迷っている直し", self.world.read("common/build/foo"))
+
+    def test_the_guide_says_how_to_start(self) -> None:
+        self.assertIn("- 書き方: 提案。", self.whole_guide())
+        self.assertIn("- 書き方: 人に頼まれた。", self.whole_guide("--asked"))
+
+    def whole_guide(self, *args: str) -> str:
+        text, part = self.a.wiki("guide", "ingest", *args), 1
+        while f"[{part}/" in text and f"--part {part + 1}" in text:
+            part += 1
+            text += self.a.wiki("guide", "ingest", *args, "--part", str(part))
+        return text
 
     def test_an_unfinished_page_is_asked_wherever_it_is_continued(self) -> None:
         wrong = self.assertState(self.a.save(evidence(), page(confidence="?")), "errors")

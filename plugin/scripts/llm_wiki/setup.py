@@ -18,9 +18,9 @@ PROJECT_FILE = ".llm-wiki.json"
 CLAUDE_GUIDE = ".claude/rules/llm-wiki.md"
 COPILOT_GUIDE = ".github/instructions/llm-wiki.instructions.md"
 SUBMITS = ("auto", "manual")
-# 新しいページを、いつ書くか。auto は聞かずに書く、propose は選んでもらってから書く、ask は頼まれたときだけ書く
+# 新しいページを、いつ書くか。auto は書いてよいかを聞かずに書く、propose は選んでもらってから書く、ask は頼まれたときだけ書く
 WRITES = ("auto", "propose", "ask")
-WRITE_NAMES = {"auto": "自動(聞かずに書く)", "propose": "提案(新しいページは、選んでもらってから書く)", "ask": "頼んだときだけ"}
+WRITE_NAMES = {"auto": "自動(中身に迷った所だけ聞く)", "propose": "提案(新しいページは、選んでもらってから書く)", "ask": "頼んだときだけ"}
 FOLDERS_MAX = 200
 URL_MAX = 300
 
@@ -37,7 +37,7 @@ GUIDE = """\
 
 IN_PROJECT = "このプロジェクトは、裏取りできた知見を溜める LLM Wiki を使う{scope}。"
 ON_PC = "この PC では、どのフォルダの作業でも、裏取りできた知見を溜める LLM Wiki を使う。プロジェクトに LLM Wiki の案内が別にあれば、そちらに従う。`state: off` が返ったフォルダでは、何も言わずに、この wiki を使わないで続ける。"
-HOW_TO_WRITE = "人に聞くか、聞かずに書くかは、人の設定で決まっていて、スキルの返事に出る。"
+HOW_TO_WRITE = "書いてよいかを人に聞くかは、人の設定で決まっていて、スキルの返事に出る。中身で迷ったら、黙ってやめず、スキルの決まりのとおりに人に聞く。"
 
 
 def _guides(where: str) -> dict[str, str]:
