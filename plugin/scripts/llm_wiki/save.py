@@ -621,11 +621,12 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
     cannot = f"- 質問を閉じられたら: 前にも {draft.data['closed']} 回、答えをもらえなかったので、要らないものとして `discard {draft.id}` で消し、消したことを 1 行で伝える" if draft.data.get("closed", 0) >= 2 else \
         f"- 人が答えられないなら(自動の実行、選択肢を出すツールが無い、質問を閉じられた): `save --id {draft.id} --later \"<迷った所>\"`(中身に迷った所が無ければ、`--later` だけにする)"
     doubt = [*_doubt(draft), "", *alike] if unsure else []
+    how = f"- 場所を変えるなら、`remove page <前のパス>` と、新しいパスの `page`(項目と本文の全部)を渡す。{_next_mark()}"
     if not new:
         return Reply("ask", [
             f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}", "", *doubt,
             f"- 答えをもらったら: 答えに合わせて直した区切りを、`save --id {draft.id} --answered` で渡す(直す所が無ければ、何も渡さずに動かす)",
-            f"- 要らないと言われたら: `discard {draft.id}`", cannot, *_written(draft)], draft)
+            f"- 要らないと言われたら: `discard {draft.id}`", cannot, how, *_written(draft)], draft)
     one = len(new) == 1
     return Reply("ask", [
         f"この新しいページは、人に選んでもらってから書く。{CHOOSE}",
@@ -633,7 +634,7 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
         *(f"- {short(op['path'])}: {op['fields']['title']} — {op['fields']['description']}" for op in new), "", *doubt,
         "- 中身に迷う所があれば(決まりの「迷ったとき」)、別の質問として一緒に聞く。答えで変わる所は、下の `--pick` のコマンドに、直した区切りを付けて渡す(パスが変わるなら、新しいパスを選ぶ)",
         f"- 選ばれたら: `save --id {draft.id} --pick <選ばれたパス> ...`(選ばれなかった分は取り消される)",
-        f"- どれも選ばれなかったら: `save --id {draft.id} --pick`(パスは書かない。今あるページの直しがあれば、それだけを進める)", cannot, *(_written(draft) if unsure or draft.reading else [])], draft)
+        f"- どれも選ばれなかったら: `save --id {draft.id} --pick`(パスは書かない。今あるページの直しがあれば、それだけを進める)", cannot, how, *(_written(draft) if unsure or draft.reading else [])], draft)
 
 
 def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str, reviewer: str, later: bool = False) -> Reply:

@@ -118,7 +118,7 @@ class DoubtTest(ProposeCase):
         self.setting(write="auto")
         reply = self.assertState(self.a.save(*near, args=("--later", "足すか分けるか")), "later")
         asked = self.assertState(self.a.save_again(reply.id), "ask")
-        for text in ("足すか分けるか", "似たページがある", "different_from"):
+        for text in ("足すか分けるか", "似たページがある", "different_from", "次に渡す下書きの合い言葉"):
             self.assertIn(text, asked)
         self.assertState(self.a.wiki("save", "--id", reply.id, "--answered", stdin=""), "similar")  # 答えに合わせて直すまでは、進まない
         self.assertState(self.a.save(page("common/build/foo2", different_from="common/build/foo"), draft=reply.id), "review")
