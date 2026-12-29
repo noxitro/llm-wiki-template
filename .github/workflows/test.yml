@@ -24,3 +24,39 @@ jobs:
       - run: python tests/run.py
         env:
           TEST_PART: ${{ matrix.part }}
+
+  version: # plugin/ を変えたのに版が同じだと、入れてある人に届かない
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # 合わせた後のコミットと、その 1 つ目の親(取り込む先)
+      - run: |
+          python3 - <<'EOF'
+          import json, subprocess, sys
+
+          def git(*args):
+              return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+          FILES = ("plugin/.claude-plugin/plugin.json", "plugin/plugin.json")
+          if not git("diff", "--name-only", "HEAD^1", "HEAD", "--", "plugin").strip():
+              sys.exit(0)
+          for path in FILES:
+              old, new = (json.loads(git("show", f"{at}:{path}"))["version"] for at in ("HEAD^1", "HEAD"))
+              if tuple(map(int, new.split("."))) <= tuple(map(int, old.split("."))):
+                  sys.exit(f"{path} の version を上げる(今の main は {old}、この変更は {new})")
+              print(f"{path}: {old} → {new}")
+          EOF
+
+  passed: # マージの条件にするのは、これ 1 つ(組み合わせを変えても、リポジトリの設定を直さなくてよい)
+    if: always()
+    needs: [test, version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$TESTS" = success && { test "$VERSION" = success || test "$VERSION" = skipped; }
+        env:
+          TESTS: ${{ needs.test.result }}
+          VERSION: ${{ needs.version.result }}
