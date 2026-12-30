@@ -52,6 +52,8 @@ WITH_BODY = ("evidence", "page")
 KIND_LIST = "|".join(KEYS)
 # AI が下書きを置くフォルダ(ホームから)。スキルの allowed-tools は、ここにだけ、確認なしで書かせる
 INBOX = ".llm-wiki/inbox"
+# そこに置かせるファイルの名前(書いている途中で止まると、後ろに何か付いたものが残ることがある)
+PLACED_RE = re.compile(r"wiki-[0-9a-f]{8}\.txt")
 # 渡されずに残った下書きを、消すまでの秒数
 LEFT_SECONDS = 86400
 
@@ -61,8 +63,8 @@ def new_mark() -> str:
     return secrets.token_hex(4)
 
 
-def place_for(mark: str) -> str:
-    """この合い言葉の下書きを置くファイル。標準入力で渡すハーネスでは空。
+def place_for(name: str) -> str:
+    """下書きを置くファイル。標準入力で渡すハーネスでは空。name は、初めて渡すときは合い言葉、続きと直しは下書きの番号(not_passed で、渡し忘れが分かる)。
 
     Claude Code は、標準入力(ヒアドキュメント)の中身によっては(JSON やコードの、波かっこの中の引用符。全角の空白など)、許可してあるコマンドでも断る。ファイルを書くツールなら、写したまま渡せる。
     Copilot は、標準入力の JSON やコードを断らない。作業フォルダの外に書くと、確認が出る。
@@ -78,9 +80,19 @@ def place_for(mark: str) -> str:
     for left in rows:
         with suppress(OSError):  # ほかのセッションが、先に消すことがある
             # 人が置いたものは消さない(ほかの所から移したファイルは、置いた直後でも日付が古い)
-            if left.name.startswith("wiki-") and time.time() - left.stat().st_mtime > LEFT_SECONDS:
+            if PLACED_RE.match(left.name) and time.time() - left.stat().st_mtime > LEFT_SECONDS:
                 left.unlink()
-    return (box / f"wiki-{mark}.txt").as_posix()
+    return (box / f"wiki-{name}.txt").as_posix()
+
+
+def not_passed(draft_id: str) -> str:
+    """この下書きの続きか直しが、置いたままで、まだ渡されていなければ、そのファイル。中身を空にしたものは、要らなくなったものとして消す。"""
+    file = home() / INBOX / f"wiki-{draft_id}.txt"
+    with suppress(OSError):
+        if file.read_bytes().strip():
+            return file.as_posix()
+        clear(file)
+    return ""
 
 
 def clear(file: Path) -> None:

@@ -510,9 +510,7 @@ const char* const keys[] = {"a", "b"};
     def put(self, reply: str, *sections: str, end: str = "end") -> Path:
         """返事に出たファイルに、一緒に出た合い言葉で、下書きを置く。"""
         self.assertEqual(len(places := re.findall(r"置くファイル: `([^`]+)`", reply)), 1, reply)
-        path = Path(places[0])
-        mark = path.stem.removeprefix("wiki-")
-        self.assertRegex(reply, f"合い言葉: `?{mark}")
+        path, mark = Path(places[0]), re.search(r"合い言葉: `?([0-9a-f]{8})", reply).group(1)
         self.assertEqual((path.parent, path.exists()), (self.box, False))
         path.write_text("\n".join([f"===== {MARK} draft あ", *sections, f"===== {MARK} {end}"]).replace(MARK, mark), encoding="utf-8")
         return path
@@ -538,14 +536,27 @@ const char* const keys[] = {"a", "b"};
         self.assertRegex(reply, "置くファイル.*`--file`")  # 審査で落ちたときの分
         self.assertEqual(self.left(), [])
 
-    def test_a_fix_that_was_only_placed_is_not_taken_as_passed(self) -> None:
-        """`--file` を付け忘れても、前の文章のまま審査に回ることに気付ける。"""
+    def test_a_fix_that_was_only_placed_stops_the_command(self) -> None:
+        """`--file` を付け忘れたまま進むと、直す前の文章が公開される。"""
         reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page())), "review")
-        self.assertNotIn("新しく渡された区切りは無い", reply)
+        path = self.put(reply, page(body="**要点**: やめた直し。[^log]"))
+        self.assertIn(path.as_posix(), self.assertState(self.a.save_again(reply.id), "errors"))
+        path.write_text("\n", encoding="utf-8")  # 要らなくなった
+        reply = self.assertState(self.a.save_again(reply.id), "review")
+        self.assertEqual(self.left(), [])
         path = self.put(reply, page(body="**要点**: 直した文。[^log]"))
-        self.assertIn("新しく渡された区切りは無い", self.assertState(self.a.save_again(reply.id), "review"))
+        self.assertRegex(self.assertState(self.a.approve(reply), "errors"), "`--review` の代わりに `--file`")  # 直す前の文章に、合格が出た
         self.assertState(self.a.approve(self.pass_on(path, "--id", reply.id)), "published")
         self.assertIn("直した文", self.world.read("common/build/foo"))
+
+    def test_an_answer_that_was_only_placed_stops_the_command(self) -> None:
+        """人が残すと答えたページを、「使わない」にしない。"""
+        self.a.write(evidence(), page())
+        close = section("close", "common/build/foo", base=self.a.base("common/build/foo"), why="もう使わない製品になった。")
+        reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), close)), "ask")
+        path = self.put(reply, f"===== {MARK} remove close common/build/foo")
+        self.assertIn(path.as_posix(), self.assertState(self.a.wiki("save", "--id", reply.id, "--answered"), "errors"))
+        self.assertEqual((self.world.doc("common/build/foo").get("status"), self.left()), ("draft", [path.name]))
 
     def test_code_stays_as_it_was_when_an_old_page_is_mended(self) -> None:
         """見直しで、読んだ本文の文章だけを直して渡す。"""
@@ -596,6 +607,8 @@ const char* const keys[] = {"a", "b"};
         path = self.put(reply, page(body=None), *(f"項目でない行 {i} {'あ' * 40}" for i in range(100)))
         self.assertIn("同じコマンド に `--part 2`", self.assertState(self.pass_on(path, "--id", reply.id), "errors"))
         self.assertIn("項目でない行 99", self.pass_on(path, "--id", reply.id, "--part", "2"))
+        kept = json.loads((self.a.repo.dir / "drafts" / f"{reply.id}.json").read_text(encoding="utf-8"))
+        self.assertEqual(kept["tries"], 1)  # 続きを読んだだけの分は、直した回数に入れない
 
     def test_a_refused_command_leaves_the_file(self) -> None:
         """受け取らずに止まったら、引数だけを直して、同じファイルを渡せる。"""
@@ -613,12 +626,14 @@ const char* const keys[] = {"a", "b"};
         self.assertFalse(self.box.exists())
 
     def test_what_was_never_passed_goes_away(self) -> None:
-        old, fresh, other = self.put(self.a.guide("ingest"), evidence()), self.put(self.a.guide("ingest"), evidence()), self.box / "paper.pdf"
-        other.write_bytes(b"%PDF")  # 人が、ほかの所から移した、日付の古いもの
-        for path in (old, other):
+        old, fresh = self.put(self.a.guide("ingest"), evidence()), self.put(self.a.guide("ingest"), evidence())
+        others = [self.box / name for name in ("paper.pdf", "wiki-20261231.md", "wiki-notes.txt")]  # 人が、ほかの所から移した、日付の古いもの
+        for path in others:
+            path.write_text("x", encoding="utf-8")
+        for path in (old, *others):
             os.utime(path, (time.time() - draft.LEFT_SECONDS - 60,) * 2)
         self.a.guide("ingest")
-        self.assertEqual(self.left(), sorted([fresh.name, other.name]))
+        self.assertEqual(self.left(), sorted(p.name for p in (fresh, *others)))
 
     def test_without_the_folder_it_goes_by_the_standard_input(self) -> None:
         self.box.parent.mkdir(exist_ok=True)
