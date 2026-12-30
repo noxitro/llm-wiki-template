@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import re
 import unittest
+from typing import Callable
+from unittest import mock
 
-from helpers import BY, WikiTest, evidence, git, page, section
+from helpers import BY, Reply, WikiTest, evidence, git, page, section
 from test_check import FAKE_KEY
+from llm_wiki import check
 from llm_wiki.apply import Outcome
 from llm_wiki.publish import _still, message, places
 
@@ -25,6 +28,12 @@ class MessageCase(WikiTest):
 
     def stem(self, name: str = FOO) -> str:
         return self.world.doc(name).get("sources")[0]["id"]
+
+    def ask(self, text: str) -> None:
+        """人が見ていない見直しで、ページに質問を残す。"""
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+        self.assertState(self.a.save(section("question", FOO, base=self.a.base(FOO), text=text), maintain=True), "published")
+        self.a.env = {}
 
 
 class PageTest(MessageCase):
@@ -69,8 +78,7 @@ class PageTest(MessageCase):
 
     def test_a_question_for_a_person(self) -> None:
         self.a.write(evidence(), page())
-        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
-        self.assertState(self.a.save(section("question", FOO, base=self.a.base(FOO), text="甲と乙の、どちらを残すか"), maintain=True), "published")
+        self.ask("甲と乙の、どちらを残すか")
         self.assertNote(f"wiki: 人に聞くことを残す「{TITLE}」", "", "甲と乙の、どちらを残すか", "", f"- 人に聞くことを残す: {FOO}")
 
     def test_several_pages_at_once(self) -> None:
@@ -98,6 +106,16 @@ class LeftOutTest(MessageCase):
         super().setUp()
         self.a.write(evidence(), page())
 
+    def later(self, send: Callable[[], Reply], meanwhile: Callable[[], Reply]) -> None:
+        """alice が出す分(send)がつながらずに残り、ほかの人の分(meanwhile)が先に入って、後で送り直される。"""
+        gone = self.world.dir / "gone"
+        self.world.remote.rename(gone)
+        self.assertState(send(), "pending")
+        gone.rename(self.world.remote)
+        self.assertState(meanwhile(), "published")
+        self.a.repo.update_state(retry_after=0)
+        self.a.wiki("search", "x")
+
     def test_a_check_that_did_not_count(self) -> None:
         """数えなかった確かめた記録は、したことにも、根拠にも書かない。その根拠は置かれず、点検も通っていない。"""
         self.assertState(self.b.verify(FOO), "published")
@@ -119,14 +137,42 @@ class LeftOutTest(MessageCase):
         def close(pc, *names: str) -> str:
             return self.assertState(pc.save(*(section("close", name, base=pc.base(name), why=f"{name} の理由") for name in names)), "ask").id
         self.a.write(evidence("two"), page("common/two", body="**要点**: 影。[^two]", **SHADOW))
-        both, gone = close(self.a, FOO, "common/two"), self.world.dir / "gone"
-        self.world.remote.rename(gone)
-        self.assertState(self.a.wiki("save", "--id", both, "--answered", stdin=""), "pending")
-        gone.rename(self.world.remote)
-        self.assertState(self.b.wiki("save", "--id", close(self.b, FOO), "--answered", stdin=""), "published")
-        self.a.repo.update_state(retry_after=0)
-        self.a.wiki("search", "x")
+        both = close(self.a, FOO, "common/two")
+        self.later(lambda: self.a.wiki("save", "--id", both, "--answered", stdin=""), lambda: self.b.wiki("save", "--id", close(self.b, FOO), "--answered", stdin=""))
         self.assertNote("wiki: 使わないことにする「影がちらつく」", "", "common/two の理由", "", "- 使わないことにする: common/two")
+
+    def test_the_place_it_went_to(self) -> None:
+        """待つ間に相手のページが動いていたら、頼まれた場所ではなく、実際に入った場所を書く。"""
+        def later(reply: Reply, name: str, to: str) -> None:
+            token = self.a.review(reply)
+            self.later(lambda: self.a.approve(reply, token), lambda: self.b.save(section("move", name, base=self.b.base(name), to=to)))
+        self.b.write(evidence("two"), page("common/two", body="**要点**: 影。[^two]", **SHADOW))
+        later(self.a.save(evidence("more", title="影を見直した出力"), section("verify", "common/two", base=self.a.base("common/two"), evidence="more")), "common/two", "render/two")
+        self.assertNote("wiki: 根拠だけを残す「影がちらつく」", "", "- 根拠だけを残す: render/two", "  根拠: 影を見直した出力", "", "今のページに合わず、入れなかった操作: 確かめる common/two")
+        later(self.a.save(section("retire", "render/two", base=self.a.base("render/two"), to=FOO, to_base=self.a.base(FOO))), FOO, "common/build/bar")
+        self.assertNote("wiki: まとめる「影がちらつく」", "", "- まとめる: render/two → common/build/bar")
+
+    def test_a_question_that_was_answered(self) -> None:
+        """ふだんの作業の seen は、答えの済んだ質問を外すだけ。見直したとは書かない。"""
+        self.ask("甲と乙の、どちらを残すか")
+        self.assertState(self.a.save(section("seen", FOO, base=self.a.base(FOO))), "published")
+        self.assertNote(f"wiki: 答えの済んだ質問を外す「{TITLE}」", "", "甲と乙の、どちらを残すか", "", f"- 答えの済んだ質問を外す: {FOO}")
+        # 外す質問が無ければ、手で直したページの書き方をそろえるだけのコミットも作らない
+        self.world.seed({f"wiki/{FOO}.md": self.world.read(FOO).replace(f'title: "{TITLE}"', f"title: {TITLE}")})
+        before = self.world.commits()
+        self.assertIn("質問は付いていない", self.a.save(section("seen", FOO, base=self.a.base(FOO))))
+        self.assertEqual(self.world.commits(), before)
+
+    def test_a_status_put_right(self) -> None:
+        """この wiki が知らない status を、記録から決め直しただけの直し。"""
+        def put_right() -> Reply:
+            self.world.seed({f"wiki/{FOO}.md": re.sub(r"(?m)^status: .*$", 'status: "on-hold"', self.world.read(FOO))})
+            return self.a.save(section("page", FOO, base=self.a.base(FOO), tags="msvc", why="だれも見ない理由。"))
+        self.assertState(put_right(), "published")
+        self.assertNote(f"wiki: 状態を決め直す「{TITLE}」", "", f"- 状態を決め直す: {FOO}")
+        self.assertState(self.b.verify(FOO), "published")
+        self.assertState(self.a.approve(put_right()), "published")
+        self.assertNote(f"wiki: 状態を決め直して、確定にする「{TITLE}」", "", f"- 状態を決め直して、確定にする: {FOO}")
 
     def test_a_question_that_was_not_put(self) -> None:
         """前の質問が残っていれば、新しい質問はページに入らず、見直した印だけが付く。"""
@@ -162,14 +208,24 @@ class OwnTest(MessageCase):
         self.assertNote("wiki: scope gpu を開ける")
 
     def test_what_a_scope_is_for_is_checked(self) -> None:
-        """説明は、`wiki/index.md` にも、コミットの文にも残る。"""
+        """説明は、`wiki/index.md` にも、コミットの文にも残る。どこから足しても、同じ確かめをする。"""
         before, add = self.world.commits(), ("add-scope", "gpu", "--description")
-        for text, told in ((f"鍵は {FAKE_KEY}", "AWS のアクセスキー"), ("taro@example.co.jp が見る", "メールアドレス")):
+        for text, told in ((f"鍵は {FAKE_KEY}", "AWS のアクセスキー"), ("taro@example.co.jp が見る", "メールアドレス"), ("", "1〜200 文字"), (" ", "1〜200 文字"), ("あ" * 201, "1〜200 文字")):
             for name, got in (("試し", self.a.admin(*add, text)), ("コマンド", self.a.admin(*add, text, "--yes")), ("画面", self.a.screen(do="scope", wiki=self.world.url, name="gpu", description=text))):
-                with self.subTest(told=told, name=name):
+                with self.subTest(text=text[:10], name=name):
                     self.assertIn(told, self.assertState(got, "errors"))
-                    self.assertNotIn(text, got)
+                    self.assertNotRegex(got, f"{FAKE_KEY}|taro@")
         self.assertEqual(self.world.commits(), before)
+
+    def test_ones_own_name_can_be_written(self) -> None:
+        """PC のユーザー名が GitHub の名前と同じ人は、ページの文章と同じように、自分のリポジトリのことを書ける。"""
+        text = "https://gitlab.com/alice/app の話"
+        with mock.patch.object(check, "local_names", return_value=["alice"]):
+            for args, head in ((("add-scope", "gpu", "--description"), "wiki: scope gpu を足す"), (("close-scope", "gpu", "--why"), "wiki: scope gpu を閉じる")):
+                with self.subTest(head=head):
+                    self.assertIn("この PC のユーザー名", self.assertState(self.b.admin(*args, text, "--yes"), "errors"))
+                    self.a.admin(*args, text, "--yes")
+                    self.assertNote(head, "", text)
 
     def test_what_is_erased_is_not_named(self) -> None:
         """消すものの題名は、履歴に写さない。"""
@@ -187,7 +243,7 @@ class OwnTest(MessageCase):
         for text in (None, "---\ntitle: [\n---\n", "本文だけ"):
             with self.subTest(text=text):
                 outcome, op = Outcome(), {"op": "seen", "path": "wiki/common/one.md"}
-                outcome.did = [("seen", op)]
+                outcome.did = [{**op, "did": "seen"}]
                 told = message({"id": "1", "by": BY, "ops": [op]}, outcome, Pages({op["path"]: text}))
                 self.assertEqual(told.split("\n\nWiki-Change: ")[0], "wiki: 見直す「common/one」\n\n- 見直す: common/one")
 
@@ -227,6 +283,15 @@ class WhyTest(MessageCase):
         self.assertState(self.a.approve(again), "published")
         self.assertNote(f"wiki: 直す「{TITLE}」", "", "別の理由。", "", f"- 直す: {FOO}")
 
+    def test_a_reason_that_is_not_kept(self) -> None:
+        """リンクだけの直しに付いた理由は、どこにも残らないので、審査役にも見せない。"""
+        self.a.write(evidence(), page("common/gone", title="音が途切れる", keywords="gone"))
+        self.a.write(page(base=self.a.base(FOO), body=f"**要点**: [前](/common/gone.md) を見る。[^{self.stem()}]", why=WHY))
+        self.a.admin("purge", "common/gone", "--yes")
+        shown = self.a.wiki("packet", self.a.save(evidence("two"), page("common/two", body="**要点**: 影。[^two]", **SHADOW), section("page", FOO, base=self.a.base(FOO), why="リンクを外した。") + f"\n---\n**要点**: 前 を見る。[^{self.stem()}]").id)
+        self.assertIn("行き先の無くなったリンクだけを直し", shown)
+        self.assertNotIn("リンクを外した。", shown)
+
     def test_it_does_not_pass_for_a_place(self) -> None:
         """理由が、場所の行と同じ形で始まっていても、`history` は、場所と読まない。"""
         self.a.approve(self.edit(description="直した説明。", why="- 版: 3.3 では要らないと分かった。"))
@@ -264,13 +329,15 @@ class StillTest(unittest.TestCase):
         for text, expected in (("!12 で直った", "! 12 で直った"), ("acme/app!34 で直り、acme/app#56 で戻った", "acme/app! 34 で直り、acme/app# 56 で戻った"), ("&12 の分", "& 12 の分"), ("acme&amp;34", "acme&amp; 34"), ("[epic:12]", "[epic: 12]"),
                                ("https://gitlab.com/groups/acme/-/epics/12", "https://gitlab.com/groups/acme/-/epics/ 12"), ("acme/app@1a2b3c4 で直った", "acme/app@ 1a2b3c4 で直った"),
                                ("https://gitlab.com/acme/app/-/commit/1a2b3c4d", "https://gitlab.com/acme/app/-/commit/ 1a2b3c4d"), ("https://git.example.com/acme/app/commit/1a2b3c4dの直し", "https://git.example.com/acme/app/commit/ 1a2b3c4dの直し"),
-                               (f"acme/app@{'1a2b3c4d' * 8}", f"acme/app@ {'1a2b3c4d' * 8}")):
+                               (f"acme/app@{'1a2b3c4d' * 8}", f"acme/app@ {'1a2b3c4d' * 8}"),
+                               ("手順(https://docs.example.com/a)のとおり、acme/app@1a2b3c4とhttps://gitlab.com/acme/lib/-/commit/5e6f7a8bで直った", "手順(https://docs.example.com/a)のとおり、acme/app@ 1a2b3c4とhttps://gitlab.com/acme/lib/-/commit/ 5e6f7a8bで直った")):
             with self.subTest(text=text):
                 self.assertEqual(_still(text), expected)
 
     def test_the_rest_stays(self) -> None:
         for text in ("LNK2019", "#include <foo.h>", "C# と F#", "`a[skip]`", "[foo bar]", "[no cisco]", "RGH-12", "OpenGL-4", "GL_TEXTURE_2D", "issues/x", "[issue]", "見出し # 1", "Fixes # 12", "[issue: 12]", "[ skip ci ]", "a != 1", "止まる!", "a && b", "R&D", "epics/x",
-                     "foo@1.2.3", "@decade-ui", "1a2b3c4 で直った", "https://github.com/acme/app/commit/1a2b3c4"):
+                     "foo@1.2.3", "@decade-ui", "1a2b3c4 で直った", "https://github.com/acme/app/commit/1a2b3c4", "手順(https://docs.example.com/a)とhttps://github.com/acme/app/commit/1a2b3c4で直った",
+                     "build.cmd > log.txt 2>&1", "echo x 1>&2", "exec 3<&4", "(?!0)", "#000"):
             with self.subTest(text=text):
                 self.assertEqual(_still(text), text)
 

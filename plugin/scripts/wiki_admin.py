@@ -304,11 +304,11 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         return _own(args, repo, tree, person)
     if args.command == "add-scope":
         if not args.yes and not manage.scope_there(repo, tree, args.name):
-            return "\n".join([f"{url} に scope `{args.name}`({manage.scope_about(args.description)})を足す。この名前は、wiki を読める人全員に見える。", "", DRY])
+            return "\n".join([f"{url} に scope `{args.name}`({manage.scope_about(person, args.description)})を足す。この名前は、wiki を読める人全員に見える。", "", DRY])
         return f"wiki: {url}\n{manage.add_scope(repo, tree, person, notes, args.name, args.description)}"
     if args.command in ("close-scope", "open-scope"):
         why = one_line(args.why).strip() if args.command == "close-scope" else None
-        if args.yes or (there := manage.mark_there(tree, args.name, why)):
+        if args.yes or (there := manage.mark_there(tree, person, args.name, why)):
             return f"wiki: {url}\n{manage.mark_scope(repo, tree, person, notes, args.name, why) if args.yes else there}"
         count = sum(1 for p in tree.pages() if p.split("/")[1] == args.name)
         return "\n".join([f"{url} の scope `{args.name}` を、使わないことにする(理由: {why})。この scope の {count} ページが、検索・似たページ・見直しに出なくなり、新しいページを置けなくなる。ページは書き換えないので、`open-scope` で元に戻る。理由は、wiki を読める人全員に見える。" if why is not None
