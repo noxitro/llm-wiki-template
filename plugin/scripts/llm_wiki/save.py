@@ -299,12 +299,14 @@ class Builder:
         ends = {s.key: page_path(s.head["to"]) if s.kind == "move" else gone[s.name] for s in self.sections if s.kind in ("move", "retire") and s.head.get("to")}
         if closed := [s for s in self.sections if s.kind not in ("evidence", "close") and (s.name in closing or ends.get(s.key) in closing)]:
             return [f"{s.kind} {short(s.name)}: この下書きで「使わない」にするページ({short(s.name if s.name in closing else ends[s.key])})なので、一緒には渡せない。`remove {s.kind} {short(s.name)}` か `remove close …` で、どちらかを取り消す" for s in closed]
-        fresh = {s.name for s in self.sections if s.kind == "page" and not s.head.get("base") and s.name not in self.view}
+        bare = {s.name for s in self.sections if s.kind == "page" and not s.head.get("base")}
+        fresh = {name for name in bare if name not in self.view and not self._came_from(name)}
         selves = [name for name, kept in gone.items() if kept == name]
         if selves:  # 残すページなので、重なっている page を取り消させない
             return [f"retire {short(name)}: まとめ先が、このページ自身。`remove retire {short(name)}` で取り消す" for name in selves]
         return [*(f"{s.kind} {short(s.name)}: この下書きで廃止するページなので、要らない。`remove {s.kind} {short(s.name)}` で取り消す(残す事実は {short(gone[s.name])} に書く)"
                   for s in self.sections if s.kind in ("page", "verify", "seen", "question") and s.name in gone),
+                *(f"page {short(name)}: この下書きで {short(self._came_from(name))} から移すページなので、`base`(`show {short(self._came_from(name))}` の番号)が要る" for name in sorted(bare) if self._came_from(name)),
                 *(f"{s.kind} {short(s.name)}: この下書きで新しく書くページなので、まだ渡せない(`base` が無い)。`remove {s.kind} {short(s.name)}` で取り消し、公開された後に、show で読み直して渡す"
                   for s in self.sections if s.kind in ("verify", "seen", "question") and s.name in fresh),
                 *(f"retire {short(name)}: まとめ先の {short(kept)} も、この下書きで廃止する。`to` には、最後に残すページを書く" for name, kept in gone.items() if kept in gone)]
@@ -958,13 +960,13 @@ def _spelled(session: Session, draft: Draft, change: dict) -> list[str]:
     return ["使われているタグと、表記だけが違うタグがある。同じものなら、使われている表記にして、tags の行だけを渡し直す。別のものなら、その区切りを、そのまま渡し直す(次は知らせない)。", "", *lines, ""] if lines else []
 
 
-def _digest(change: dict) -> str:
-    """下書きの中身の指紋。当てた後の文章は、ほかの人の直しでも変わるので、別に比べる(publish.marks)。"""
+def _digest(change: dict, outcome: Outcome) -> str:
+    """下書きの中身と、審査役に見せる「人が答えた質問」の指紋。当てた後の文章は、ほかの人の直しでも変わるので、別に比べる(publish.marks)。"""
     parts: list = [[op["path"], op["fields"], op["text"], (op["base"] or {}).get("text")] for op in change["ops"] if op["op"] == "page"]
     parts += [[op["path"], op["to"], op["read"], op["to_read"]] for op in change["ops"] if op["op"] == "retire"]
     parts += [[op["path"], op["read"], [_name_of(i) for i in op["evidence"]]] for op in change["ops"] if op["op"] == "verify"]
     evidence = [[_name_of(pages.stem_of(e["path"])), e["title"], e["kind"], e["from"], e["url"], e["body"]] for e in change["evidence"]]
-    return hashlib.sha256(json.dumps([parts, evidence], ensure_ascii=False, sort_keys=True).encode("utf-8", "replace")).hexdigest()
+    return hashlib.sha256(json.dumps([parts, evidence, outcome.answered], ensure_ascii=False, sort_keys=True).encode("utf-8", "replace")).hexdigest()
 
 
 def _name_of(stem: str) -> str:
@@ -973,9 +975,8 @@ def _name_of(stem: str) -> str:
 
 
 def _same(record: dict, change: dict, trial: Tree, outcome: Outcome) -> bool:
-    """審査した中身と同じか。人が答えたと審査役に見せた質問を、後で「まだ」に戻していれば、同じではない。"""
-    told = {tuple(a) for a in record.get("answered") or []}
-    return record.get("digest") == _digest(change) and judged(record.get("judged"), marks(trial, outcome)) and told <= set(outcome.answered)
+    """審査した中身と同じか。"""
+    return record.get("digest") == _digest(change, outcome) and judged(record.get("judged"), marks(trial, outcome))
 
 
 def _entry() -> str:
@@ -995,12 +996,19 @@ def _ask_review(session: Session, draft: Draft, outcome: Outcome, same: bool, wh
     lines = [
         *([why, ""] if why else []),
         f"点検は通った。{'文章を書いた・変えた・まとめた' if outcome.rewritten or outcome.retired else '確かめた記録で、ページが確定になる'}ので、別の AI の審査が要る。",
+        *_about_questions(outcome),
         f"1. `wiki-review` のサブエージェントに、次の文だけを渡して頼む: 「`{_entry()} packet {draft.id}{session.picked}` を読んで審査する」",
         f"2. 合格なら、返ってきた合い言葉と審査役の名前で `save --id {draft.id} --review <合い言葉> --reviewer <ハーネス>/<モデル>` を動かす(下書きは渡さない)。",
         f"3. 不合格なら、指摘された区切りだけを直して `save --id {draft.id}` で渡し直す。{_next_mark()}",
     ]
     draft.store("review")
     return Reply("review", lines, draft)
+
+
+def _about_questions(outcome: Outcome) -> list[str]:
+    """ページに残っていた質問が、このまま公開するとどうなるか。取り違えていると、審査役が答えを知らずに断るか、聞いていない質問が外れる。"""
+    said = [f"{what}: {'、'.join(f'{short(path)}「{words}」' for path, words in found)}" for what, found in (("人の答えが出たとして外す", outcome.answered), ("まだ残す", outcome.asking)) if found]
+    return [f"- ページに残っていた、人への質問。{'。'.join(said)}。違っていれば、審査を頼む前に、`seen` を足すか取り消す(まとめるなら、残す方のパスで)"] if said else []
 
 
 def _no_more(session: Session, draft: Draft) -> str:
@@ -1115,7 +1123,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             draft.store("stopped")
             raise WikiError(_no_more(session, draft), state="stopped")
         draft.data["packets"] += 1
-        draft.data["review"] = {"digest": _digest(change), "judged": marks(trial, outcome), "answered": outcome.answered, "token": secrets.token_hex(4)}
+        draft.data["review"] = {"digest": _digest(change, outcome), "judged": marks(trial, outcome), "token": secrets.token_hex(4)}
         draft.store("review")
     scopes = [*session.writable_scopes(), *(scope_of(p) for op in change["ops"] for p in (op["path"], op.get("to") or ""))]  # 見直しでは、このプロジェクトのほかの scope のページもある
     out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]

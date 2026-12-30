@@ -77,8 +77,9 @@ class Outcome:
         # 送り直しで、文章が入らなかった。片方のページだけを入れると、ページの間で移した事実が消えるので、変更の全部を入れない
         self.unfit = False
         self.notes: list[str] = []
-        # 答えが出たとみなして外した、人への質問(残っていたページと、質問の文)
+        # ページに残っていた、人への質問(ページと、質問の文)。答えが出たとみなして外したものと、残したもの
         self.answered: list[tuple[str, str]] = []
+        self.asking: list[tuple[str, str]] = []
         # 公開しようとしたときには、今のページから変わるものが無くなっていた
         self.idle = False
 
@@ -198,15 +199,20 @@ class Applier:
 
     # -- 人への質問
 
-    def _answered(self, op: dict, doc: Doc) -> bool:
-        """人への質問に、答えが出たとみなすか。読んだ時に付いていたのと同じ質問で、人がいる作業が渡したときだけ。分からなければ、答えは出ていない。"""
+    def _answered(self, op: dict, doc: Doc, where: str) -> bool:
+        """人への質問に、答えが出たとみなすか。読んだ時に付いていたのと同じ質問で、人がいる作業が渡したときだけ。分からなければ、答えは出ていない。
+
+        where(`seen` を渡したページ)に、同じ文の `question` も渡していれば、見終えただけで、まだ聞くつもりでいる。
+        """
         there = pages.question_of(doc)
-        return bool(there and op.get("attended") and not self.change.get("unattended") and there == op.get("question"))
+        if not there or not op.get("attended") or self.change.get("unattended") or there != op.get("question"):
+            return False
+        return _words(there) not in (_words(o) for o in self.change["ops"] if o["op"] == "question" and self._live(o["path"]) == where)
 
     def _let_go(self, path: str, asked: dict, where: str) -> None:
         """質問を外したことを、返事に出す。見直しの `seen` は見終えた印でもあり、まとめるときは 2 ページ分の答えになるので、まだ聞いていない質問まで外すことがある。"""
         self.outcome.answered.append((path, _words(asked)))
-        self.outcome.notes.append(f"人への質問を外した: {short(path)}「{_words(asked)}」。{short(where)} の `seen` で、答えが出たとみなした。まだなら、`show` で読み直して、{short(where)} に `question` で付け直す")
+        self.outcome.notes.append(f"人への質問を外した: {short(path)}「{_words(asked)}」。{short(where)} の `seen` で、答えが出たとみなした。まだなら、`show` で読み直して、{short(where)} に、同じ文の `question` を渡す")
 
     def _replies(self, path: str, doc: Doc) -> list[dict]:
         """同じ変更で、path(まとめる先)に人の答えとして渡した `seen`。後で当たるので、当たらないものは数えない。"""
@@ -221,6 +227,8 @@ class Applier:
         for path in dict.fromkeys(self._live(op.get("to") or op["path"]) for op in ops):
             doc = load(self.tree, path, soft=True) if path not in asking else None
             if doc and (asked := pages.question_of(doc)):
+                if not pages.closed(doc):
+                    self.outcome.asking.append((path, _words(asked)))
                 self.outcome.notes.append(f"人への質問を残した: {short(path)}「{_words(asked)}」。" + ("また使うようにしたときに、もう一度聞くことになる" if pages.closed(doc) else "この直しでは、答えが出たことにしていない。人の答えが出ているなら、`show` で読み直して、`seen` を渡す(答えで文章も変わるなら、`page` と一緒に)"))
 
     # -- 共通
@@ -271,7 +279,9 @@ class Applier:
             raise Conflict("moved" if target != path else "gone", path, target)
         # 同じ変更の page が先に当たっていれば、確かめた・見直したのは、その前の文章
         now = self.before.get(path) if op["op"] in ("verify", "seen", "question") else None
-        if op.get("read") is not None and op["read"] != (now or text_mark(doc)):
+        # page が、ほかの人の直しと合わせた後の `seen` は、質問の答えを伝えるだけ(見直した印は付かない。_look)なので、文章は比べない
+        joined = op["op"] == "seen" and path in self.outcome.rewritten
+        if op.get("read") is not None and op["read"] != (now or text_mark(doc)) and not joined:
             raise Conflict("text", path)
         return pages.root_sources(doc, path)  # 書き戻す形は、いつも `/` から
 
@@ -512,9 +522,11 @@ class Applier:
         unused, asked = strings_of(doc.get(X_UNUSED)), pages.question_of(doc)
         # まとめることは、答えとみなさない。質問は残す方に移し、外すのは、残す方に `seen` を渡したときだけ
         kept, replies = pages.question_of(new), self._replies(target, new)
-        if asked and asked != kept and not (replies and self._answered(op, doc)):
-            if kept and not any(self._answered(reply, new) for reply in replies):
+        if asked and asked != kept and not (replies and self._answered(op, doc, target)):
+            if kept and not any(self._answered(reply, new, target) for reply in replies):
                 raise Conflict("asked", path)
+            if kept:  # 残す方の答えは出ている。この後で上書きすると、`seen` を当てるときには、もう残っていない
+                self._let_go(target, kept, target)
             told, text = f"{short(path)} の分: {text_of(asked.get('text'))}", text_of(asked.get("text"))
             new.set(X_QUESTION, {**asked, "text": told if len(told) <= QUESTION_MAX else text})
         else:
@@ -560,7 +572,7 @@ class Applier:
             doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
         elif not op.get("question"):  # ふだんの作業では、質問の答えを聞いただけで、ページの全部は見ていない
             self.outcome.notes.append(f"{short(path)}: 質問は付いていない。ふだんの作業の seen は、答えの済んだ質問を外すだけ(見直した印は、見直しの作業で付ける)")
-        if self._answered(op, doc):
+        if self._answered(op, doc, path):
             self._let_go(path, pages.question_of(doc), path)
             doc.set(X_QUESTION, None)
         self._write(path, doc)

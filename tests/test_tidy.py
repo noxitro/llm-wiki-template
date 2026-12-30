@@ -993,7 +993,9 @@ class KeptQuestionTest(QuestionCase):
         for answered, maintain in ((False, False), (True, False), (False, True), (True, True)):
             with self.subTest(answered=answered, maintain=maintain):
                 self.put(common__a=sound("甲の話", "甲。", x_llm_wiki_question=self.ask()))
-                done = self.assertState(self.a.approve(self.fix(self.a, self.a.base("common/a"), answered=answered, maintain=maintain)), "published")
+                got = self.assertState(self.fix(self.a, self.a.base("common/a"), answered=answered, maintain=maintain), "review")
+                self.assertIn(("人の答えが出たとして外す" if answered else "まだ残す") + ": common/a「どちらを使うか」。違っていれば、審査を頼む前に", got)
+                done = self.assertState(self.a.approve(got), "published")
                 self.assertEqual((self.asked(), "乙。" in self.world.read("common/a")), ("" if answered else "どちらを使うか", True))
                 told, other = (self.GONE, self.KEPT) if answered else (self.KEPT, self.GONE)
                 self.assertIn(told + "common/a「どちらを使うか」", done)
@@ -1021,16 +1023,28 @@ class KeptQuestionTest(QuestionCase):
                 packet = self.whole(self.a, "packet", self.assertState(self.fix(self.a, self.a.base("common/a"), answered=answered), "review").id)
                 self.assertEqual((told in packet, ": common/a に残っていた質問\nどちらを使うか\n" in packet), (shown, shown))
 
-    def test_taking_the_answer_back_after_the_review(self) -> None:
-        """人が答えたと見せて通った審査を、答えを取り消した後には使わせない。後から答えを足すのは、かまわない。"""
-        self.put(common__a=sound("甲の話", "甲。", x_llm_wiki_question=self.ask()))
-        got = self.fix(self.a, self.a.base("common/a"), answered=True)
-        shown = self.a.review(got)
-        self.assertState(self.a.save(section("remove", "seen common/a"), draft=got.id), "review")
-        self.assertIn("審査の後に中身が変わった", self.assertState(self.a.approve(got, shown), "review"))
-        unseen = self.a.review(got)
-        self.assertState(self.a.save(section("seen", "common/a", base=self.a.base("common/a")), draft=got.id), "review")
-        self.assertIn(self.GONE, self.assertState(self.a.approve(got, unseen), "published"))
+    def test_changing_the_answer_after_the_review(self) -> None:
+        """審査に通った後で、同じ質問を残し直す・答えを足す・取り消すと、もう一度審査する。審査役は、答えが出たかを見て決めている。"""
+        base = self.a.base("common/a")
+        got = self.fix(self.a, base, answered=True)
+        for change, answered in ((section("question", "common/a", base=base, text="どちらを使うか"), False), (section("remove", "question common/a"), True), (section("remove", "seen common/a"), False)):
+            with self.subTest(change=change):
+                token = self.a.review(got)
+                told = self.assertState(self.a.save(change, draft=got.id), "review")
+                self.assertEqual("人の答えが出たとして外す" in told, answered)
+                self.assertIn("審査の後に中身が変わった", self.assertState(self.a.approve(got, token), "review"))
+        done = self.assertState(self.a.approve(got), "published")
+        self.assertEqual((self.asked(), self.GONE in done), ("どちらを使うか", False))
+
+    def test_an_answer_after_someone_else_fixed_the_page(self) -> None:
+        """離れた行を、ほかの人が先に直していても、文章は合わさり、答えも届く。"""
+        body = f"**要点**: {{}}\n\n## 症状\n\n落ちる。{CITE}\n\n## 直し方\n\n{{}}"
+        self.put(common__a=sound("甲の話", body.format(f"甲。{CITE}", "待つ。").removeprefix("**要点**: "), x_llm_wiki_question=self.ask()))
+        base = self.b.base("common/a")
+        self.a.write(evidence(), page("common/a", title="甲の話", body=body.format(f"甲。{CITE}", "動かし直す。[^log]"), base=self.a.base("common/a")))
+        done = self.b.write(evidence(), page("common/a", title="甲の話", body=body.format("乙。[^log]", f"待つ。{CITE}"), base=base), section("seen", "common/a", base=base))
+        text = self.world.read("common/a")
+        self.assertEqual((self.asked(), "乙。" in text, "動かし直す。" in text, self.GONE + "common/a" in done), ("", True, True, True))
 
     def test_a_question_nobody_had_read(self) -> None:
         self.put(common__a=sound("甲の話", "甲。"))
@@ -1060,6 +1074,15 @@ class KeptQuestionTest(QuestionCase):
                 more = section("seen", "common/a", base=base) if again else page("common/b", title="乙の話", body=None, base=self.a.base("common/b"), tags="cmake")
                 self.assertState(self.a.approve(self.a.save(more, draft=got.id)), "published")
                 self.assertEqual(self.asked(), left)
+
+    def test_moving_and_fixing(self) -> None:
+        """移して直すページに `base` を書き忘れたら、そう言う。新しく書くページだと言って、答えを取り消させない。"""
+        base = self.a.base("common/a")
+        got = self.a.save(evidence(), section("move", "common/a", base=base, to="common/z"), page("common/z", title="甲の話", body="**要点**: 乙。[^log]"), section("seen", "common/z", base=base))
+        self.assertIn("`base`(`show common/a` の番号)が要る", self.assertState(got, "errors"))
+        self.assertNotIn("remove seen", got)
+        done = self.assertState(self.a.approve(self.a.save(page("common/z", base=base), draft=got.id)), "published")
+        self.assertEqual((self.asked("common/z"), self.GONE + "common/z" in done), ("", True))
 
     def test_the_other_ways_to_touch_a_page(self) -> None:
         done = self.assertState(self.a.save(section("move", "common/a", base=self.a.base("common/a"), to="common/z")), "published")
@@ -1144,14 +1167,30 @@ class MergedLaterTest(MergingCase):
                 self.assertEqual((self.asked("common/a"), self.asked("common/b")), ("", ""))
 
     def test_merging_with_a_question_nobody_had_read(self) -> None:
-        """読んだ後に、廃止する方に付いた質問は、残す方の質問に答えていても、消えずに移る。"""
+        """読んだ後に、廃止する方に付いた質問は、残す方の質問に答えていても、消えずに移る。答えの出た方は、審査役にも、返事にも出る。"""
         for answer in ("seen", "page seen"):
             with self.subTest(answer=answer):
                 self.put(common__a=sound("甲の話", "甲。", status="draft", verified="[]"), common__b=sound("乙の話", "乙。", x_llm_wiki_question=self.ask("残すか")))
                 bases = self.b.base("common/a"), self.b.base("common/b")
                 self.assertState(self.a.save(section("question", "common/a", base=self.a.base("common/a"), text="後の質問"), maintain=True), "published")
-                self.assertIn(self.KEPT + "common/b", self.assertState(self.b.approve(self.merge(self.b, answer, bases=bases)), "published"))
+                got = self.assertState(self.merge(self.b, answer, bases=bases), "review")
+                self.assertIn("common/b に残っていた質問\n残すか\n", self.whole(self.b, "packet", got.id))
+                done = self.assertState(self.b.approve(got), "published")
+                for told in (self.KEPT + "common/b「common/a の分: 後の質問」", self.GONE + "common/b「残すか」"):
+                    self.assertIn(told, done)
                 self.assertEqual(self.asked("common/b"), "common/a の分: 後の質問")
+
+    def test_asking_again_while_merging(self) -> None:
+        """残す方に、`seen` と一緒に、どちらかと同じ文の `question` を渡せば、その質問には答えが出ていない。"""
+        for text, left, gone in (("どちらを使うか", "common/a の分: どちらを使うか", "common/b「残すか」"), ("残すか", "残すか", "common/a「どちらを使うか」")):
+            with self.subTest(text=text):
+                self.put(common__a=sound("甲の話", "甲。", status="draft", verified="[]", x_llm_wiki_question=self.ask()), common__b=sound("乙の話", "乙。", x_llm_wiki_question=self.ask("残すか")))
+                bases = self.a.base("common/a"), self.a.base("common/b")
+                got = self.assertState(self.merge(self.a, "seen", bases=bases), "review")
+                got = self.assertState(self.a.save(section("question", "common/b", base=bases[1], text=text), draft=got.id), "review")
+                self.assertEqual(self.whole(self.a, "packet", got.id).count("に残っていた質問\n"), 1)
+                self.assertIn(self.GONE + gone, self.assertState(self.a.approve(got), "published"))
+                self.assertEqual(self.asked("common/b"), left)
 
     def test_a_question_in_a_wrong_form(self) -> None:
         """道具を通さずに付いた、形の合わない質問があっても、自動の見直しは、文章を直せて、まとめられる。質問だけでは挙げ続けない。"""
