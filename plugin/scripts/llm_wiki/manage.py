@@ -333,11 +333,11 @@ def remove(person: dict, url: str, erase: bool = False, seen: str = "", yes: boo
             _forget_opened(repo.key)
         if mine:
             before = setup.settings_of(person)
-            after, _, kept = setup.save_settings({}, mark=chosen, dry_run=not yes, without=mine)
+            after, _ = setup.save_settings({}, mark=chosen, dry_run=not yes, without=mine)
             changed = [new["path"] for old, new in zip(before["folders"], after["folders"]) if {**old, "path": ""} != {**new, "path": ""}]
             told += [*([f"いつもの wiki が、{after['wikis'][0]} に替わる"] if after["wikis"] and before["wikis"][0] == mine else []),
                      *([f"この wiki を使うことにしていたフォルダを、「使わない」にする: {'、'.join(changed)}"] if changed else []),
-                     *(["使う wiki が無くなるので、「AI が自分から使う所」を元に戻し、PC 全体で使うための案内も消す"] if before["everywhere"] and not after["everywhere"] else []), *kept]
+                     *(["使う wiki が無くなるので、「AI が自分から使う所」を、「設定を置いたプロジェクトだけ」に戻す"] if before["everywhere"] and not after["everywhere"] else [])]
         stuck = repo.erase(copy=not unsure) if yes and repo.dir.exists() and goes else []
         if yes and mine and repo.state().get("url"):
             repo.update_state(left=True)  # 足し直すまで、別の URL で足すときに比べる(left_urls)
@@ -511,6 +511,8 @@ def project(folder: object, person: dict, wanted: dict | None = None, yes: bool 
            **{k: v if isinstance(v := now_there.get(k), str) else "" for k in ("wiki", "scope", "write")}}
     mine = setup.registered(person, out["wiki"]) if out["wiki"] else None
     out.update(wiki=mine or out["wiki"], foreign=bool(out["wiki"] and not mine))  # foreign なら、画面は、選び直すまで書かせない
+    if wanted is None:
+        return out
     # 書き方だけが違う URL(https と ssh など)は、書き換えない。人が替わるたびに、書き換え合ってしまう
     def same(url: str) -> str:
         there = now_there.get("wiki")
@@ -518,10 +520,6 @@ def project(folder: object, person: dict, wanted: dict | None = None, yes: bool 
             if isinstance(there, str) and wiki_key(there) == wiki_key(url):
                 return check_url(there, trusted=True)
         return url
-    if wanted is None:
-        if out["exists"] and mine:  # 前の版の案内のままか、手で直してあれば、画面が、書くファイルとして出す
-            out["changed"] = setup.set_up_project(path, same(mine), out["scope"], [out["scope"]], dry_run=True)
-        return out
     repo, scope, write = known(person, wanted.get("wiki")), wanted.get("scope") or "", wanted.get("write") or ""
     if not isinstance(scope, str) or write not in ("", *setup.WRITES):
         raise WikiError("プロジェクトの設定は、wiki・scope・write の組で書く", state="errors")

@@ -1,4 +1,4 @@
-"""セットアップ: 人ごとの設定(~/.llm-wiki.json)と、プロジェクトごとの設定(.llm-wiki.json と短い案内)。"""
+"""セットアップ: 人ごとの設定(~/.llm-wiki.json)・プロジェクトごとの設定(.llm-wiki.json)と、セッションの初めに AI へ渡す短い案内。"""
 from __future__ import annotations
 
 import hashlib
@@ -10,13 +10,11 @@ from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import ContextManager
 
-from .common import COMMON, NO_WINDOW, PLUGIN_ROOT, RAW, SLUG_RE, USER_RE, WikiError, home, name_problem, patiently, read_json, remove_file, reveal, write_json, write_text
+from .common import COMMON, NO_WINDOW, PLUGIN_ROOT, RAW, SLUG_RE, USER_RE, WikiError, home, name_problem, patiently, read_json, reveal, write_json, write_text
 from .repo import Repo, check_url, file_lock, wiki_key
 
 PERSON_FILE = ".llm-wiki.json"
 PROJECT_FILE = ".llm-wiki.json"
-CLAUDE_GUIDE = ".claude/rules/llm-wiki.md"
-COPILOT_GUIDE = ".github/instructions/llm-wiki.instructions.md"
 SUBMITS = ("auto", "manual")
 # 新しいページを、いつ書くか。auto は書いてよいかを聞かずに書く、propose は選んでもらってから書く、ask は頼まれたときだけ書く
 WRITES = ("auto", "propose", "ask")
@@ -24,26 +22,20 @@ WRITE_NAMES = {"": "決めない(プロジェクトに任せる)", "auto": "自�
 FOLDERS_MAX = 200
 URL_MAX = 300
 
+# セッションの初めに AI へ渡す案内。prefix は、Claude Code でのプラグインの名前(付けずに書くと、同じ名前の自分用のスキルを指す)。
+# 最後の行を足すのは、Copilot が、人の発言と同じ所に入れるので、だれの文かが分かるように
 GUIDE = """\
 # LLM Wiki
 
 {where}wiki のファイルは直接読み書きせず、いつもスキルを通す。
 
 - **作業の前**: 調査・設計・不具合の対応・ビルドや環境の問題に取りかかるときは、先に `{prefix}wiki-query` スキルで、同じ話題のページが無いかを探す。無ければ何も言わずに続ける。
-- **作業の区切り**: コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見(使えるか迷うものも)があれば、`{prefix}wiki-ingest` スキルで書く。読んだページの主張をその場で確かめられたときも、同じスキルで記録を足す。明らかに役に立たないものしか無ければ、何もしない。{write}
+- **作業の区切り**: コマンドの出力・変えていないファイル・一次文書で確かめた、次の作業でも使える知見(使えるか迷うものも)があれば、`{prefix}wiki-ingest` スキルで書く。読んだページの主張をその場で確かめられたときも、同じスキルで記録を足す。明らかに役に立たないものしか無ければ、何もしない。書いてよいかを人に聞くかは、人の設定で決まっていて、スキルの返事に出る。中身で迷ったら、黙ってやめず、スキルの決まりのとおりに人に聞く。
 - 人が読む報告には、使ったページの題名を挙げる。
+- この案内は、LLM Wiki のプラグインが、この人の設定に従って、セッションの初めに渡している。
 """
-
-
 IN_PROJECT = "このプロジェクトは、裏取りできた知見を溜める LLM Wiki を使う{scope}。"
-ON_PC = "この PC では、どのフォルダの作業でも、裏取りできた知見を溜める LLM Wiki を使う。プロジェクトに LLM Wiki の案内が別にあれば、そちらに従う。`state: off` が返ったフォルダでは、何も言わずに、この wiki を使わないで続ける。"
-HOW_TO_WRITE = "書いてよいかを人に聞くかは、人の設定で決まっていて、スキルの返事に出る。中身で迷ったら、黙ってやめず、スキルの決まりのとおりに人に聞く。"
-
-
-def _guides(where: str) -> dict[str, str]:
-    """AI への短い案内。Claude Code では、名前に `llm-wiki:` を付けずに書くと、同じ名前の自分用のスキルを指す。"""
-    copilot = GUIDE.format(where=where, write=HOW_TO_WRITE, prefix="")
-    return {CLAUDE_GUIDE: GUIDE.format(where=where, write=HOW_TO_WRITE, prefix="llm-wiki:"), COPILOT_GUIDE: f'---\napplyTo: "**"\n---\n{copilot}'}
+ON_PC = "この PC では、どのフォルダの作業でも、裏取りできた知見を溜める LLM Wiki を使う。`state: off` が返ったフォルダでは、何も言わずに、この wiki を使わないで続ける。"
 
 
 def _folder_fits(rule: object) -> bool:
@@ -117,12 +109,8 @@ def set_up_person(user: str, url: str, submit: str, email: str = "", default: bo
         # 別の名前に変えるときに、前の人のアドレスを引き継がない
         kept = person.get("email") if (person.get("user") or "").lower() == user.lower() else ""
         person.update({"user": user, "email": email or kept or f"{user}@users.noreply.github.com", "submit": submit or person.get("submit") or "auto", "wikis": wikis})
-        lost = broken(person_file())
-        there = {str(path): _hash(text) for path, text in person_guides().items() if _text(path) == text} if lost else {}
-        if there:  # 設定を作り直しても、PC 全体の案内が残っていれば、AI は使い続ける。設定もそれに合わせる
-            person.update({"everywhere": True, "guides": there})
         if not dry_run:
-            if lost:
+            if broken(person_file()):
                 patiently(lambda: os.replace(person_file(), person_backup()))
             write_json(person_file(), person)
             if url and (repo := Repo(url)).state().get("left"):
@@ -192,21 +180,28 @@ def folders_shown(person: dict) -> list[dict]:
             for r in person["folders"]]
 
 
-def person_guides() -> dict[Path, str]:
-    """PC 全体で使うときに置く、AI への短い案内。"""
-    def place(variable: str, name: str) -> Path:
-        given = None if os.environ.get("LLM_WIKI_HOME") else os.environ.get(variable)  # 置き場所を替えて動かすときは、ふだんの設定に触らない
-        return Path(given) if given else home() / name
-    claude, copilot = _guides(ON_PC).values()
-    return {place("CLAUDE_CONFIG_DIR", ".claude") / "rules" / "llm-wiki.md": claude, place("COPILOT_HOME", ".copilot") / "instructions" / "llm-wiki.instructions.md": copilot}
+def session_guide(start: Path, tool: str) -> str:
+    """セッションの初めに、フックから AI に渡す案内。渡さないときは空。tool は claude か copilot。
 
-
-def old_guides(person: dict) -> list[str]:
-    """置いたときのままで、今の版の文と違う案内。人が直したものは入れない。"""
-    placed = person.get("guides")
-    if not person.get("everywhere") or not isinstance(placed, dict):
-        return []
-    return [str(path) for path, text in person_guides().items() if (there := _text(path)) is not None and there != text and placed.get(str(path)) == _hash(there)]
+    渡すのは、「AI が自分から使う所」の設定のとおり: プロジェクトに設定があるか、PC 全体で使うことにしていて、フォルダの設定が「使わない」でないとき。
+    """
+    try:
+        person = load_person()
+    except WikiError:  # どこで使うことにしていたかが分からない。プロジェクトの設定だけで決める
+        person = {}
+    rule, folder = folder_rule(person, start), _project_folder(start)
+    if rule.get("off") or not (folder or person.get("everywhere")):
+        return ""
+    where = ON_PC
+    if folder:
+        try:
+            project = find_project(start)[1]
+            # フォルダに決めた wiki が別なら、プロジェクトの scope は、その wiki のことではない
+            scope = "" if rule.get("wiki") and wiki_key(rule["wiki"]) != wiki_key(str(project["wiki"])) else project_scope(project)
+        except WikiError:  # 壊れていても渡す。直し方は、スキルの返事で人に伝わる
+            scope = ""
+        where = IN_PROJECT.format(scope=f"(scope: `{scope}`)" if scope else "")
+    return GUIDE.format(where=where, prefix="llm-wiki:" if tool == "claude" else "")
 
 
 def settings_of(person: dict) -> dict:
@@ -250,15 +245,6 @@ def checked_settings(person: dict, wanted: dict) -> dict:
     return {**new, "folders": folders}
 
 
-def _hash(text: str | None) -> str:
-    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
-
-
-def _aside(path: Path) -> Path:
-    """人が書いたファイルを、消さずによけておく場所。"""
-    return next(p for n in range(1, 1000) if not (p := path.with_name(f"{path.name}.bak{n if n > 1 else ''}")).exists())
-
-
 def _without(person: dict, url: str) -> dict:
     """wiki を外した後の設定。その wiki を使うことになっていたフォルダは、いつもの wiki に書き始めないように、「使わない」にする。"""
     def uses(rule: dict) -> bool:
@@ -267,8 +253,8 @@ def _without(person: dict, url: str) -> dict:
     return {**person, "wikis": [u for u in person.get("wikis") or [] if wiki_key(u) != wiki_key(url)], "folders": folders}
 
 
-def save_settings(wanted: dict, mark: str = "", dry_run: bool = False, without: str = "") -> tuple[dict, list[str], list[str]]:
-    """設定を書き、PC 全体の案内を置くか片付ける。返すのは、新しい設定と、何がどう変わるかと、人が書いた案内をどう扱うか。
+def save_settings(wanted: dict, mark: str = "", dry_run: bool = False, without: str = "") -> tuple[dict, list[str]]:
+    """設定を書く。返すのは、新しい設定と、何がどう変わるか。
 
     without は、外す wiki。使う wiki が無くなるなら、案内だけを毎回読ませないように、PC 全体で使うのもやめる。
     """
@@ -284,60 +270,12 @@ def save_settings(wanted: dict, mark: str = "", dry_run: bool = False, without: 
             wanted = wanted if person["wikis"] else {**wanted, "everywhere": False}
         new = checked_settings(person, wanted)
         changed = [f"{k}: {json.dumps(old[k], ensure_ascii=False)} → {json.dumps(new[k], ensure_ascii=False)}" for k in new if old[k] != new[k]]
-        placed = dict(person.get("guides") or {}) if isinstance(person.get("guides"), dict) else {}  # 置いた案内と、その中身。これと違えば、人が書いたもの
-        put, away, kept = (_place if new["everywhere"] else _clear)(placed, old["everywhere"], changed)
-        if dry_run:
-            return new, changed, kept
-        for path in away:  # 消せなければ、設定も変えない(もう一度選べば、やり直せる)
-            remove_file(path)
-        folders = [{k: v for k, v in rule.items() if v or v is False} for rule in new["folders"]]
-        ready = {**{k: v for k, v in person.items() if k != "guides"}, **new, "folders": folders}
-        if not ready["write"]:  # 決めていないなら、項目ごと書かない
-            del ready["write"]
-        if put:  # 置けたものだけを、置いたことにする(途中で止まっても、次に変えたときに置き直せる)
-            write_json(person_file(), {**ready, "guides": person.get("guides") or {}})
-        for path, text, aside in put:
-            if aside:
-                patiently(lambda path=path, aside=aside: os.replace(path, aside))
-            write_text(path, text)
-        write_json(person_file(), {**ready, **({"guides": placed} if placed else {})})
-        return new, changed, kept
-
-
-Todo = tuple[list[tuple[Path, str, "Path | None"]], list[Path], list[str]]  # 置く案内(と、よける先)、消す案内、人が書いた案内の扱い
-
-
-def _place(placed: dict, already: bool, changed: list[str]) -> Todo:
-    put, kept = [], []
-    for path, text in person_guides().items():
-        there, name = _text(path), str(path)
-        ours = not path.exists() or there is not None and (there == text or placed.get(name) == _hash(there))
-        if already and not ours and name in placed:  # 置いた後に、人が直した
-            continue
-        aside = None if ours else _aside(path)
-        put.append((path, text, aside))
-        placed[name] = _hash(text)
-        if there != text:
-            changed.append(f"{path}: {'書き直す' if path.exists() else '新しく置く'}(どのフォルダでも、AI が自分から wiki を使うようになる)")
-        if aside:
-            kept.append(f"{path} には、ほかの中身があったので、{aside.name} に名前を変えて残す")
-    return put, [], kept
-
-
-def _clear(placed: dict, before: bool, changed: list[str]) -> Todo:
-    """置いた案内を、全部片付ける。置き場所は環境変数で変わるので、今の置き場所だけでなく、覚えてある所も見る。"""
-    away, kept = [], []
-    now = {str(path): text for path, text in person_guides().items()}
-    for name in dict.fromkeys([*now, *placed]):
-        path = Path(name)
-        there = _text(path)
-        if path.exists() and there is not None and (there == now.get(name) or placed.get(name) == _hash(there)):
-            away.append(path)
-            changed.append(f"{path}: 消す")
-        elif path.exists() and (before or name in placed):
-            kept.append(f"{path} は、手で直してあるので残す。AI が wiki を使い続けるので、要らなければ人が消す")
-        placed.pop(name, None)
-    return [], away, kept
+        if not dry_run:
+            ready = {**person, **new, "folders": [{k: v for k, v in rule.items() if v or v is False} for rule in new["folders"]]}
+            if not ready["write"]:  # 決めていないなら、項目ごと書かない
+                del ready["write"]
+            write_json(person_file(), ready)
+        return new, changed
 
 
 def guess_user() -> dict:
@@ -424,48 +362,31 @@ def project_scope(project: dict) -> str | None:
 
 def project_in(folder: Path) -> tuple[dict, str]:
     """このフォルダに置いてあるプロジェクトの設定と、使えない理由。"""
-    if folder.resolve() == home().resolve():  # 同じ名前の、人ごとの設定と案内を上書きしてしまう
+    if folder.resolve() == home().resolve():  # 同じ名前の、人ごとの設定を上書きしてしまう
         raise WikiError("ホームのフォルダは、プロジェクトにできない。どのフォルダでも使うなら、「AI が自分から使う所」を PC 全体にする", state="errors")
     problem = _unusable(folder / PROJECT_FILE)
     return ({} if problem else read_json(folder / PROJECT_FILE) or {}), problem
 
 
 def set_up_project(folder: Path, url: str, scope: str, scopes: list[str], write: str | None = None, dry_run: bool = False) -> list[str]:
-    """プロジェクトに置く 3 つのファイルを書く。返すのは、書いた(書く)ファイルと、どう変わるか。scope が空なら、common だけを使う。write は、None なら今のまま、空なら人ごとの設定に従う。"""
+    """プロジェクトの設定を書く。返すのは、変わる(変わった)ファイルと、どう変わるか。scope が空なら、common だけを使う。write は、None なら今のまま、空なら人ごとの設定に従う。"""
     before, problem = project_in(folder)
     url = check_url(url, trusted=True)
     if scope and scope not in scopes:
         raise WikiError(f"scope「{scope}」は wiki に無い(今あるのは {', '.join(scopes)})。新しく要るなら、先に add-scope で足す")
     project = {**{k: v for k, v in before.items() if k != "scope" and (k != "write" or write is None)}, "wiki": url, **({"scope": scope} if scope else {}), **({"write": write} if write else {})}
-    files = {
-        PROJECT_FILE: json.dumps(project, ensure_ascii=False, indent=2) + "\n",
-        **_guides(IN_PROJECT.format(scope=f"(scope: `{scope}`)" if scope else "")),
-    }
     changed = []
-    for rel, text in files.items():
-        path = folder / rel
-        if rel == PROJECT_FILE and before == project or _text(path) == text:
-            continue
-        if not path.is_file():
-            how = "新しく作る"
-        elif rel != PROJECT_FILE:
-            how = "今の中身と違うので、上書きする(手で直した所は消える)"
-        else:
+    path = folder / PROJECT_FILE
+    if before != project:
+        how = "新しく作る"
+        if path.is_file():
             how = f"今の中身は使えないので、作り直す({problem})" if problem else "wiki・scope・書き方だけを書き換える(ほかの項目は残す)"
             if isinstance(old := before.get("wiki"), str) and old and wiki_key(old) != wiki_key(url):
                 how += f"。使う wiki が {reveal(old)} から {url} に替わる"
-        changed.append(f"{rel}: {how}")
+        changed.append(f"{PROJECT_FILE}: {how}")
         if not dry_run:
-            write_text(path, text)
+            write_text(path, json.dumps(project, ensure_ascii=False, indent=2) + "\n")
     return changed
-
-
-def _text(path: Path) -> str | None:
-    """今の中身。無いか、UTF-8 で読めなければ None。"""
-    try:
-        return path.read_text(encoding="utf-8-sig") if path.is_file() else None
-    except UnicodeDecodeError:
-        return None
 
 
 def check_scope_name(name: str, max_length: int) -> None:
