@@ -78,9 +78,16 @@ class WriteTest(WikiTest):
 
     def test_a_tag_that_repeats_the_folder_is_dropped(self) -> None:
         a = self.world.pc("alice")
-        a.write(evidence(), page(tags="build, Builds, common, msvc"))
+        got = self.assertState(a.save(evidence(), page(tags="build, Builds, common, msvc")), "review")
+        told = "は、置くフォルダと同じ名前なので付けていない"
+        self.assertIn(f"common/build/foo: タグ `build`、`builds`、`common` {told}", got)
+        self.assertNotIn(told, self.assertState(a.approve(got), "published"))  # 渡した時に 1 回だけ知らせる
         self.assertEqual(self.world.doc("common/build/foo").get("tags"), ["msvc"])
-        self.assertIn("タグが無い", self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="build")), "errors"))
+        self.assertNotIn(told, self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="msvc, linker")), "published"))
+        self.assertIn(told, self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="build, msvc")), "published"))
+        got = self.assertState(a.save(page(base=a.base("common/build/foo"), body=None, tags="build")), "errors")
+        self.assertIn("タグが無い", got)
+        self.assertIn(told, got)
         self.assertEqual(self.world.doc("common/build/foo").get("tags"), ["msvc"])
 
     def test_a_page_needs_a_tag(self) -> None:

@@ -35,6 +35,8 @@ env:
   WIKI_URL: https://github.com/OWNER/REPO # ページのリポジトリ
   WIKI_USER: wiki-maintainer # 履歴に残す、GitHub のユーザー名
   BUDGET: "3" # 1 回に使う金額の上限(米ドル)
+  MODEL: claude-sonnet-5-6 # 見直す AI のモデル。審査する AI も同じ。新しいモデルにするときは、下で入れる Claude Code の版も上げる
+  EFFORT: medium # どれだけ考えるか(low / medium / high / xhigh / max)
   PLUGIN_REF: COMMIT # 動かすプラグインの版(コミットの番号)。wiki に書ける鍵を渡して動かすので、決めておき、上げるときに中身を確かめる
 
 # bash と明示すると、`| tee` の左側が失敗したときにも、そこで止まる
@@ -88,7 +90,7 @@ jobs:
 
       - name: AI の道具を入れる(版を決めておき、上げるときに中身を確かめる)
         if: steps.look.outputs.found == 'true'
-        run: npm install -g @anthropic-ai/claude-code@2.1.310
+        run: npm install -g @anthropic-ai/claude-code@2.1.358
 
       # WebFetch には、根拠の文書を読みに行ってよいドメインだけを並べる。
       # ドメインを付けずに許すと、ページや文書に書かれた指示に釣られたとき、読んだものをどこへでも送れてしまう
@@ -99,10 +101,23 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           TOP: ${{ inputs.top || '10' }}
         run: |
-          claude -p "/llm-wiki:wiki-lint 上から $TOP 件を見直す" --plugin-dir llm-wiki/plugin --max-budget-usd "$BUDGET" \
+          code=0
+          claude -p "/llm-wiki:wiki-lint 上から $TOP 件を見直す" --output-format json --plugin-dir llm-wiki/plugin --max-budget-usd "$BUDGET" --model "$MODEL" --effort "$EFFORT" \
             --allowedTools "Skill(llm-wiki:wiki-lint)" "Skill(llm-wiki:wiki-ingest)" "Agent(llm-wiki:wiki-review)" \
               "WebFetch(domain:learn.microsoft.com)" "WebFetch(domain:docs.github.com)" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            > "$RUNNER_TEMP/ai.json" || code=$?
+          # 途中で止まったときも、そこまでの報告と金額を出してから、失敗にする
+          python -I - "$RUNNER_TEMP/ai.json" <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          try:
+              got = json.loads(text)
+          except ValueError:
+              sys.exit(text or "AI の返事が無い")
+          print(got.get("result") or f"報告が無い: {got.get('subtype')}")
+          print(f"\nかかった金額の目安: {got.get('total_cost_usd', 0):.2f} ドル(往復 {got.get('num_turns')} 回、{got.get('duration_ms', 0) / 1000:.0f} 秒)")
+          EOF
+          exit "$code"
 
       # Copilot CLI の場合。「AI の道具を入れる」は `npm install -g @github/copilot@1.0.129` に替える(Secrets の COPILOT_GITHUB_TOKEN は、Copilot Requests の権限を付けた fine-grained PAT)。
       # wiki-lint は人が呼んだときだけ動くスキルで、`copilot -p` からは呼べないので、手順のファイルを読ませる。
