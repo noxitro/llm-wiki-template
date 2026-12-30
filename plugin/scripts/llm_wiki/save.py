@@ -520,6 +520,8 @@ class Builder:
 # 候補に添える、迷った所の長さ
 UNSURE_MAX = 500
 CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。質問は、その画面だけを読めば答えられるように書く。"
+# ページに残った質問の聞き方
+HOW_TO_ASK = "選択肢を出して人に聞く(ページは、パスでなく題名で質問の文に書き、「分からない」も選べるようにする)"
 LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
 GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使う AI に、書きかけがあると知らせる)。"
@@ -714,12 +716,13 @@ def _each(about: str) -> str:
 
 def _titles(session: Session, draft: Draft) -> list[str]:
     """この下書きで書く・変えるページと、その題名。題名も変えるなら、新しい方。"""
-    came = {page_path(s.head["to"]): s.name for s in draft.sections if s.kind == "move" and s.head.get("to")}  # 移した先は、まだ無い
+    came = {page_path(s.head["to"]): s.name for s in draft.sections if s.kind == "move" and s.head.get("to")}
     found: dict[str, str] = {}
     for s in draft.sections:
         if s.kind != "evidence":
-            found[s.name] = s.head.get("title") or found.get(s.name) or text_of((load(session.open(), came.get(s.name, s.name)) or Doc({})).get("title"))
-    return [f"- {short(path)}" + (f": {one_line(title)}" if title else "") for path, title in found.items()]
+            found[s.name] = s.head.get("title") or found.get(s.name) or text_of((load(session.open(), came.get(s.name, s.name)) or Doc({})).get("title"))  # 移した先は、まだ無い
+    twice = {came[path] for path in found if path in came}  # 移して直すページは、移した先だけを出す。題名が 2 つ並ぶと、別のページに見える
+    return [f"- {short(path)}" + (f": {one_line(title)}" if title else "") for path, title in found.items() if path not in twice]
 
 
 def _asked(op: dict) -> list[str]:
@@ -913,7 +916,7 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
         if c.reason == "stay":
             lines.append(f"  {_undo(draft.sections, c.refused)}")
         elif c.reason == "asked":
-            lines.append(f"  2 つの質問を show で読み、人に聞く。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `page` か `seen` も、新しい base で同じ下書きに入れる。聞けないか、片方しか答えが出なければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
+            lines.append(f"  2 つの質問を show で読み、{HOW_TO_ASK}。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `page` か `seen` も、新しい base で同じ下書きに入れる。聞けないか、片方しか答えが出なければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
         elif c.reason == "closed" and c.kind == "retire" and c.source != c.path:
             page = f" と `remove page {short(c.path)}`" if any(s.key == ("page", c.path) for s in draft.sections) else ""
             lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら `remove retire {short(c.source)}`{page} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")

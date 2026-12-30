@@ -15,7 +15,7 @@ from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import UNREVIEWED, Outbox, base_of, catch_up, names_of, offline
 from .repo import HALTED, RULES_BRANCH, Busy, Tree, Unreadable, is_page, wiki_key
-from .save import ONLY_ASKED, left_behind
+from .save import HOW_TO_ASK, ONLY_ASKED, left_behind
 from .search import alike, disagreeing, pointed_out, used_tags
 from .session import Session
 
@@ -80,7 +80,6 @@ def _remind(session: Session, path: str) -> None:
 
 
 ASK = "人に聞くことが残っている"
-HOW_TO_ASK = "選択肢を出して人に聞く(ページは、パスでなく題名で質問の文に書き、「分からない」も選べるようにする)"
 ALSO_SEEN = "移す・まとめる・確かめる・タグだけを直すときは、文章が変わらず、質問が残るので、同じ下書きに、このページの `seen` も入れる。移した・まとめたなら、移した先・残す方のパスで"
 
 

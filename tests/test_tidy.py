@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from unittest import mock
 
 from helpers import MARK, NOW, WikiTest, evidence, git, page, section, swapped
-from llm_wiki import check, pages, report, search, settings
+from llm_wiki import check, pages, save, search, settings
 from llm_wiki.browse import find, views
 from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library
@@ -234,7 +234,8 @@ class CloseTest(Case):
         """2 ページ以上なら、ページごとに選べる。選ばれなかったページは、そのまま残る。"""
         self.a.write(evidence("two"), page(BAR, title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
         asked = self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY), section("close", BAR, base=self.a.base(BAR), why="別の理由")), "ask")
-        for text in ("どれを「使わない」にしますか?」いくつでも選べる形にし、題名を選択肢に、理由をその説明にする", f"- {FOO}: foo のリンクが止まる — {WHY}\n- {BAR}: 影がちらつく — 別の理由\n", f"どれも選ばれず、ほかに無ければ、`discard {asked.id}`"):
+        for text in ("どれを「使わない」にしますか?」いくつでも選べる形にし、題名を選択肢に、理由をその説明にする", f"- {FOO}: foo のリンクが止まる — {WHY}\n- {BAR}: 影がちらつく — 別の理由\n", "選ばないページはそのまま残ることも、質問の文に入れる:\n",
+                     f"- 全部が選ばれたら: `save --id {asked.id} --answered`", f"- 選ばれなかったページがあれば、その全部について: `remove close <パス>` を、`save --id {asked.id} --answered` で渡す(どれも選ばれず、ほかに無ければ、`discard {asked.id}`)"):
             self.assertIn(text, asked)
         self.assertNotIn("にしてよいですか", asked)
         self.assertState(self.a.save(f"===== {MARK} remove close {BAR}", draft=asked.id, args=("--answered",)), "published")
@@ -515,8 +516,9 @@ class QuestionTest(Case):
         self.assertFalse(told(reader))
 
     def test_how_to_ask_comes_with_it(self) -> None:
-        for told in (self.b.wiki("show", "common/a"), self.b.wiki("maintain")):
-            self.assertIn(report.HOW_TO_ASK, told)
+        for told, unknown in ((self.b.wiki("show", "common/a"), "「分からない」なら、何もしない"), (self.b.wiki("maintain"), "「分からない」なら、seen を付けずに残す")):
+            self.assertIn(save.HOW_TO_ASK, told)
+            self.assertIn(unknown, told)
 
     def test_only_one_page_at_a_time(self) -> None:
         self.put(common__b=sound("乙の話", "乙。", x_llm_wiki_question=f'{{ text: "残すか", at: "{NOW}", x-llm-wiki-user: "mio" }}'))
@@ -1095,6 +1097,7 @@ class MergedLaterTest(MergingCase):
             with self.subTest(answer=answer):
                 got = self.assertState(self.merge(self.a, both=True), "conflict")
                 self.assertIn("残す方の `page` か `seen` も", got)
+                self.assertIn(save.HOW_TO_ASK, got)
                 a, b = self.a.base("common/a"), self.a.base("common/b")
                 more = [section("seen", "common/b", base=b)] if answer == "seen" else [evidence(), page("common/b", title="乙の話", body="**要点**: 甲と乙。[^log]", base=b)]
                 got = self.a.save(section("retire", "common/a", base=a, to="common/b", to_base=b), *more, draft=got.id)

@@ -81,7 +81,9 @@ class DoubtTest(ProposeCase):
         old = "common/build/foo: foo のリンクが止まる"
         for given, shown in (((page(base=base, description="直した。", body=None),), [old]),
                              ((page(base=base, title="新しい題名", body=None),), ["common/build/foo: 新しい題名"]),
-                             ((section("move", "common/build/foo", base=base, to="common/foo"), page("common/foo", base=base, description="直した。", body=None)), [old, "common/foo: foo のリンクが止まる"]),
+                             ((section("move", "common/build/foo", base=base, to="common/foo"), page("common/foo", base=base, description="直した。", body=None)), ["common/foo: foo のリンクが止まる"]),
+                             ((section("move", "common/build/foo", base=base, to="common/foo"), page("common/foo", title="新しい題名", base=base, body=None)), ["common/foo: 新しい題名"]),
+                             ((section("move", "common/build/foo", base=base, to="common/foo"),), [old]),
                              ((section("close", "common/build/foo", base=base, why="もう使わない"), *TWO), [old, "common/two: 影がちらつく"])):  # 「使わない」にするかと、一緒に聞くとき
             with self.subTest(shown=shown):
                 reply = self.assertState(self.a.save(*given, args=("--later", "範囲")), "later")
