@@ -1,4 +1,4 @@
-"""AI が標準入力で渡す下書きを読む。
+"""AI が渡す下書きを読む。置くファイルも、ここで決める。
 
 YAML ではなく、1 行に 1 項目の生の文字で書く(引用符もエスケープも要らない)。
 
@@ -20,10 +20,14 @@ YAML ではなく、1 行に 1 項目の生の文字で書く(引用符もエス
 """
 from __future__ import annotations
 
+import os
 import re
 import secrets
+import time
+from contextlib import suppress
+from pathlib import Path
 
-from .common import SLUG_RE, WikiError, page_path
+from .common import SLUG_RE, WikiError, home, in_claude_code, page_path, remove_file
 
 MARK_RE = re.compile(r"^={5}[ \t]+([a-z0-9]{8})[ \t]+draft[ \t]+(\S+)[ \t]*$")
 # new_mark が出す形。見本の合い言葉はだれでも読めるので、わざとこの形から外してある
@@ -46,11 +50,43 @@ REQUIRED = {"evidence": ("title", "kind"), "page": (), "verify": ("base", "evide
 NEW_PAGE_REQUIRED = ("type", "title", "description", "confidence")
 WITH_BODY = ("evidence", "page")
 KIND_LIST = "|".join(KEYS)
+# AI が下書きを置くフォルダ(ホームから)。スキルの allowed-tools は、ここにだけ、確認なしで書かせる
+INBOX = ".llm-wiki/inbox"
+# 渡されずに残った下書きを、消すまでの秒数
+LEFT_SECONDS = 86400
 
 
 def new_mark() -> str:
     """下書きの合い言葉。"""
     return secrets.token_hex(4)
+
+
+def place_for(mark: str) -> str:
+    """この合い言葉の下書きを置くファイル。標準入力で渡すハーネスでは空。
+
+    Claude Code は、標準入力(ヒアドキュメント)の中身によっては(JSON やコードの、波かっこの中の引用符。全角の空白など)、許可してあるコマンドでも断る。ファイルを書くツールなら、写したまま渡せる。
+    Copilot は、標準入力の JSON やコードを断らない。作業フォルダの外に書くと、確認が出る。
+    """
+    if not in_claude_code():
+        return ""
+    box = home() / INBOX
+    try:
+        box.mkdir(mode=0o700, parents=True, exist_ok=True)
+        rows = list(box.iterdir())
+    except OSError:
+        return ""
+    for left in rows:
+        with suppress(OSError):  # ほかのセッションが、先に消すことがある
+            if time.time() - left.stat().st_mtime > LEFT_SECONDS:
+                left.unlink()
+    return (box / f"wiki-{mark}.txt").as_posix()
+
+
+def clear(file: Path) -> None:
+    """受け取った下書きを、置いた所から消す(根拠の写しを残さない。同じものを 2 回受け取ることも無くなる)。INBOX の外に置かれたものは、消さない。"""
+    with suppress(OSError):
+        if os.path.samefile(file.parent, home() / INBOX):
+            remove_file(file)
 
 
 class Section:

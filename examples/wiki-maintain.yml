@@ -93,6 +93,7 @@ jobs:
         if: steps.look.outputs.found == 'true'
         run: npm install -g @anthropic-ai/claude-code@2.1.358
 
+      # wiki.py を動かす許可と、下書きを置くフォルダ(~/.llm-wiki/inbox/)に書く許可は、スキルが取るので、ここには書かない。
       # WebFetch には、根拠の文書を読みに行ってよいドメインだけを並べる。
       # ドメインを付けずに許すと、ページや文書に書かれた指示に釣られたとき、読んだものをどこへでも送れてしまう
       - name: AI で見直す

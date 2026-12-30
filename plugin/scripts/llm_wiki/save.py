@@ -18,7 +18,7 @@ from .apply import TEXT_FIELDS, TEXT_OPS, Outcome, canonical, load, merge_rule, 
 from .check import ERROR, QUESTION_MAX, WHY_MAX, Finding, Refusal, check_local, check_text, repeats_folder, scope_problem, tag_key
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, plugin_version, read_json,
                      resource_of, scope_of, short, some_of, unattended, work_mark, write_json)
-from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
+from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse, place_for
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
@@ -40,10 +40,12 @@ DRAFT_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 class Reply:
     """`save` の返事。1 行目の state で、次にすることが決まる。"""
 
-    def __init__(self, state: str, lines: list[str], draft: "Draft | None" = None) -> None:
+    def __init__(self, state: str, lines: list[str], draft: "Draft | None" = None, unread: bool = False) -> None:
         self.state = state
         self.lines = lines
         self.draft = draft
+        # 渡された下書きを読めず、受け取らなかった
+        self.unread = unread
 
     def render(self) -> str:
         return "\n".join([f"state: {self.state}", *([f"id: {self.draft.id}"] if self.draft else []), "", *self.lines])
@@ -524,11 +526,12 @@ LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と�
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
 UNEXPLAINED = "今あるページの文章を直すなら、`page` の項目に `why: <分かったことと、どう直したかを 1 行で>` を足す(履歴に残る。本文は送り直さなくてよい)"
 GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使う AI に、書きかけがあると知らせる)。"
+IN_PLACE = "渡し方: 置いたファイルの中で、直す所だけを直し、同じコマンドをもう一度動かす(新しい合い言葉は要らない)"
 
 
 def receive(session: Session, text: str | None, draft_id: str | None, by: str, maintain: bool = False, review: str = "", reviewer: str = "",
-            asked: bool = False, pick: list[str] | None = None, later: str | None = None, answered: bool = False, declared: bool = False) -> Reply:
-    """asked: 人に頼まれた。pick: 人が選んだ新しいページ(空なら、どれも選ばなかった)。later: 人が答えられないので、答えをもらうまで残す(中身は、次に聞く、迷った所。無ければ空)。answered: 迷った所の答えをもらった。declared: 人が見ていない実行だという、AI の申告。"""
+            asked: bool = False, pick: list[str] | None = None, later: str | None = None, answered: bool = False, declared: bool = False, in_file: bool = False) -> Reply:
+    """asked: 人に頼まれた。pick: 人が選んだ新しいページ(空なら、どれも選ばなかった)。later: 人が答えられないので、答えをもらうまで残す(中身は、次に聞く、迷った所。無ければ空)。answered: 迷った所の答えをもらった。declared: 人が見ていない実行だという、AI の申告。in_file: 下書きをファイルで渡した。"""
     session.require_writable()
     if session.write == "ask" and not (asked or maintain or draft_id):
         raise WikiError(ONLY_ASKED, state="off")
@@ -551,7 +554,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     parsed = parse(text or "") if given or not draft_id else None
     unread = ["", *(f"- {p}" for p in parsed.problems)] if parsed else []
     if parsed and parsed.problems and draft_id and Outbox(session.repo).of_draft(draft_id):  # 読めないものと引き換えに、下書きへ戻さない
-        return Reply("errors", ["下書きを読めなかった。前に受け取った分は、そのまま公開を待っている。直すなら、もう一度渡す。", *unread, "", f"渡し方: `save --id {draft_id}`。{_next_mark()}"])
+        return Reply("errors", ["下書きを読めなかった。前に受け取った分は、そのまま公開を待っている。直すなら、もう一度渡す。", *unread, "", IN_PLACE if in_file else f"渡し方: `save --id {draft_id}`。{_next_mark()}"], unread=True)
     if parsed and parsed.more and (pick is not None or answered):  # まだ渡していないページを、選ばれなかったことにしない
         raise WikiError(LAST_ONLY, state="errors")
     waiting = Outbox(session.repo).of_draft(draft_id) if draft_id else None
@@ -573,7 +576,8 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         if parsed.problems:
             # 読めなかった下書きは入れない。前に受け取った分は残っている
             flags = [*([" ".join(["--pick", *map(short, chosen)])] if pick is not None else []), *(["--answered"] if answered else []), *([f'--later "{one_line(later)}"'.replace(' ""', "")] if later is not None else [])]
-            return _again(draft, "errors", ["下書きを読めなかった。直して、もう一度渡す。", *unread], keep=bool(draft_id), flags=flags)
+            how = IN_PLACE if in_file else f"渡し方: `{' '.join([f'save --id {draft.id}', *flags])}`。{_next_mark()}" if draft_id else _next_mark()
+            return _again(draft, "errors", ["下書きを読めなかった。直して、もう一度渡す。", *unread], how, keep=bool(draft_id), unread=True)
         decided = answered and "unsure" in draft.data and not _undecided(session, draft)  # 答えに合わせてページを分けたり移したりした分は、書くかを聞き直さない
         clashed = draft.data.setdefault("clashed", {})
         for s in draft.sections:  # ぶつかったと言われていなくても、番号だけを替えると、その間に入った相手の直しを消す
@@ -844,20 +848,21 @@ def _try(session: Session, view: Tree, change: dict) -> tuple[Tree, Outcome, dic
 
 
 def _next_mark() -> str:
-    return f"次に渡す下書きの合い言葉: {new_mark()}"
+    mark = new_mark()
+    place = place_for(mark)
+    return f"次に渡す下書きの合い言葉: {mark}" + (f"、置くファイル: `{place}`" if place else "")
 
 
-def _again(draft: Draft, state: str, lines: list[str], keep: bool = True, flags: list[str] | None = None) -> Reply:
-    """直して渡し直してもらう。同じ所で回り続けないように、数を数える。flags は、まだ受け取っていない、人の答えなどの引数。"""
+def _again(draft: Draft, state: str, lines: list[str], how: str = "", keep: bool = True, unread: bool = False) -> Reply:
+    """直して渡し直してもらう。同じ所で回り続けないように、数を数える。how は、渡し方が、いつもと違うとき。keep でなければ、まだ下書きを 1 つも受け取っていないので、残さない。"""
     lines = [*lines, *(["", *_doubt(draft)] if "unsure" in draft.data else [])]
     draft.data["tries"] += 0 if draft.reading else 1
     if draft.data["tries"] > MAX_TRIES:
         draft.store("stopped")
         return Reply("stopped", [f"{MAX_TRIES} 回直しても通らないので、ここでやめる。書けなかったことと次の理由を、1 行で人に伝える。", "", *lines], draft)
-    if not keep:
-        return Reply(state, [*lines, "", _next_mark()])
-    draft.store(state)
-    return Reply(state, [*lines, "", f"渡し方: `{' '.join([f'save --id {draft.id}', *(flags or [])])}`。{_next_mark()}"], draft)
+    if keep:
+        draft.store(state)
+    return Reply(state, [*lines, "", how or f"渡し方: `save --id {draft.id}`。{_next_mark()}"], draft if keep else None, unread)
 
 
 def _tell_dropped(session: Session, given: list[Section]) -> None:

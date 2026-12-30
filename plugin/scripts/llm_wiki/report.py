@@ -10,7 +10,7 @@ from .check import (BAD_LIMIT, BAD_STATUS, DEPTH_MAX, DESCRIPTION_MAX, ERROR, KE
                     which_stays)
 from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_QUESTION, X_RECHECK_WHEN, X_SEEN_BY_PERSON, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
                      WikiError, path_of_resource, read_json, resource_of, scope_of, short, some_of, unattended, unmangle, write_json)
-from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
+from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark, place_for
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import UNREVIEWED, Outbox, base_of, catch_up, names_of, offline, places
@@ -534,6 +534,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
         if scope_of(path) in allowed and all(map(SLUG_RE.match, folder.split("/"))):
             folders[folder] = folders.get(folder, 0) + 1
     scopes, mark = "、".join(f"`{s}/`" for s in allowed), new_mark()
+    place = place_for(mark)
     many = f"。{config['min_verifications']} 人分の記録が要る(同じ人は 1 人と数える)" if config["min_verifications"] > 1 else ""
     live = [
         "# 今の wiki", "",
@@ -548,6 +549,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
         f"- 上限: 1 回 {config['max_pages_per_save']} ページ、1 ページ {config['max_page_lines']} 行、title {TITLE_MAX} 文字、description {DESCRIPTION_MAX} 文字、タグ 1〜{config['max_tags']} 個、"
         f"keywords {config['max_keywords']} 個(1 つ {KEYWORD_MAX} 文字)、recheck_when {RECHECK_MAX} 文字、why {WHY_MAX} 文字、question の text {QUESTION_MAX} 文字、決着していない矛盾 {config['max_contradictions']} 件、根拠 1 件 {config['max_evidence_chars']} 文字、パスは {DEPTH_MAX} 段まで、ページと根拠の名前は 1 つ {config['max_name_length']} 文字",
         f"- 下書きの合い言葉: `{mark}`(1 行目は `===== <合い言葉> draft {ENCODING_CHECK}`)",
+        *([f"- 下書きを置くファイル: `{place}`"] if place else []),
     ]
     # 見本を写しても、だれも知らない合い言葉になるように、見本の中も替えて出す
     return with_heading(session, text.replace(SAMPLE_MARK, mark) + "\n\n" + (f"{policies}\n\n" if policies else "") + "\n".join(live))

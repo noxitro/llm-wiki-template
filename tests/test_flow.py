@@ -7,13 +7,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import BY, MARK, SCRIPTS, WikiTest, evidence, git, page, repo_module, section, swapped
+from helpers import BY, MARK, SCRIPTS, Reply, WikiTest, evidence, git, page, repo_module, section, swapped
 import wiki
-from llm_wiki import output
+from llm_wiki import draft, output
 from llm_wiki.common import WikiError
 from llm_wiki.draft import SAMPLE_MARK
 from llm_wiki.repo import file_lock
@@ -216,6 +217,7 @@ class GateTest(WikiTest):
         path = self.world.dir / "draft.txt"
         path.write_text("\n".join([f"===== {MARK} draft あ", evidence(body='print({"a": "b"})'), page(), f"===== {MARK} end"]), encoding="utf-8-sig")
         self.assertState(a.approve(a.wiki("save", "--by", BY, "--file", str(path))), "published")
+        self.assertTrue(path.exists())  # AI が選んだ場所のものは、消さない
         self.assertState(a.wiki("save", "--by", BY, "--file", str(path) + ".none"), "errors")
 
     def test_a_file_on_the_network_is_not_opened(self) -> None:
@@ -225,9 +227,9 @@ class GateTest(WikiTest):
             # Git Bash が変えた形(`C:/Program Files/Git/` は、元の `/`)と、`\??\` で始まる形でも、同じ所を指せる
             for name in (r"\\server\share\x.txt", "//server/share/x.txt", "C:/Program Files/Git//server/share/x.txt", r"\??\UNC\server\share\x.txt"):
                 with self.subTest(name=name), self.assertRaisesRegex(WikiError, "ネットワーク"):
-                    wiki.read_file(name)
+                    wiki.find_file(name)
             self.assertEqual(opened, [])
-            self.assertRaisesRegex(WikiError, "下書きのファイルが無い", wiki.read_file, "C:/Program Files/Git/tmp/x.txt")
+            self.assertRaisesRegex(WikiError, "下書きのファイルが無い", wiki.find_file, "C:/Program Files/Git/tmp/x.txt")
         self.assertIn("ネットワーク", self.assertState(a.wiki("save", "--by", BY, "--file", "//server/share/x.txt"), "errors"))
 
     def test_a_long_draft_in_pieces(self) -> None:
@@ -485,6 +487,105 @@ class GateTest(WikiTest):
                 self.assertIn(expected, reply)
         self.assertState(a.wiki("save", stdin="x"), "errors")
         self.assertState(a.wiki("save", "--id", "12345678", stdin="x"), "errors")
+
+
+class HandOverTest(WikiTest):
+    """下書きの渡し方。Claude Code ではファイル、ほかでは標準入力。"""
+
+    # Claude Code の標準入力(ヒアドキュメント)では断られるもの
+    CODE = '''> cfgtool check settings.json
+{"ok": false, "got": "\\"true\\""}
+{
+  'a': 1
+}
+const char* const keys[] = {"a", "b"};
+全角の\u3000空白'''
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.a = self.world.pc("alice")
+        self.a.work = "one"
+        self.box = self.a.home / draft.INBOX
+
+    def put(self, reply: str, *sections: str, end: str = "end") -> Path:
+        """返事に出たファイルに、一緒に出た合い言葉で、下書きを置く。"""
+        self.assertEqual(len(places := re.findall(r"置くファイル: `([^`]+)`", reply)), 1, reply)
+        path = Path(places[0])
+        mark = path.stem.removeprefix("wiki-")
+        self.assertRegex(reply, f"合い言葉: `?{mark}")
+        self.assertEqual((path.parent, path.exists()), (self.box, False))
+        path.write_text("\n".join([f"===== {MARK} draft あ", *sections, f"===== {MARK} {end}"]).replace(MARK, mark), encoding="utf-8")
+        return path
+
+    def pass_on(self, path: Path, *args: str) -> Reply:
+        return self.a.wiki("save", *(args or ("--by", BY)), "--file", path.as_posix())
+
+    def left(self) -> list[str]:
+        return sorted(p.name for p in self.box.iterdir())
+
+    def test_code_arrives_as_it_was_copied(self) -> None:
+        body = f"**要点**: 真偽値で書く。[^log]\n\n```json\n{self.CODE}\n```"
+        reply = self.pass_on(self.put(self.a.guide("ingest"), evidence(body=self.CODE), page(body=body)))
+        self.assertState(self.a.approve(self.assertState(reply, "review")), "published")
+        self.assertIn(self.CODE, self.world.read("common/build/foo"))
+        self.assertIn(self.CODE, self.world.read(next(p for p in self.world.files() if "/raw/" in p and p.endswith(".md"))))
+        self.assertEqual(self.left(), [])
+
+    def test_the_rest_and_a_fix_go_to_the_next_file(self) -> None:
+        reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), end="more")), "more")
+        reply = self.assertState(self.pass_on(self.put(reply, page(type="Note")), "--id", reply.id), "errors")
+        reply = self.assertState(self.pass_on(self.put(reply, page(body=None)), "--id", reply.id), "review")
+        self.assertRegex(reply, "置くファイル")  # 審査で落ちたときの分
+        self.assertEqual(self.left(), [])
+
+    def test_an_unreadable_file_is_fixed_where_it_is(self) -> None:
+        """全部を書き直させると、写した根拠が変わりうる。"""
+        path = self.put(self.a.guide("ingest"), evidence(body=self.CODE), page(), end="")
+        reply = self.assertState(self.pass_on(path), "errors")
+        self.assertIn("置いたファイルの中で", reply)
+        self.assertNotIn("合い言葉:", reply)
+        path.write_text(path.read_text(encoding="utf-8") + "end\n", encoding="utf-8")
+        reply = self.assertState(self.pass_on(path), "review")
+        again = self.put(reply, page(body="**要点**: bar.lib だけが要る。[^log]"), end="")
+        self.assertIn("置いたファイルの中で", self.assertState(self.pass_on(again, "--id", reply.id), "errors"))
+        self.assertEqual(self.left(), [again.name])
+        again.write_text(again.read_text(encoding="utf-8") + "end\n", encoding="utf-8")
+        self.assertState(self.a.approve(self.pass_on(again, "--id", reply.id)), "published")
+        self.assertIn("bar.lib だけ", self.world.read("common/build/foo"))
+
+    def test_an_unreadable_file_while_the_draft_waits_to_go_out(self) -> None:
+        self.a.admin("settings", "--submit", "manual", "--yes")
+        reply = self.assertState(self.a.approve(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page()))), "queued")
+        path = self.put(self.a.guide("ingest"), page(body="**要点**: 別の文。[^log]"), end="")
+        self.assertIn("置いたファイルの中で", self.assertState(self.pass_on(path, "--id", reply.id), "errors"))
+        self.assertEqual(self.left(), [path.name])
+
+    def test_a_refused_command_leaves_the_file(self) -> None:
+        """受け取らずに止まったら、引数だけを直して、同じファイルを渡せる。"""
+        path = self.put(self.a.guide("ingest"), evidence(), page())
+        self.assertState(self.pass_on(path, "--by", "nobody"), "errors")
+        self.assertState(self.pass_on(path), "review")
+        self.assertIn("受け取ったものは消す", self.assertState(self.pass_on(path), "errors"))
+
+    def test_other_harnesses_are_not_told_a_file(self) -> None:
+        for work, env in (("", {}), ("", {"COPILOT_AGENT_SESSION_ID": "x"}), ("one", {"COPILOT_AGENT_SESSION_ID": "x"})):  # 最後は、Claude Code の中で動かした Copilot
+            with self.subTest(work=work, env=env):
+                self.a.work, self.a.env = work, env
+                self.assertNotIn("置くファイル", self.a.guide("ingest"))
+                self.assertNotIn("置くファイル", self.a.save(evidence(), page(type="Note")))
+        self.assertFalse(self.box.exists())
+
+    def test_what_was_never_passed_goes_away(self) -> None:
+        old, fresh = self.put(self.a.guide("ingest"), evidence()), self.put(self.a.guide("ingest"), evidence())
+        os.utime(old, (time.time() - draft.LEFT_SECONDS - 60,) * 2)
+        self.a.guide("ingest")
+        self.assertEqual(self.left(), [fresh.name])
+
+    def test_without_the_folder_it_goes_by_the_standard_input(self) -> None:
+        self.box.parent.mkdir(exist_ok=True)
+        self.box.write_text("", encoding="utf-8")
+        self.assertNotIn("置くファイル", self.a.guide("ingest"))
+        self.assertState(self.a.save(evidence(), page()), "review")
 
 
 class NameTest(WikiTest):

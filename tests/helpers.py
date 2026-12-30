@@ -28,8 +28,8 @@ from llm_wiki.common import WikiError, load_config, parse_time  # noqa: E402
 from llm_wiki.frontmatter import Doc  # noqa: E402
 from llm_wiki.repo import GitError, Repo, Tree  # noqa: E402
 
-# 人のいない実行(CI や、AI が動かしているとき)でテストしても、人がいるときと同じに動かす。見分けるテストは、swapped で付ける
-for name in ("CI", "CLAUDE_CODE_SESSION_ATTENDED"):
+# 人のいない実行(CI や、AI が動かしているとき)でテストしても、人が端末で動かしたときと同じにする。見分けるテストは、swapped で付ける
+for name in ("CI", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID"):
     os.environ.pop(name, None)
 
 NOW = "2026-12-22T10:00:00Z"
