@@ -943,6 +943,8 @@ class ResendTest(PublishCase):
         a.wiki("search", "x")
         self.assertIsNone(self.world.doc("common/aaa").get("x-llm-wiki-unused"))
         self.assertIn("/chk-", str(self.world.doc("common/bbb").get("x-llm-wiki-unused")))
+        # 確かめた場所にページが無いので、題名の代わりに、場所で書く
+        self.assertIn("wiki: 根拠だけを残す「render/bbb」\n\n- 根拠だけを残す: render/bbb\n  根拠: ビルドの出力\n\n今のページに合わず、入れなかった操作: 確かめる render/bbb\n\n", git("log", "-1", "--format=%B", "main", cwd=self.world.remote))
 
     def test_a_text_that_does_not_pass_the_check_any_more(self) -> None:
         """ぶつかってはいなくても、待つ間にリンクの先が消えていたら、公開せずに下書きに戻す。"""

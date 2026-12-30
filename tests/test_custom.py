@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from helpers import WikiTest, evidence, page, section
+from helpers import WikiTest, evidence, git, page, section
 from llm_wiki import common, pages
 from llm_wiki.frontmatter import Doc
 
@@ -120,7 +120,7 @@ class RecheckTest(WikiTest):
         a.now = "2027-02-22T10:00:00Z"
         self.assertIn("確かめ直すきっかけ", a.wiki("maintain"))
         # 値を空にすると消える。文章なので、審査が要る
-        a.write(section("page", "common/build/foo", base=a.base("common/build/foo"), recheck_when=""))
+        a.write(section("page", "common/build/foo", base=a.base("common/build/foo"), recheck_when="", why="きっかけが要らなくなった。"))
         self.assertNotIn("recheck-when", self.world.read("wiki/common/build/foo.md"))
         self.assertState(a.save(evidence("b", body="> x\ny"), page("common/x", title="別の話", keywords="zzz", body="**要点**: 要る。[^b]", recheck_when="あ" * 201)), "errors")
 
@@ -146,14 +146,16 @@ class RecheckTest(WikiTest):
     def test_what_an_older_version_left_can_go_out(self) -> None:
         a = self.world.pc("alice", submit="manual")
         self.world.pc("bob").write(evidence(), page())
-        a.approve(a.save(section("page", "common/build/foo", base=a.base("common/build/foo"), description="直した説明。")))
+        a.approve(a.save(section("page", "common/build/foo", base=a.base("common/build/foo"), description="直した説明。", why="直した。")))
         for path in (a.repo.dir / "outbox").glob("*.json"):  # 前の版には、この項目が無い
             change = json.loads(path.read_text(encoding="utf-8"))
             for op in change["ops"]:
                 op["base"].pop("recheck_when")
+                op.pop("why")
             path.write_text(json.dumps(change), encoding="utf-8")
         a.wiki("submit")
         self.assertIn("直した説明。", self.world.read("common/build/foo"))
+        self.assertIn("wiki: 直す「foo のリンクが止まる」\n\n- 直す: common/build/foo\n\nWiki-Change: ", git("log", "-1", "--format=%B", "main", cwd=self.world.remote))
 
 
 class DocTest(unittest.TestCase):

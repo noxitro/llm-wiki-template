@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import pages
 from .apply import TEXT_FIELDS, TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
-from .check import QUESTION_MAX, WHY_MAX, Refusal, check_local, check_text, repeats_folder, scope_problem, tag_key
+from .check import ERROR, QUESTION_MAX, WHY_MAX, Finding, Refusal, check_local, check_text, repeats_folder, scope_problem, tag_key
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, plugin_version, read_json,
                      resource_of, scope_of, short, some_of, unattended, work_mark, write_json)
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
@@ -378,7 +378,7 @@ class Builder:
             fields["valid_days"] = int(s.head["valid_days"]) if re.match(r"^\d{1,5}$", s.head["valid_days"]) else None
         if fields.get("confidence") and fields["confidence"] not in CONFIDENCES:
             self.problems.append(f"{where}: confidence は {' か '.join(CONFIDENCES)}")
-        base = None
+        base, why = None, self._said(s, "why", WHY_MAX)
         doc = self._base(s) if s.head.get("base") else None
         home = self._came_from(s.name) or s.name  # 同じ下書きで移してくるページなら、読んだのは移す前の場所
         if doc is None and home in self.view and (s.head.get("base") or any(not fields.get(k) for k in NEW_PAGE_REQUIRED)):
@@ -409,7 +409,7 @@ class Builder:
             body = pages.rewrite_links(s.body, s.name, self.view.__contains__, old_source=came) if came else s.body
             text = canonical(self._ids(body), title, s.name, self.view)
             self.problems += [f"{where}: {f.message}" for f in check_local(s.name, s.head.values(), s.body, self.session.user)]
-        op = self._op(s, base=base, fields=fields, text=text, **self._asked(s, doc))
+        op = self._op(s, base=base, fields=fields, text=text, why=why, **self._asked(s, doc))
         if base and any(o.kind == "retire" and self._kept(o) == s.name for o in self.sections):
             # まとめてよいのは、読んだこの文章に、廃止する方の事実があるから。ほかの人がその文を消していても、別の所を直しただけなら、合わせられてしまう
             op["read"] = text_mark(doc)
@@ -489,7 +489,7 @@ class Builder:
         return self._op(s, read=text_mark(doc), unused=strings_of(doc.get(X_UNUSED)), **self._asked(s, doc)) if doc else None
 
     def _said(self, s: Section, key: str, limit: int) -> str:
-        """ページに残る 1 行の文。"""
+        """ページか履歴に残る 1 行の文。"""
         text, where = one_line(s.head.get(key, "")), f"{s.kind} {short(s.name)}"
         if len(text) > limit:
             self.problems.append(f"{where}: {key} は {limit} 文字までにする(今は {len(text)})")
@@ -522,6 +522,7 @@ UNSURE_MAX = 500
 CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。"
 LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
+UNEXPLAINED = "今あるページの文章を直すなら、`page` の項目に `why: <分かったことと、どう直したかを 1 行で>` を足す(履歴に残る。本文は送り直さなくてよい)"
 GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使う AI に、書きかけがあると知らせる)。"
 
 
@@ -831,11 +832,15 @@ def _try(session: Session, view: Tree, change: dict) -> tuple[Tree, Outcome, dic
     """手元のページに当ててみる。つながらない間も書けるように、引用した根拠の題名などを読めないだけなら、続ける(公開の直前に読む)。"""
     args, lost = (view, change, session.config, session.now), session.repo.state().get("lost")
     try:
-        return build(*args, lost=lost)
+        trial, outcome, problems = build(*args, lost=lost)
     except Unreadable:
         if session.repo.reachable():
             raise
-        return build(*args, lost=lost, loose=True)
+        trial, outcome, problems = build(*args, lost=lost, loose=True)
+    for op in change["ops"]:  # 文章が変わるかは、当ててみて分かる(タグや日数だけ・切れたリンクだけの直しには、要らない)
+        if op["op"] == "page" and op["base"] is not None and op["path"] in outcome.rewritten and not op["why"]:
+            problems.setdefault(op["path"], []).append(Finding(ERROR, short(op["path"]), UNEXPLAINED))
+    return trial, outcome, problems
 
 
 def _next_mark() -> str:
@@ -953,7 +958,7 @@ def _spelled(session: Session, draft: Draft, change: dict) -> list[str]:
 
 def _digest(change: dict) -> str:
     """下書きの中身の指紋。当てた後の文章は、ほかの人の直しでも変わるので、別に比べる(publish.marks)。"""
-    parts: list = [[op["path"], op["fields"], op["text"], (op["base"] or {}).get("text")] for op in change["ops"] if op["op"] == "page"]
+    parts: list = [[op["path"], op["fields"], op["text"], (op["base"] or {}).get("text"), *filter(None, [op["why"]])] for op in change["ops"] if op["op"] == "page"]
     parts += [[op["path"], op["to"], op["read"], op["to_read"]] for op in change["ops"] if op["op"] == "retire"]
     parts += [[op["path"], op["read"], [_name_of(i) for i in op["evidence"]]] for op in change["ops"] if op["op"] == "verify"]
     evidence = [[_name_of(pages.stem_of(e["path"])), e["title"], e["kind"], e["from"], e["url"], e["body"]] for e in change["evidence"]]
@@ -1146,6 +1151,8 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             out += ["前の文章からの違い:", "", fence("違い", "\n".join([*fields, *diff]) or "(文章は変わらない)"), ""]
             if fields:
                 out += ["項目が変わっている。本文が同じでも、前からある根拠を読んで、新しい項目(とくに説明と確度)が言えるかを見る。", ""]
+        if op["why"]:
+            out += ["直した理由(履歴に残り、公開した後は直せない):", "", fence("直した理由", op["why"]), ""]
         beside(op["path"], doc, rivals)
     for op in change["ops"]:
         if op["op"] != "verify" or op["path"] not in outcome.settled:

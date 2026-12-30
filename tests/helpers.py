@@ -229,7 +229,7 @@ def evidence(name: str = "log", body: str = "> build\nerror LNK2019", title: str
 def page(name: str = "common/build/foo", title: str = "foo のリンクが止まる", body: str | None = "**要点**: bar.lib が要る。[^log]", **fields: str) -> str:
     head = {"type": "Finding", "title": title, "description": "foo には bar.lib が要る。", "tags": "msvc", "keywords": "LNK2019", "confidence": "◎"}
     if "base" in fields:
-        head = {}
+        head = {"why": "試しに直した。"}
         if title != "foo のリンクが止まる":
             head["title"] = title
     head.update(fields)

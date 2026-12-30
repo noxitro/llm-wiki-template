@@ -19,7 +19,7 @@ from . import custom, pages
 from .apply import TEXT_OPS, Applier, Outcome, load, text_mark
 from .check import BAD_LIMIT, BAD_REFERENCE, BAD_SOURCE, BAD_STATUS, ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
-from .frontmatter import Doc, YamlError, strings_of
+from .frontmatter import Doc, YamlError, strings_of, text_of
 from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
@@ -161,7 +161,7 @@ def remember_lost(repo: Repo, change: dict) -> None:
 
 def _name(op: dict) -> str:
     """見せるときの、操作の相手の名前。消すファイルの名前は、UTF-8 でないことがある。"""
-    return f"scope {op['name']}" if op["op"] in ("shut", "unshut") else visible(short(op["path"]))
+    return f"scope {op['name']}" if op["op"] in ("shut", "unshut", "scope") else visible(short(op["path"]))
 
 
 def names_of(change: dict) -> str:
@@ -306,15 +306,79 @@ def judged(seen: object, now: dict[str, str]) -> bool:
     return all(isinstance(seen, dict) and seen.get(path) == mark for path, mark in now.items())
 
 
-VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "close": "使わないことにする", "reopen": "また使う", "question": "人に聞くことを残す", "shut": "閉じる", "unshut": "開ける", "scope": "scope を足す", "init": "始める", "purge": "消す"}
+# ---------------------------------------------------------------------------
+# コミットの文
+# ---------------------------------------------------------------------------
+
+VERBS = {"verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "close": "使わないことにする", "reopen": "また使う", "question": "人に聞くことを残す", "shut": "閉じる", "unshut": "開ける", "scope": "足す", "init": "始める", "purge": "消す"}
+# 題名を書かない操作。消すものの題名は、履歴に写さない
+UNTITLED = ("shut", "unshut", "scope", "init", "purge")
+# コミットの文にあると、読んだ側が動く書き方と、動かなくするための空白の入れ方
+_ACTS = (
+    (re.compile(r"\[(skip[ _-][\w-]+|[\w-]+[ _-]skip|no[ _-]ci)\]", re.ASCII | re.IGNORECASE), r"[ \1 ]"),  # GitHub や GitLab が、ワークフローを動かさない
+    (re.compile(r"(#|\bGH-|/(?:issues|pull|merge_requests)/)(?=\d)", re.ASCII | re.IGNORECASE), r"\1 "),  # `Fixes #12` などで issue を閉じる。別のリポジトリの issue にも、触れたという記録を残す
+)
 
 
-def message(change: dict, outcome: Outcome) -> str:
-    ops = change["ops"]
-    head = f"wiki: {_name(ops[0])} を{VERBS[ops[0]['op']]}" if ops[0]["op"] not in ("scope", "init") else f"wiki: {VERBS[ops[0]['op']]}"
-    lines = [head + (f"(ほか {len(ops) - 1} 件)" if len(ops) > 1 else ""), ""]
-    if len(ops) > 1:
-        lines += [*(f"- {VERBS[op['op']]}: {_name(op)}" for op in ops), ""]
+def _still(text: object) -> str:
+    """人や AI が書いた文字を、コミットの文に入れる形。1 行にして、読んだ側が動く書き方を、動かなくする。"""
+    line = one_line(text_of(text))
+    for pattern, spaced in _ACTS:
+        line = pattern.sub(spaced, line)
+    return line
+
+
+def _verb(op: dict, outcome: Outcome) -> str:
+    """操作の呼び名。どう変わったかが、名前だけで分かるようにする。"""
+    kind, path = op["op"], op["path"]
+    if op in outcome.dropped:
+        return "根拠だけを残す"
+    if kind == "page":
+        return "新しく書く" if op.get("base") is None else "直す" if path in outcome.rewritten else "リンクを直す" if path in outcome.relinked else "タグや日数を直す"
+    return "確かめて、確定にする" if kind == "verify" and path in outcome.settled else VERBS[kind]
+
+
+def _told(op: dict) -> list[str]:
+    """何のことか・なぜかの文。新しいページは説明、直しと「使わない」は理由、人への質問は、その質問。"""
+    kind = op["op"]
+    found = [op["fields"].get("description") if kind == "page" and op.get("base") is None else "", op.get("why"), op["description"] if kind == "scope" else "", op["text"] if kind == "question" else ""]
+    return [line for line in map(_still, found) if line]
+
+
+def message(change: dict, outcome: Outcome, tree: Tree) -> str:
+    """コミットの文。tree は、変更を当てた後の木。
+
+    1 行目は、どうしたかと題名。その下に理由、ページの場所、この変更で足した根拠。AI に書いてもらうのは、直した理由(`why`)だけで、ほかは変更そのものから作る。
+    公開した後は直せないので、入れるのは、点検を通した文字だけにする。
+    """
+    evidence = {pages.stem_of(e["path"]): e for e in change.get("evidence", [])}
+
+    def proofs(op: dict) -> list[dict]:
+        return [evidence[i] for i in dict.fromkeys([*(op.get("evidence") or []), *pages.cited_ids(op.get("text") or "")]) if i in evidence]
+
+    def did(op: dict) -> bool:
+        """何かを変えたか。入れなかった確かめた記録も、根拠を置いていれば数える。"""
+        return any(e["path"] in outcome.evidence for e in proofs(op)) if op in outcome.dropped else bool({op["path"], op.get("to")} & {*outcome.touched})
+
+    def called(op: dict) -> str:
+        """相手のページの題名。読めなければ、場所。"""
+        doc = load(tree, op["path"], soft=True)
+        return (_still(doc.get("title")) if doc else "") or _name(op)
+
+    ops = [op for op in change["ops"] if did(op)] or change["ops"]
+    first, alone = ops[0], len(ops) == 1
+    untitled = first["op"] in UNTITLED
+    head = VERBS["init"] if first["op"] == "init" else f"{_name(first)} を{VERBS[first['op']]}" if untitled else f"{_verb(first, outcome)}「{called(first)}」"
+    lines = [f"wiki: {head}" + ("" if alone else f"(ほか {len(ops) - 1} 件)"), ""]
+    if alone and (told := _told(first)):
+        lines += [*(f" {line}" if line.startswith("Wiki-") else line for line in told), ""]  # 行の頭の `Wiki-` は、末尾の記録と読まれる(is_published)
+    for op in [] if alone and untitled else ops:  # 題名を書かない操作が 1 つだけなら、場所は 1 行目にある
+        lines.append(f"- {_verb(op, outcome)}: {_name(op)}" + (f" → {visible(short(op['to']))}" if op.get("to") else "") + ("" if alone or op["op"] in UNTITLED else f"「{called(op)}」"))
+        lines += [] if alone else [f"  {line}" for line in _told(op)]
+        if found := proofs(op):
+            lines.append(f"  根拠: {' / '.join(_still(e['title']) for e in found)}")
+    if lines[-1]:
+        lines.append("")
     if outcome.dropped:
         lines += [f"今のページに合わず、入れなかった操作: {', '.join(VERBS[op['op']] + ' ' + _name(op) for op in outcome.dropped)}", ""]
     # 確かめた記録だけの審査は、文章の審査と分ける(審査を通らずに入った文章まで、審査に通ったことにしない)
@@ -324,6 +388,12 @@ def message(change: dict, outcome: Outcome) -> str:
     # 末尾の行の間には、空行を入れない(git が、最後のまとまりだけを読む)
     return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change.get('plugin'))}Wiki-Review: {reviewed}", *(["Wiki-Unattended: yes"] if change.get("unattended") else []),
                       *(f"{UNREVIEWED}: {path}" for path in only)]) + "\n"
+
+
+def places(subject: str, body: str) -> list[str]:
+    """コミットの文に並べた場所(前の版が書いた分も)。1 行目に出ているものは除く。この道具が書いたコミットでなければ、空。"""
+    found = [place.strip() for place in re.findall(r"^- [^:\n]+: ([^「\n]+)", body, re.MULTILINE)] if subject.startswith("wiki: ") else []
+    return [place for place in found if place not in subject.split()]
 
 
 def plugin_line(version: str | None) -> str:
@@ -462,7 +532,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
                 take_out(change, "review", "")
                 (result.unjudged if answering else result.put_back).append((change, outcome if answering else ""))
                 continue
-            outcome.idle = not trial.save(message(change, outcome), (change["user"], change["email"]))
+            outcome.idle = not trial.save(message(change, outcome, trial), (change["user"], change["email"]))
             moved = moved or not outcome.idle
             tree = trial
             made.append((change, outcome))
@@ -628,7 +698,7 @@ def refresh_view(repo: Repo, config: dict, now: datetime) -> None:
         # 中身が変わったページにだけ重ねる(根拠だけを置いたページも含む)
         sources = sources_of(change)
         above = {**layers, **{path: [*layers.get(sources.get(path, path), []), change["id"]] for path in outcome.touched}}
-        if tree.save(f"{message(change, outcome)}{LAYERS}: {json.dumps(above)}\n", (change["user"], change["email"]), format_time(moment)):
+        if tree.save(f"{message(change, outcome, tree)}{LAYERS}: {json.dumps(above)}\n", (change["user"], change["email"]), format_time(moment)):
             layers = above
         layered[change["id"]] = laid
     repo.set_view(tree.commit if tree else None)

@@ -1439,7 +1439,8 @@ class MaintainPageTest(WikiTest):
                 self.assertRegex(a.wiki("list", *args), rf"(?m)^{count} ページ")
         got = a.wiki("history", "render/three")
         self.assertEqual(len(re.findall(r"^- ", got, re.MULTILINE)), 1)
-        self.assertIn("alice: wiki: render/three を書く", got)
+        self.assertRegex(got, "(?m)alice: wiki: 新しく書く「描画が毎回おそい」$")
+        self.assertRegex(a.wiki("history"), "(?m)alice: wiki: 新しく書く「描画が毎回おそい」 — render/three$")  # 題名だけでは開けないので、場所を添える
 
 
 if __name__ == "__main__":
