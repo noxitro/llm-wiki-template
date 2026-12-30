@@ -411,7 +411,7 @@ function address({ verb = '', name = '' }, made) {
   if (['page', 'folder', 'scope'].includes(verb) && name) {
     const steps = name.split('/');
     const last = verb === 'page' ? steps.length - 1 : steps.length;
-    if (wiki.many || last === 1) parts.push(plate(steps[0]));
+    if (last && (wiki.many || last === 1)) parts.push(plate(steps[0]));
     parts.push(...steps.slice(1, last).map((s, i) => h('a', { href: to(`folder/${steps.slice(0, i + 2).join('/')}`) }, s)));
   }
   if (verb && !(verb === 'scope' || verb === 'folder')) parts.push(h('span', { class: 'now', 'aria-current': 'page' }, bare(made.title)));

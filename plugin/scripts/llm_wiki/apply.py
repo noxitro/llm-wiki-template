@@ -106,7 +106,7 @@ def snapshot(doc: Doc, path: str, tree: Tree) -> dict:
         **{name: strings_of(doc.get(key)) for name, key in LIST_FIELDS.items()},
         "valid_days": doc.get(X_VALID_DAYS) if isinstance(doc.get(X_VALID_DAYS), int) else None,
         "text": canonical(doc.body, text_of(doc.get("title")), path, tree),
-        "sources": dicts_of(doc.get("sources")),
+        "sources": [{**e, "resource": pages.source_at(path, text_of(e.get("resource")))} for e in dicts_of(doc.get("sources"))],
     }
 
 
@@ -168,7 +168,7 @@ class Applier:
             if op["op"] == "retire":
                 self.refused[op["path"]] = merge_rule(tree, op["path"], self.going[op["path"]], came, new, back, config, now)
                 doc = load(tree, op["path"])
-                for entry in dicts_of(doc.get("sources")) if doc else []:
+                for entry in dicts_of(pages.root_sources(doc, op["path"]).get("sources")) if doc else []:
                     self.borrowed.setdefault(text_of(entry.get("id")), entry)
 
     def run(self) -> Outcome:
@@ -268,7 +268,7 @@ class Applier:
         now = self.before.get(path) if op["op"] in ("verify", "seen", "question") else None
         if op.get("read") is not None and op["read"] != (now or text_mark(doc)):
             raise Conflict("text", path)
-        return doc
+        return pages.root_sources(doc, path)  # 書き戻す形は、いつも `/` から
 
     def _written_after(self, doc: Doc) -> datetime:
         """新しい文章の日時。前の版と区別できるように、必ず前より後にする。"""
@@ -370,13 +370,25 @@ class Applier:
         if merged["text"] is None:
             raise Conflict("text", path)
         for name, key in LIST_FIELDS.items():
-            doc.set(key, merge_list(base[name], current[name], mine[name]) or None)
+            merged_list = merge_list(base[name], current[name], mine[name])
+            if merged_list != current[name]:  # 変えていなければ、読み取れない項目も、書いてあるまま残す
+                doc.set(key, merged_list or None)
         changed = [name for name in (*TEXT_FIELDS, "text") if merged[name] != current[name]]
         relinked = changed == ["text"] and pages.only_links_fixed(current["text"], merged["text"], path, self._reached)
-        expired, before = not self._in_term(doc) and pages.expected_status(doc, self.config)[0] == "stable", doc.get(X_VALID_DAYS)
+        odd = pages.odd_status(doc)
+        if odd and self.change.get("unattended") and (relinked or not changed):  # 確定から外した人の代わりに、AI が戻さない
+            self.outcome.notes.append(f"{short(path)}: status の「{odd[:40]}」は、この wiki が知らない値。人が見ていない実行なので、残した(人がいる作業で直す)")
+        elif odd:
+            doc.set("status", "draft")  # この後で、記録から決め直す
+            self.outcome.notes.append(f"{short(path)}: status の「{odd[:40]}」は、この wiki が知らない値なので、記録から決め直した")
+        expired, before, limit = not self._in_term(doc) and pages.expected_status(doc, self.config)[0] == "stable", doc.get(X_VALID_DAYS), doc.get("stale_after")
+        own = pages.own_limit(doc, self.config)
         doc.set(X_VALID_DAYS, merged["valid_days"])
+        if own:  # 前の日数で決めた期限を、ほかの道具が決めた早い期限と取り違えない
+            doc.set("stale_after", None)
         if expired and (relinked or not changed) and self._in_term(doc):  # 確かめ直しも審査も無しに、確定へ戻る道になる
             doc.set(X_VALID_DAYS, before)
+            doc.set("stale_after", limit)
             self.outcome.notes.append(f"{short(path)}: 要再確認のページは、日数を延ばしただけでは確定に戻さないので、日数は元のままにした。確かめ直して verify する。日数は、その後に変える")
         if relinked:
             self.outcome.relinked.append(path)
@@ -391,10 +403,12 @@ class Applier:
                 doc.set(key, None)
             for name, key in TEXT_FIELDS.items():
                 doc.set(key, merged[name] or None)
-            if not parse_time(text_of(doc.get(X_CREATED)), date_ok=True):
+            if not parse_time(text_of(doc.get(X_CREATED))):
                 doc.set(X_CREATED, format_time(self.now)[:10])
         doc.body = merged["text"]
         self._finish(path, doc, base)
+        if odd and path not in self.outcome.rewritten and self._in_term(doc):  # 文章はそのままで確定になるので、審査を通す
+            self.outcome.settled.append(path)
 
     def _welcome(self, path: str) -> None:
         """使わないことにした scope には、文章を増やさない。書いた後、出すまでの間に閉じられていることもある。"""
@@ -444,8 +458,17 @@ class Applier:
             self.outcome.notes.append(f"{short(path)}: すでに確定していて期限内なので、足さない")
             return
         event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {}), **({X_AUTO: True} if auto else {})}
+        own, limit, needed = pages.own_limit(doc, self.config), parse_time(doc.get("stale_after")), self.config["min_verifications"]
         doc.set("verified", [*list_of(doc.get("verified")), event])
+        times = pages.counted(doc, self.config, auto=True)
+        # ほかの道具や人が早めた期限は、その後に、要る人数が確かめ直したら終わり
+        if own or needed == 1 or limit and len(times) >= needed and times[needed - 1] >= limit:
+            doc.set("stale_after", None)
+        elif limit is None:  # 読めない値のままでは、残りの人が確かめたのが、この後かを比べられない
+            doc.set("stale_after", format_time(at))
         self._finish(path, doc)
+        if odd := pages.odd_status(doc):
+            self.outcome.notes.append(f"{short(path)}: status に、この wiki が知らない値「{odd[:40]}」が書いてあるので、確かめた記録を足しても確定にはならない。人がそうした理由が無いと分かれば、page で直す")
         if not settled and self._in_term(doc):
             self.outcome.settled.append(path)
         elif auto and not settled:
@@ -479,6 +502,7 @@ class Applier:
             raise Conflict("text", target)
         if refused := self.refused[path]:
             raise Conflict("stay", path, refused=refused)
+        pages.root_sources(new, target)
         unused, asked = strings_of(doc.get(X_UNUSED)), pages.question_of(doc)
         # まとめることは、答えとみなさない。質問は残す方に移し、外すのは、残す方に答えを渡したときだけ
         kept, replies = pages.question_of(new), self._replies(target, new)
@@ -555,8 +579,10 @@ class Applier:
             self.outcome.notes.append(f"{short(path)}: もう「使わない」になっている")
             return
         doc = self._open(op)
+        # 記録から決め直せない値は、また使うときに戻す(戻さないと、確かめ直さずに確定になる)
+        was = {**({"status": odd} if (odd := pages.odd_status(doc)) else {}), **({} if pages.own_limit(doc, self.config) else {"stale_after": doc.get("stale_after")})}
         doc.set("status", "deprecated")
-        doc.set(X_CLOSED, {"by": self.change["by"], "at": format_time(self.saved_at), X_USER: self.change["user"], "why": op["why"]})
+        doc.set(X_CLOSED, {"by": self.change["by"], "at": format_time(self.saved_at), X_USER: self.change["user"], "why": op["why"], **({"was": was} if was else {})})
         for key in ("stale_after", X_SEEN, X_SEEN_BY_PERSON):
             doc.set(key, None)
         self._write(path, doc)
@@ -640,14 +666,14 @@ class Applier:
                        X_KIND: "file", X_PURGED: True}, "このファイルの中身は消した。")
             self.tree.write(path, doc.render(EVIDENCE_ORDER))
             for page, text in self.tree.read_all(self.tree.pages(), "引用しているページに写った題名を、全部は消せない。").items():
-                if resource_of(path) in text:
+                if path.rsplit("/", 1)[-1] in text:
                     self._forget_title(page, resource_of(path))
         self.outcome.touched.append(path)
 
     def _forget_title(self, page: str, resource: str) -> None:
         """根拠の題名は、ページの sources と脚注にも写っている。"""
         doc = load(self.tree, page)
-        entries = [{**e, "title": "(中身を消した根拠)"} if text_of(e.get("resource")) == resource else e for e in dicts_of(doc.get("sources"))]
+        entries = [{**e, "title": "(中身を消した根拠)"} if pages.source_at(page, text_of(e.get("resource"))) == resource else e for e in dicts_of(doc.get("sources"))]
         if entries:
             doc.set("sources", entries)
             title = text_of(doc.get("title"))

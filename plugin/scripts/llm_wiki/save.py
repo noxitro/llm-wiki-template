@@ -59,6 +59,10 @@ class Draft:
         self.known: dict | None = None
         # 中身を読むだけで、何も渡していない(やり直しの数に入れない)
         self.reading = False
+        # いま動かしているのが、人のいない実行か(receive が決める)
+        self.alone = False
+        # 人がいないと分かるのが、前の申告だけのときの、進み方
+        self.way_back = ""
 
     @classmethod
     def new(cls, session: Session, by: str, maintain: bool) -> "Draft":
@@ -106,6 +110,8 @@ class Draft:
         mark = work_mark()
         still = self.unattended and not answered and (not given or self.data.get("session") == mark)
         self.data["unattended"] = declared or still or (given or answered) and unattended()
+        # 申告した作業の印。ほかの作業が開いただけで、書いた作業にいる人が答えられなくならないように、分けて残す
+        self.data["declared"] = mark if declared else self.data.get("declared", "") if still else ""
         if given:
             self.data["session"] = mark
 
@@ -528,13 +534,19 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     session.require_permission()
     if (pick is not None or answered) and not draft_id:
         raise WikiError("--pick と --answered は、`save --id <番号>` と一緒に使う", state="errors")
+    given = bool(text and text.strip())
+
+    def only_people(data: dict) -> None:
+        """人の答えを、AI が代わりに決めない。公開待ちから戻したり、区切りを入れたりする前に断る。"""
+        if (pick is not None or answered) and _nobody(data, declared):
+            raise WikiError(f"人が見ていない実行では、--pick と --answered は使えない(答える人がいない)。{_leave_it(draft_id, bool(maintain or data.get('maintain')))}{_way_back(draft_id, declared)}"
+                            + ("。いま渡した区切りは受け取っていないので、もう一度、一緒に渡す" if given else ""), state="errors")
     if answered and later is not None:
         raise WikiError("--answered と --later は、一緒に使えない", state="errors")
     if later is not None and maintain:
         raise WikiError(NOT_IN_REVIEW, state="errors")
     if not draft_id and (not ACTOR_RE.match(by or "")):
         raise WikiError("--by に、書いている AI を <ハーネス>/<モデル> の形で書く(例: claude-code/claude-opus-5-6)", state="errors")
-    given = bool(text and text.strip())
     parsed = parse(text or "") if given or not draft_id else None
     unread = ["", *(f"- {p}" for p in parsed.problems)] if parsed else []
     if parsed and parsed.problems and draft_id and Outbox(session.repo).of_draft(draft_id):  # 読めないものと引き換えに、下書きへ戻さない
@@ -544,7 +556,11 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     waiting = Outbox(session.repo).of_draft(draft_id) if draft_id else None
     if later is not None and waiting and waiting["draft"].get("maintain"):  # 断るだけなのに、公開待ちから外さない
         raise WikiError(NOT_IN_REVIEW, state="errors")
+    if waiting:
+        only_people(waiting["draft"])
     draft = Draft.load(session, draft_id, take_back=given or bool(review)) if draft_id else Draft.new(session, by, maintain)
+    only_people(draft.data)
+    draft.alone, draft.way_back = _nobody(draft.data, declared), _way_back(draft.id, declared)
     if by and ACTOR_RE.match(by):
         draft.data["by"] = by
     if later is not None and draft.data["maintain"]:
@@ -626,6 +642,21 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         return Reply("errors", [f"{e}。", "", f"{again}{GIVE_UP}"], draft)
 
 
+def _nobody(data: dict, declared: bool) -> bool:
+    """いま動かしているのが、人のいない実行か。申告(declared)は、同じ作業の中では、付け忘れても続く。"""
+    return declared or unattended() or bool(work_mark()) and data.get("declared") == work_mark()
+
+
+def _leave_it(draft_id: str, maintain: bool) -> str:
+    """答える人がいないときに、どうするか。"""
+    return "決められないことは、`question` で、人に聞くこととしてページに残す" if maintain else f"`save --id {draft_id} --later` で、この PC に残す(次に人がいる作業で聞く)"
+
+
+def _way_back(draft_id: str, declared: bool) -> str:
+    """人がいないと分かるのが、この作業の前の申告だけなら、人が戻ってきたときの進み方。"""
+    return "" if declared or unattended() else f"。人が、いまここで答えられるなら、`discard {draft_id}` で消し、`--unattended` を付けずに、もう一度全部を渡す"
+
+
 def _rewritten(old: list[Section], new: Parsed) -> list[str]:
     """前に渡した分が残らないページ。取り消したか、本文ごと書き直したか、本文の無い page の項目を全部書き直した。"""
     before = {s.key: s for s in old}
@@ -700,10 +731,13 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
     if later:
         draft.store("later" if new else DOUBT)
         return Reply("later", [f"人の答えを待つ分として、この PC に残した: {_pages_in(draft.data)}。{days if new else ''}人が答えられる作業があれば、そこで聞く。今はこれで終わり(迷っていないページも入っていたら、`remove` で外し、別の下書きで渡して進める)。"], draft)
-    draft.data["asking"] = True
+    draft.data["asking"] = not draft.alone
     draft.store("ask" if new else DOUBT)
     cannot = f"- 質問を閉じられたら: 前にも {draft.data['closed']} 回、答えをもらえなかったので、要らないものとして `discard {draft.id}` で消し、消したことを 1 行で伝える" if draft.data.get("closed", 0) >= 2 else \
         f"- 人が答えられないなら(自動の実行、選択肢を出すツールが無い、質問を閉じられた): `save --id {draft.id} --later \"<迷った所>\"`(中身に迷った所が無ければ、`--later` だけにする)"
+    if draft.alone:  # 使えないコマンドを案内しない
+        left = f"。`remove close <パス>` を渡して外し、人に聞くことを 1 行で書いた `question <パス>` に替える(`save --id {draft.id}`)" if closing and not new else f"。{_leave_it(draft.id, draft.data['maintain'])}"
+        return Reply("ask", [f"人に選んでもらってから進めるもの({_pages_in(draft.data)})だが、人が見ていない実行なので、ここでは決められない{left}{draft.way_back}。{_next_mark()}"], draft)
     doubt = [*_doubt(draft), "", *alike] if unsure else []
     how = f"- 場所を変えるなら、`remove page <前のパス>` と、新しいパスの `page`(項目と本文の全部)を渡す。{_next_mark()}"
     if closing and not new:
@@ -1083,12 +1117,12 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
     shown = [*outcome.rewritten, *outcome.relinked]
     origins = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}
 
-    def beside(doc: Doc, rivals: list[str]) -> None:
+    def beside(at: str, doc: Doc, rivals: list[str]) -> None:
         """一緒に読む、食い違う相手と根拠。"""
         for rival in rivals:
             path = next((to for to, origin in origins.items() if origin == rival), rival)
             against[origins.get(path, path)] = path
-        cited.extend(r for r in dict.fromkeys(text_of(s.get("resource")) for s in dicts_of(doc.get("sources"))) if r not in cited)
+        cited.extend(r for r in dict.fromkeys(pages.source_at(at, text_of(s.get("resource"))) for s in dicts_of(doc.get("sources"))) if r not in cited)
 
     for op in change["ops"]:
         if op["op"] != "page" or op["path"] not in shown:
@@ -1112,7 +1146,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             out += ["前の文章からの違い:", "", fence("違い", "\n".join([*fields, *diff]) or "(文章は変わらない)"), ""]
             if fields:
                 out += ["項目が変わっている。本文が同じでも、前からある根拠を読んで、新しい項目(とくに説明と確度)が言えるかを見る。", ""]
-        beside(doc, rivals)
+        beside(op["path"], doc, rivals)
     for op in change["ops"]:
         if op["op"] != "verify" or op["path"] not in outcome.settled:
             continue
@@ -1120,7 +1154,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
         out += [f"## 確かめたページ {short(op['path'])}(この記録で確定になる)", "", f"文章は{'上に出した' if op['path'] in shown else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", "",
                 *([] if op["path"] in shown else [fence(short(op["path"]), after), ""])]
         doc = Doc.parse(after)
-        beside(doc, pages.rivals(doc.body, op["path"]))
+        beside(op["path"], doc, pages.rivals(doc.body, op["path"]))
     for op in change["ops"]:
         if op["op"] != "retire" or op["path"] not in outcome.retired:
             continue

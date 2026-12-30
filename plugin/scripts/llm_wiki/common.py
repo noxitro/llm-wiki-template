@@ -152,9 +152,10 @@ def work_mark() -> str:
 def unattended() -> bool:
     """人が見ていない実行だと、環境から分かるか。分からない道具では False(AI の申告 `save --unattended` で補う)。
 
-    Claude Code の `-p` は ATTENDED を 0 に、GitHub Actions は CI を true にする。Claude Code の方は公式の一覧に載っていないので、0 のときだけを使う。
+    Claude Code の `-p` は ATTENDED を 0 に、GitHub Actions は CI を true にする。人がいる Claude Code では ATTENDED が 1 になるので、そのときは、CI という環境変数があっても、人がいるとみなす。ATTENDED は公式の一覧に載っていないので、無いときは決めつけない。
     """
-    return os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" or os.environ.get("CI", "").lower() in ("true", "1")
+    told = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+    return told == "0" or told != "1" and os.environ.get("CI", "").lower() in ("true", "1")
 
 
 def plugin_version() -> str:
@@ -245,10 +246,10 @@ _TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(\.\d+)?([Zz]
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def parse_time(value: Any, date_ok: bool = False) -> datetime | None:
-    """RFC 3339 の日時。時差が無い・秒が無いものは読めないとみなす。
+def parse_time(value: Any, date_ok: bool = True) -> datetime | None:
+    """RFC 3339 の日時。日付だけの値は、UTC の 0 時と読む(OKF §5)。時差が無い・秒が無いものは読めないとみなす。
 
-    date_ok なら、日付だけの値を UTC の 0 時と読む(OKF §5.5 の stale_after)。
+    date_ok を False にするのは、この wiki が書く形(時刻まで要る)かを点検するときだけ。
     """
     if not isinstance(value, str):
         return None

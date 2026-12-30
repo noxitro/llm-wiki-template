@@ -7,7 +7,7 @@ import { blocks } from './markup.js';
 import { go, kept, remember, write } from './nav.js';
 import { chosen, choose, forget, GROUPS, LINES, net, rearrange, usualLines } from './net.js';
 import { USUAL } from './force.js';
-import { away, failed, ORDER, paged, placed, state, tally, topic, troubles, typeName, waiting } from './parts.js';
+import { away, failed, ORDER, paged, placed, state, tagged, tally, topic, troubles, typeName, waiting } from './parts.js';
 import { flip, has, markButton, queryBar } from './query.js';
 import { ask, detail, pageUrl, site, subject, term, to, unread, wiki } from './store.js';
 
@@ -17,7 +17,7 @@ const COLORS = {
   topic: ['話題', r => subject(r.path), v => topic(v) || v, v => term('path', `${v}/`)],
   type: ['種類', r => r.type, typeName, v => term('type', typeName(v))],
   state: ['状態', r => r.state, v => site.states[v], v => term('state', site.states[v])],
-  tag: ['タグ', r => r.tag, v => `#${v}`, v => term('tag', v)],
+  tag: ['タグ', r => r.labels, v => `#${v}`, v => term('tag', v)],
   user: ['書いた人', r => r.user, v => v, v => term('user', v)],
 };
 const FORCES = { group: ['まとまり', 0, 3], repel: ['点どうしの間隔', 0.3, 3], link: ['線の引く力', 0, 2.5], distance: ['線の長さ', 0.4, 3], center: ['真ん中へ寄せる力', 0.3, 3] };
@@ -232,7 +232,7 @@ export async function map({ params, signal }) {
   function paint() {
     const { rows, count } = board.net;
     const [, of, show, written] = COLORS[at.color];
-    const all = at.color === 'state' ? ORDER.map(s => [s, rows.filter(r => r.state === s).length]).filter(e => e[1]) : tally(rows, of);
+    const all = at.color === 'state' ? ORDER.map(s => [s, rows.filter(r => r.state === s).length]).filter(e => e[1]) : at.color === 'tag' ? tagged(rows) : tally(rows, of);
     const own = at.color === usual;  // いつもの色は、ほかの画面の点と同じ
     const hue = own ? wiki.zones : new Map(all.slice(0, HUES).map(([value], i) => [value, i + 1]));  // 色は、値に付ける。絞り込んでも、塗り替えない
     const tint = r => hue.get([of(r)].flat().find(v => hue.get(v))) ?? 0;

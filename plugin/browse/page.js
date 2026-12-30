@@ -8,7 +8,7 @@ import { blocks, inline, plain } from './markup.js';
 import { marked, onMarks, toggleMark, visited } from './mine.js';
 import { kept, write } from './nav.js';
 import { dated, empty, joined, pageLink, person, place, soon, SURE, typeName, until } from './parts.js';
-import { proofs } from './proof.js';
+import { elsewhere, proofs } from './proof.js';
 import { ask, detail, github, headingId, pageUrl, Problem, term, to, wiki } from './store.js';
 import { around } from './ties.js';
 import { forTeam, trust, wrong } from './trust.js';
@@ -157,7 +157,9 @@ function read(found, shelf) {
   prose.querySelector('.told.conflict')?.setAttribute('id', 'conflict');  // 信頼の行の「その場所へ」の行き先
   const show = (note, touched) => {
     const source = by.get(note.dataset.note);
-    if (source) showEvidence(note, source.path, source.title, touched);
+    const other = source && elsewhere(source);
+    if (other) showNote(note, other, touched);
+    else if (source) showEvidence(note, source.path, source.title, touched);
     else showNote(note, inline(found.defs[note.dataset.note] ?? []), touched);
   };
   prose.addEventListener('click', event => {
@@ -242,7 +244,7 @@ function record(found) {
     pair('書いた日', t.at ? dated(t.at) : null),
     pair('作った日', found.created),
     pair('確かめた記録', checks.length ? h('ul', null, checks) : null),
-    pair('確かめ直す期限', t.until ? [dated(t.until), `(${until(t.until)}。確かめてから ${t.days} 日)`] : null),
+    pair('確かめ直す期限', t.malformed ? `${t.until}(日時として読めない値)` : t.until ? [dated(t.until), `(${until(t.until)}。${t.given ? 'ファイルに書いてある期限' : `確かめてから ${t.days} 日`})`] : null),
     pair('確かめ直すきっかけ', t.when || null),
     pair('確度', found.confidence ? `${found.confidence} ${SURE[found.confidence] ?? ''}` : null),
     pair('探すための語', found.keyword.length ? joined(found.keyword.map(k => h('a', { href: to('search', { q: term('keyword', k) }) }, k))) : null),

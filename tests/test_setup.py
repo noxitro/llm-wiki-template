@@ -1326,12 +1326,12 @@ class MaintainPageTest(WikiTest):
     def test_files_that_are_not_pages(self) -> None:
         self.world.seed({"wiki/common/plain.md": "# 手で置いたメモ\n", "wiki/common/untyped.md": "---\ntitle: x\n---\n# x\n"})
         a = self.world.pc("alice")
-        for text in (a.wiki("maintain"), a.wiki("list", "--state", "unchecked"), a.wiki("list")):
-            self.assertIn("common/plain", text)
-            self.assertIn("common/untyped", text)
-        self.assertNotIn("common/plain", a.wiki("list", "--scope", "net"))
+        for name in ("common/plain", "common/untyped"):
+            self.assertRegex(a.wiki("maintain"), name + r"\n   理由: ページの形になっていない")
+            self.assertNotIn(name, a.wiki("list") + a.wiki("list", "--state", "unchecked"))
         a.write(evidence(), page("common/plain", base=a.base("common/plain"), title="手で置いた話", type="Finding", description="d", tags="build", confidence="◎"))
-        self.assertNotIn("common/plain", a.wiki("list", "--state", "unchecked"))
+        self.assertIn("common/plain", a.wiki("list"))
+        self.assertNotIn("common/plain\n   理由: ページの形になっていない", a.wiki("maintain"))
 
     def test_a_name_that_breaks_the_rules_is_moved(self) -> None:
         a = self.world.pc("alice")
@@ -1361,8 +1361,7 @@ class MaintainPageTest(WikiTest):
         self.assertState(a.save(section("move", "common/Setup", base=a.base("common/Setup"), to="common/set-up")), "published")
         # frontmatter が無ければ、移すことも、廃止することもできない
         told = a.wiki("maintain")
-        self.assertRegex(told, r"common/Memo\n   理由: 点検のエラー: 名前.*\n   すること: 根拠を取れることだけを、決まりに合う新しい場所に page で書く")
-        self.assertNotIn("ページの形になっていない", told)  # 同じことを 2 回は言わない
+        self.assertRegex(told, r"common/Memo\n   理由: ページの形になっていない.*\n   すること: 根拠を取れることだけを、決まりに合う新しい場所に page で書く")
 
     def test_pages_seen_before_wait_for_the_others(self) -> None:
         """期限の切れたページは、見ただけでは候補から無くならない。戻ってきても、まだ見ていないページより後にする。"""

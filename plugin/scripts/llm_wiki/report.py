@@ -6,7 +6,7 @@ from functools import cache, reduce
 from typing import Callable, Iterable
 
 from . import custom, pages, setup
-from .check import (DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, QUESTION_MAX, RECHECK_MAX, TITLE_MAX, WARN, WHY_MAX, Finding, broad_tags, can_merge, check_page_path, check_text, check_tree, render as render_findings,
+from .check import (BAD_LIMIT, BAD_STATUS, DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, QUESTION_MAX, RECHECK_MAX, TITLE_MAX, WARN, WHY_MAX, Finding, broad_tags, can_merge, check_page_path, check_text, check_tree, render as render_findings,
                     which_stays)
 from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_QUESTION, X_RECHECK_WHEN, X_SEEN_BY_PERSON, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
                      WikiError, path_of_resource, read_json, resource_of, scope_of, short, unattended, unmangle, write_json)
@@ -134,13 +134,15 @@ def _show_page(session: Session, tree: Tree, path: str, rivals: Callable[[], dic
     question = "" if closed or shut else one_line(text_of(pages.question_of(doc).get("text")))
     if question and not quiet:
         _remind(session, path)
-    if label == "未点検":
+    if odd := pages.odd_status(doc):
+        head.append(f"status に、この wiki が知らない値「{odd[:40]}」が書いてある。確定とみなさない")
+    elif label == "未点検":
         head.append("だれが何を根拠に書いたかの記録が無い。正しいとみなさない")
     fields = {"type": text_of(doc.get("type")), "title": text_of(doc.get("title")), "description": text_of(doc.get("description")), "tags": ", ".join(strings_of(doc.get("tags"))),
               "keywords": ", ".join(strings_of(doc.get(X_KEYWORDS))), "confidence": text_of(doc.get(X_CONFIDENCE)), "valid_days": str(doc.get(X_VALID_DAYS) or ""),
               "recheck_when": one_line(text_of(doc.get(X_RECHECK_WHEN))), "closed_why": gone.get("closed_why", ""), "question": question}
     body = [*(f"{k}: {v}" for k, v in fields.items() if v), "---", pages.clean_text(doc.body, fields["title"])]
-    sources = [f"[^{text_of(s.get('id'))}]: {text_of(s.get('title'))} — {text_of(s.get('resource')).lstrip('/')}" for s in dicts_of(doc.get("sources"))]
+    sources = [f"[^{text_of(s.get('id'))}]: {text_of(s.get('title'))} — {pages.source_at(path, text_of(s.get('resource'))).lstrip('/')}" for s in dicts_of(doc.get("sources"))]
     out = [*head, "", fence(short(path), "\n".join(body))]
     if sources:  # 本文と同じ囲みに入れると、直すときに、本文の続きとして写される
         out += ["", "このページの根拠(本文では [^名前] で引用する。この一覧はスクリプトが付けるので、本文に写さない):", fence(f"{short(path)} の根拠", "\n".join(sources))]
@@ -160,7 +162,7 @@ STATE_NAMES = {"draft": "下書き", "stable": "確定", "stale": "要再確認"
 
 def listing(session: Session, scope: str = "", state: str = "", kind: str = "", user: str = "") -> str:
     with session.index() as index:
-        nothing = {"status": "unchecked", "stale_after": "", "superseded_by": "", "title": "(題名を読めない)", "type": "?", "user": "", "updated": "", "closed_why": ""}
+        nothing = {"status": "unchecked", "stale_after": "", "superseded_by": "", "title": "(題名を読めない)", "type": "?", "user": "", "updated": "", "closed_why": "", "odd": ""}
         metas = {**index.all(), **{p: pages.as_closed(nothing, session.shut.get(scope_of(p))) for p in index.unreadable()}}
     rows: dict[str, list[str]] = {}
     count = 0
@@ -172,7 +174,8 @@ def listing(session: Session, scope: str = "", state: str = "", kind: str = "", 
             continue
         count += 1
         why = f" — 理由: {meta['closed_why']}" if label == STATE_NAMES["closed"] and meta["closed_why"] else ""
-        rows.setdefault(scope_of(path), []).append(f"- {meta['title']} — {short(path)}({label} / {meta['type']} / {meta['user'] or '?'} / {meta['updated'][:10] or '?'}){why}")
+        odd = f" / status: {meta['odd']}" if meta["odd"] else ""
+        rows.setdefault(scope_of(path), []).append(f"- {meta['title']} — {short(path)}({label}{odd} / {meta['type']} / {meta['user'] or '?'} / {meta['updated'][:10] or '?'}){why}")
     lines = [f"{count} ページ"]
     for name in sorted(rows, key=lambda n: (n != COMMON, n)):
         lines += ["", f"## {name}", *rows[name]]
@@ -247,7 +250,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     config, now = session.config, session.now
     recheck = days(config["maintain_recheck_days"])
     with session.index() as index:
-        metas, unreadable = index.all(), [p for p in index.unreadable() if scope_of(p) not in session.shut]
+        metas, unreadable = index.all(), [p for p in sorted([*index.unreadable(), *index.others()]) if scope_of(p) not in session.shut]
     latest = format_time(now + CLOCK_SKEW)
     for meta in metas.values():  # 時計の進んだ PC が付けた「見た」印で、何年も隠れないように
         meta["seen"] = "" if meta["seen"] > latest else meta["seen"]
@@ -287,6 +290,8 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
         misplaced = check_page_path(path, config)
         if misplaced and path in unreadable:  # 名前のために page も、中身のために move も retire もできない
             return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-manage スキルの purge)"
+        if message == BAD_LIMIT and path in metas and metas[path]["status"] == "stable":  # 下書きには書けない項目。確かめた記録から決め直す。seen では消えない
+            return check(path, "確かめ直して verify").replace(OWN, "書いた本人なので verify はできない。ほかの人が確かめるまで残る(文章が違っていれば page で直す)")
         return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
 
     def alike_to(path: str) -> str:
@@ -318,7 +323,8 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     unjudged = unreviewed(session, metas, tip)
     broken = [(page_path(f.where), f) for f in (lint_findings(session, with_evidence=False) if findings is None else findings) if f.level == ERROR]
     collect(((p, f"点検のエラー: {one_line(f.message)}", fix(p, f.message)) for p, f in broken
-             if is_page(p) and not (auto and f.message.startswith(X_QUESTION))), skip_seen=False)  # 質問の形の誤りは、人が答えて質問が外れると無くなる
+             # 質問の形の誤りは、人が答えて質問が外れると無くなる。知らない status は、人がいる作業でだけ直せる
+             if is_page(p) and not (auto and (f.message.startswith(X_QUESTION) or f.message == BAD_STATUS))), skip_seen=False)
     if findings is None and not auto:  # 根拠を全部読むので、人が頼んだ見直しでだけ見る。自動の見直しでは、点検のエラーとして人に伝わる
         collect(((p, f"根拠 {short(raw)} に、鍵か個人の情報らしいもの({kinds})がある", "根拠を show で読み、本物かを見る(値は、どこにも書かない)。本物なら、場所だけを人に伝える(消せるのは、wiki-manage スキルの purge。鍵なら、先に使えなくする)。"
                   + ("違えば、何もしない(引用しているページが無いので、seen は付けられない)" if p == raw else "違えば seen"))
@@ -352,11 +358,11 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
             for p in oldest(live) if live[p]["recheck_when"] and p not in held and not (auto and live[p]["status"] == "draft") and (written := parse_time(live[p]["updated"])) and now - written > recheck)
     # 急がない。一度でも見直したページは、残すと決めたものなので、挙げない
     used = used_tags(live)
-    broad = broad_tags(used, len(live))
+    broad = broad_tags(used, live)
     collect((p, f"広すぎるタグ {'、'.join(f'`{t}`({used[t]}/{len(live)} ページ)' for t in found)}", "中身に合う、細かい名前のタグに替える(tags の行だけの page)。ほかにタグがあれば、外すだけでもよい。このままでよければ seen")
             for p in oldest(decided) if not live[p]["seen"] and (found := [t for t in broad if t in live[p]["tags"]]))
     # 「見た」印を付けられず、片付くまで挙がり続けるので、最後にする
-    collect(((p, "ページの形になっていない(探しても出ない)", "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable if p not in reasons), skip_seen=False)
+    collect(((p, "ページの形になっていない(探しても出ない)", fix(p, "") if check_page_path(p, config) else "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable if p not in reasons), skip_seen=False)
     # 最近入ったページから少しだけ抜き取り、審査が効いているかを見る。ほかの候補が多くても、枠を残す
     recent = sorted((p for p, m in live.items() if p not in seen_before and p not in held and (not m["seen"] or m["seen"] < m["updated"] <= latest)), key=lambda p: live[p]["updated"], reverse=True)
     limit = top or config["maintain_items"]
@@ -385,7 +391,7 @@ def _leaks(session: Session, live: dict[str, dict]) -> list[tuple[str, str, str]
         doc = Doc.parse(text)
         seen[path] = text_of(doc.get(X_SEEN_BY_PERSON))
         for entry in dicts_of(doc.get("sources")):
-            cites.setdefault(text_of(entry.get("resource")), []).append(path)
+            cites.setdefault(pages.source_at(path, text_of(entry.get("resource"))), []).append(path)
     out = []
     for raw, (kinds, text) in sorted(found.items()):
         try:
@@ -517,7 +523,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
         allowed, note = [s for s in dict.fromkeys([COMMON, *session.open().scopes()]) if s not in session.shut], "(見直しの下書きでは、どの scope にも置ける)"
     tags, count, policies = used_tags(metas), sum(1 for m in metas.values() if m["status"] != "deprecated"), "\n".join(session.policies(allowed)).strip()
     counted = {p: m for p, m in metas.items() if m["status"] in ("draft", "stable")}  # 点検・見直しと同じ数え方
-    broad = broad_tags(used_tags(counted), len(counted))
+    broad = broad_tags(used_tags(counted), counted)
     folders: dict[str, int] = {}
     for path in (p for p in metas if scope_of(p) not in session.shut):
         folder = short(path).rpartition("/")[0]

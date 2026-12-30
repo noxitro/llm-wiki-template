@@ -15,7 +15,7 @@ const CUTS = {
   place: ['場所', null],
   type: ['種類', row => row.type || unknown(row), typeName],
   state: ['状態', row => row.state, name => site.states[name]],
-  tag: ['タグ', row => row.tag.length ? row.tag : [unknown(row) || '(タグなし)']],
+  tag: ['タグ', row => row.labels.length ? row.labels : [unknown(row) || '(タグなし)']],
   user: ['書いた人', row => row.user || unknown(row) || '(記録なし)'],
 };
 
@@ -124,12 +124,13 @@ function grow(text) {
 }
 
 function byPlace() {
+  const top = leaves(alive(wiki.rows).filter(r => !r.scope));  // どの scope にも入っていないページ
   // scope が 1 つだけなら、その枝は飛ばして、話題から始める
-  if (!wiki.many) return wiki.scopes.flatMap(({ name }) => folders(alive(wiki.rows).filter(r => r.scope === name), name, true));
+  if (!wiki.many) return wiki.scopes.flatMap(({ name }) => folders(alive(wiki.rows).filter(r => r.scope === name), name, true)).concat(top);
   return wiki.scopes.map(({ name: scope }) => {
     const rows = alive(wiki.rows).filter(r => r.scope === scope);
     return branch(scope, rows.length, () => folders(rows, scope), { key: scope, badge: dot(scope) });
-  });
+  }).concat(top);
 }
 
 /** フォルダの中。下のフォルダを先に、ページを後に。 */

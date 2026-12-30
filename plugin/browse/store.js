@@ -63,6 +63,9 @@ function busiest(rows) {
 /** フォルダの色の番号(0 は灰色)。scope が 2 つ以上あれば scope ごと、1 つだけなら話題ごと。 */
 export const zone = folder => wiki.zones.get(folder.split('/').slice(0, wiki.many ? 1 : 2).join('/')) ?? 0;
 
+/** タグの、見せる名前。検索と同じく、大文字と小文字の違いは、同じものとみなす。 */
+export const tagName = name => wiki.names.get(fold(name)) ?? name;
+
 /** 読み直して、変わったページを返す(消えたページは、前の行のまま)。待つ間に別の wiki へ移っていたら、何も入れ替えない。 */
 export async function load(id = wiki.id, signal) {
   const was = wiki.id;
@@ -74,10 +77,13 @@ export async function load(id = wiki.id, signal) {
   wiki.many = found.scopes.length > 1;
   wiki.zones = new Map((wiki.many ? found.scopes.map(s => s.name) : busiest(found.rows)).slice(0, HUES).map((name, i) => [name, i + 1]));
   wiki.by = new Map();
+  wiki.names = new Map();
+  for (const name of [...found.rows.flatMap(r => r.path.split('/').slice(1, -1)), ...found.rows.flatMap(r => r.tag)]) if (!wiki.names.has(fold(name))) wiki.names.set(fold(name), name);
   found.rows.forEach((row, i) => {
     row.i = i;
-    row.folder = row.path.slice(0, row.path.lastIndexOf('/'));
+    row.folder = row.path.includes('/') ? row.path.slice(0, row.path.lastIndexOf('/')) : '';
     row.zone = zone(row.folder);
+    row.labels = [...new Set([...row.folder.split('/').slice(1), ...row.tag].map(tagName))];  // タグと、話題(フォルダ)の名前。フォルダと同じ名前のタグは付けない決まりなので、数えるときと探すときは、一緒に見る
     row.out = [];
     row.in = [];
     wiki.by.set(row.path, row);

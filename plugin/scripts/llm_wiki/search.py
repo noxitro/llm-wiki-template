@@ -16,13 +16,13 @@ from typing import Callable, Iterable, TypeVar
 
 from . import pages
 from .check import tag_key
-from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, SLUG_RE, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, scope_of, short
+from .common import COMMON, MAX_LINE, MAX_PAGE_BYTES, SLUG_RE, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_SEEN, X_UNUSED, WikiError, format_time, one_line, path_of_resource, resource_of, scope_of, short
 from .frontmatter import Doc, YamlError, strings_of, text_of
 from .repo import Repo, Tree
 
 T = TypeVar("T")
 # 語の分け方・表の形・状態の決め方(pages.py)を変えたら上げる(古い索引は作り直す)
-INDEX_VERSION = "10"
+INDEX_VERSION = "11"
 # 列の重さ(題名 / keywords とタグ / description / 本文)
 WEIGHTS = {"title": 10.0, "terms": 8.0, "description": 4.0, "body": 1.0}
 COLUMNS = tuple(WEIGHTS)
@@ -137,6 +137,7 @@ def meta_of(path: str, text: str, config: dict) -> tuple[dict, Doc] | None:
         if not text_of(doc.get("type")):
             return None
         written, user = pages.generated_of(doc)
+        moved = text_of(doc.get("superseded_by"))
         meta = {
             "type": text_of(doc.get("type")),
             "title": text_of(doc.get("title")) or short(path).rsplit("/", 1)[-1],
@@ -145,7 +146,8 @@ def meta_of(path: str, text: str, config: dict) -> tuple[dict, Doc] | None:
             "keywords": strings_of(doc.get(X_KEYWORDS)),
             **pages.standing(doc, config),
             "auto_until": pages.auto_until(doc, config),
-            "superseded_by": text_of(doc.get("superseded_by")),
+            "superseded_by": resource_of(target) if (target := pages.page_at(path, moved)) else moved,
+            "odd": pages.odd_status(doc)[:40],
             "confidence": text_of(doc.get(X_CONFIDENCE)),
             "updated": format_time(written) if written else "",
             "user": user,
@@ -280,8 +282,8 @@ class Index:
 
     def _insert(self, path: str, oid: str, text: str) -> None:
         found = meta_of(path, text, self.config)
-        # ページとして読めないものも番号だけは覚える(毎回読み直さない)
-        meta, body = (found[0], found[1].body) if found else ({}, "")
+        # ページとして読めないもの({})と、ページではない .md(null)も、番号だけは覚える(毎回読み直さない)
+        meta, body = (found[0], found[1].body) if found else ({} if pages.is_page_text(text) else None, "")
         rid = self.db.execute("INSERT INTO pages (path, oid, meta) VALUES (?, ?, ?)", (path, oid, json.dumps(meta, ensure_ascii=False))).lastrowid
         if found:
             columns = {"title": meta["title"], "terms": " ".join(meta["keywords"] + meta["tags"] + short(path).split("/")), "description": meta["description"], "body": body}
@@ -290,14 +292,18 @@ class Index:
     # -- 読む
 
     def all(self) -> dict[str, dict]:
-        return self._read(lambda: {path: self._meta(path, meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta != "{}" and path not in self.absent})
+        return self._read(lambda: {path: self._meta(path, meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta not in ("{}", "null") and path not in self.absent})
 
     def _meta(self, path: str, meta: str) -> dict:
         return pages.as_closed(json.loads(meta), self.shut.get(scope_of(path)))
 
     def unreadable(self) -> list[str]:
-        """ページとして読めないもの(frontmatter か type が無い、壊れている)。検索には出ない。"""
+        """壊れていて、ページとして読めないもの。検索には出ない。"""
         return self._read(lambda: [path for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta == "{}" and path not in self.absent])
+
+    def others(self) -> list[str]:
+        """frontmatter か type が無く、ページではないもの。見直しの候補にだけ使う。"""
+        return self._read(lambda: [path for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta == "null" and path not in self.absent])
 
     def query(self, tokens: list[str], limit: int = -1) -> list[tuple[float, str, dict]]:
         """当たったページを、よく当たった順に(点数, パス, 項目)で返す。limit が負なら全部。"""
@@ -352,7 +358,7 @@ def _follow(path: str, metas: dict[str, dict]) -> str | None:
     seen = set()
     while path in metas and metas[path]["status"] == "deprecated":
         target = metas[path]["superseded_by"]
-        if path in seen or not pages.PAGE_RESOURCE_RE.match(target):
+        if path in seen or not target:
             return None
         seen.add(path)
         path = path_of_resource(target)
@@ -431,7 +437,7 @@ def render(hits: list[Hit], total: int, words: Iterable[str] = (), whole: bool =
     lines = ["探す語が長いので、それぞれの先の方だけを使った。短く言い換えると、よく当たる", ""] if words and len(query_tokens(words)) > MAX_QUERY_TOKENS else []
     lines += [f"当たり {total} 件" + (f"(上から {len(hits)} 件)" if len(hits) < total else "")]
     for i, h in enumerate(hits, 1):
-        parts = [h.label, h.meta["type"], h.meta["confidence"], *(f"#{t}" for t in h.meta["tags"])]
+        parts = [h.label, h.meta["odd"] and f"status: {h.meta['odd']}", h.meta["type"], h.meta["confidence"], *(f"#{t}" for t in h.meta["tags"])]
         lines.append(f"{i}. {h.meta['title']} — {short(h.path)}({' / '.join(p for p in parts if p)})")
         if h.meta["description"]:
             lines.append(f"   {h.meta['description']}")

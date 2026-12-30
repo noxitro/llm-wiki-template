@@ -17,7 +17,7 @@ from typing import Callable, ContextManager, Iterable
 
 from . import custom, pages
 from .apply import TEXT_OPS, Applier, Outcome, load, text_mark
-from .check import ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, errors
+from .check import BAD_LIMIT, BAD_REFERENCE, BAD_SOURCE, BAD_STATUS, ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
 from .frontmatter import Doc, YamlError, strings_of
 from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
@@ -231,6 +231,10 @@ def refused_hint(change: dict) -> str:
 # 当てる
 # ---------------------------------------------------------------------------
 
+# 時計のずれた PC が書いた日時と、ほかの道具や人が書いた項目・リンク
+LEFT_BY_MOVE = (IN_FUTURE, BAD_STATUS, BAD_SOURCE, BAD_REFERENCE)
+
+
 def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: datetime, sources: dict[str, str]) -> dict[str, list]:
     """変えたページと足した根拠の、点検のエラー。パスごと。sources は sources_of の値。"""
     out: dict[str, list] = {}
@@ -248,13 +252,20 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
         found = [f for f in errors(check_page(path, text, after.__contains__, config, now)) if not f.message.startswith(X_QUESTION)]
         home = path if path in before else sources.get(path, path)  # 移した先なら、移す前の場所
         if found and home in before:
-            # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、時計のずれた PC が書いた、だれにも直せない日時だけ。
+            # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、移す操作では直せないもの(LEFT_BY_MOVE)だけ。
             # 「使わない」をやめたときは、やめた後の形で前と比べる(「使わない」ページには、点検しない所がある)
             old, new = load(before, home, soft=True), load(after, path)
-            was = pages.reopened(old, config).render() if old and new and pages.closed(old) and not pages.closed(new) else before.read(home) or ""
-            known = {f.message for f in errors(check_page(home, was, before.__contains__, config, now)) if home == path or IN_FUTURE in f.message} if path not in outcome.rewritten else set()
+            back = pages.reopened(old, config) if old and new and pages.closed(old) and not pages.closed(new) else None
+            was, limit = back.render() if back else before.read(home) or "", (back or old or Doc({})).get("stale_after")
+            forms = [was]
+            if old and old.fields:  # 書き戻すときに、根拠の場所の書き方をそろえる。それだけの違いで、前からの誤りを、新しい誤りとみなさない
+                forms.append(pages.root_sources(Doc.parse(was), home).render())
+            known = {f.message for form in forms for f in errors(check_page(home, form, before.__contains__, config, now)) if home == path or any(m in f.message for m in LEFT_BY_MOVE)} if path not in outcome.rewritten else set()
             if old is not None and not strings_of(old.get("tags")):  # 前からタグの無いページは、何をするときも、それだけでは止めない
                 known.add(NO_TAGS)
+            # 知らない status のページでは、status を直して初めて点検に出る
+            if path not in outcome.rewritten and new and limit is not None and limit == new.get("stale_after"):
+                known.add(BAD_LIMIT)
             found = [f for f in found if f.message not in known]
         if found:
             out[path] = found
