@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "for p in python python3; do o=$(\"$p\" \"$PLUGIN_ROOT/scripts/session_guide.py\" copilot 2>/dev/null) && { printf '%s\\n' \"$o\"; break; }; done; exit 0",
+        "powershell": "foreach ($p in 'python', 'python3') { try { $o = & $p \"$env:PLUGIN_ROOT/scripts/session_guide.py\" copilot 2>$null; if ($LASTEXITCODE -eq 0) { $o; break } } catch { } }; exit 0",
+        "timeoutSec": 10
+      }
+    ],
+    "subagentStart": [
+      {
+        "type": "command",
+        "matcher": "general-purpose",
+        "bash": "for p in python python3; do o=$(\"$p\" \"$PLUGIN_ROOT/scripts/session_guide.py\" copilot 2>/dev/null) && { printf '%s\\n' \"$o\"; break; }; done; exit 0",
+        "powershell": "foreach ($p in 'python', 'python3') { try { $o = & $p \"$env:PLUGIN_ROOT/scripts/session_guide.py\" copilot 2>$null; if ($LASTEXITCODE -eq 0) { $o; break } } catch { } }; exit 0",
+        "timeoutSec": 10
+      }
+    ]
+  }
+}

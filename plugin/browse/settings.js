@@ -103,7 +103,7 @@ async function change(set, back = null, done = set.everywhere === undefined ? '�
     now = await send(set, true);
     if (set.folder?.path === typed.rule) typed.rule = '';
     draw();
-    say([done, ...now.kept.map(line => `${line}。`)].join(''), back && (() => change(back)));
+    say(done, back && (() => change(back)));
   } catch (error) {
     asking = null;
     if (error.status === 409) {
@@ -311,20 +311,19 @@ const opened = new Set();  // 開いてある折り畳み
 const findProject = () => run('find', async () => {
   place = null;
   const found = await ask({ do: 'project', folder: typed.folder ?? '' });
-  place = { folder: found.folder, now: found, wiki: found.foreign ? '' : found.wiki || now.wikis[0], scope: found.foreign ? '' : found.scope, write: found.write, changed: found.changed.length ? found.changed : null, old: true };
+  place = { folder: found.folder, now: found, wiki: found.foreign ? '' : found.wiki || now.wikis[0], scope: found.foreign ? '' : found.scope, write: found.write, changed: null };
   say(found.exists ? 'もう設定があります。' : 'まだ設定がありません。');
 });
 const project = yes => run(yes ? 'write' : 'preview', async () => {
   const done = await ask({ do: 'project', folder: place.folder, wiki: place.wiki, scope: place.scope, write: place.write, yes });
   if (!yes) {
-    place = { ...place, changed: done.changed, exposed: done.exposed, old: false };
+    place = { ...place, changed: done.changed, exposed: done.exposed };
     return;
   }
   place = { ...place, now: done, changed: null, exposed: '', wrote: true };
 }, yes ? '.wrote' : '[data-same="write"]');
 
 const scopeName = (state, name) => state?.shut?.includes(name) ? `${name}(使わない)` : name;
-const lost = line => line.includes('上書きする');  // 手で直した所が消えるもの
 
 function projectForm() {
   const pick = (key, title, rows, hint) => h('div', { class: 'item' }, h('label', { for: `project-${key}` }, title),
@@ -342,10 +341,9 @@ function projectForm() {
       pick('scope', 'scope', [['', '決めない(common だけを使う)'], ...scopes.map(s => [s, scopeName(state, s)])], 'このプロジェクトの中でだけ成り立つ知見を、分けて置く所。無ければ、上の「使う wiki」で足せます。'),
       pick('write', '新しいページの書き方', [['', '決めない'], ...now.choices.write], '書き方を自分で決めていない人にだけ、使われます。'),
       place.changed && place.exposed ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, place.exposed)) : null,
-      place.changed?.length && place.old ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, 'AI への案内か設定が、今の版で書くものと違います。前の版で作ったか、だれかが手で直したものです。書くと、今の版の文になります。')) : null,
-      place.changed ? h('div', { class: 'changes' }, place.changed.length ? [h('p', null, '次のファイルを書きます。'), h('ul', null, place.changed.map(line => h('li', lost(line) ? { class: 'band' } : null, lost(line) ? icon('caution') : null, h('span', { class: 'says' }, line))))] : h('p', null, '今の設定と同じなので、書くものはありません。')) : null,
+      place.changed ? h('div', { class: 'changes' }, place.changed.length ? [h('p', null, '次のファイルを書きます。'), h('ul', null, place.changed.map(line => h('li', null, line)))] : h('p', null, '今の設定と同じなので、書くものはありません。')) : null,
       place.wrote ? h('p', { class: 'band quiet wrote', tabindex: '-1' }, '書きました。変わったファイルをコミットすると、ほかの人にも同じ設定が効きます。') : null,
-      h('p', { class: 'buttons' }, place.changed?.length ? button('write', place.changed.some(lost) ? '上書きして書く' : 'このとおりに書く', '書いています…', () => project(true), { class: 'button main' }) : button('preview', '書くファイルを見る', '確かめています…', () => project(false)))]
+      h('p', { class: 'buttons' }, place.changed?.length ? button('write', 'このとおりに書く', '書いています…', () => project(true), { class: 'button main' }) : button('preview', '書くファイルを見る', '確かめています…', () => project(false)))]
       : !place.wiki ? null : h('p', { class: 'soft' }, state ? '上の「使う wiki」で、先に最初の中身を入れてください。' : 'wiki の様子を確かめられると、続けられます。'),
     trouble('preview'), trouble('write'));
 }
@@ -358,7 +356,7 @@ function choice(name, title, value, set, rows = now.choices[name]) {
   const id = `set-${name}`;
   return h('div', { class: 'item' }, h('label', { for: id }, title),
     h('select', { id, 'aria-describedby': `${id}-what`, data: { same: id }, on: { change: event => change(set(event.target.value)) } }, options(rows, value)),
-    h('p', { class: 'soft', id: `${id}-what` }, rows.find(([v]) => v === value)?.[2], name === 'everywhere' && value === 'on' ? `(AI への短い案内を、${now.guides.join(' と ')} に置いてあります)` : null));
+    h('p', { class: 'soft', id: `${id}-what` }, rows.find(([v]) => v === value)?.[2], name === 'everywhere' && value === 'on' ? '(セッションの初めに、プラグインが、AI に短い案内を渡します)' : null));
 }
 
 function folder(rule) {
@@ -407,11 +405,9 @@ const usual = () => [
   h('h2', null, 'AI の動き方'),
   choice('write', '新しいページの書き方', now.write, write => ({ write }), [...now.choices.mine, ...now.choices.write]),
   choice('everywhere', 'AI が自分から使う所', now.everywhere ? 'on' : 'off', value => ({ everywhere: value === 'on' })),
-  now.old_guides.length ? h('div', { class: 'band quiet' }, icon('caution'), h('p', { class: 'says' }, 'AI への案内が、前の版のままです。'),
-    h('button', { type: 'button', class: 'small', on: { click: () => change({ everywhere: true }, null, '案内を新しくしました。次に始めるセッションから効きます。') } }, '案内を新しくする')) : null,
   choice('submit', 'いつ公開するか', now.submit, submit => ({ submit })),
   h('h2', null, 'プロジェクトで使う'),
-  h('p', { class: 'soft' }, 'プロジェクトのフォルダに、設定と AI への案内のファイルを 3 つ置きます。コミットすると、ほかの人にも同じ設定が効きます。', now.everywhere ? null : '今は、設定を置いたプロジェクトでだけ、AI が自分から wiki を使います。'),
+  h('p', { class: 'soft' }, 'プロジェクトのフォルダに、設定のファイルを 1 つ(.llm-wiki.json)置きます。コミットすると、ほかの人にも同じ設定が効きます。', now.everywhere ? null : '今は、設定を置いたプロジェクトでだけ、AI が自分から wiki を使います。'),
   form(findProject, field('folder', 'プロジェクトのフォルダ', null, { placeholder: example(), required: true }), button('find', '今の設定を見る', '見ています…', null, { class: 'button calm' }), trouble('find')),
   place ? projectForm() : null,
   h('h2', null, 'フォルダごとの設定'),
@@ -453,10 +449,19 @@ async function start() {
     now = await call('/api/settings');
   } catch (error) {
     fill(main, h('h1', null, 'LLM Wiki の設定'), h('p', { class: 'band', role: 'alert' }, icon('caution'), error.message),
-      error.status === 401 ? h('p', null, framed ? 'この枠を閉じて、もう一度開いてください。' : 'Claude Code なら /wiki-settings、ほかでは、AI に「wiki の設定を開いて」と頼むと、開き直せます。') : null);
+      error.status === 401 ? h('p', null, framed ? 'この枠を閉じて、/wiki-settings と打つか、AI に「wiki の設定を開いて」と頼むと、開き直せます。' : 'Claude Code か GitHub Copilot なら /wiki-settings、ほかでは、AI に「wiki の設定を開いて」と頼むと、開き直せます。') : null);
     return;
   }
   draw();
 }
+
+// 開いたままの画面に、新しい切符の付いた URL が来たとき(コマンドをもう一度打ったか、URL を貼った)。`#` から後ろが変わるだけでは、読み込みが起きない。
+// 打っている途中の文章を失わないように、読み直さず、鍵だけを替える
+addEventListener('hashchange', () => {
+  if (!location.hash.startsWith('#ticket=')) return;
+  for (const name in failed) delete failed[name];                          // 前の鍵でできなかった知らせは、もう古い
+  for (const [url, { failed: why }] of about) if (why) about.delete(url);  // 描き直すときに、もう一度確かめる
+  start();
+});
 
 start();

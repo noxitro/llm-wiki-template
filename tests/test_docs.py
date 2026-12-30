@@ -209,7 +209,7 @@ class PackageTest(unittest.TestCase):
 
     def test_what_we_leave_on_the_pc_is_told(self) -> None:
         leaving = read(ROOT / "README.md").split("\n## やめ方\n")[1].split("\n## ")[0]
-        for name in (setup.PROJECT_FILE, setup.CLAUDE_GUIDE, setup.COPILOT_GUIDE, "~/.claude/rules/llm-wiki.md", "~/.copilot/instructions/llm-wiki.instructions.md", ".llm-wiki.json.bak", "claude plugin uninstall"):
+        for name in (setup.PROJECT_FILE, ".llm-wiki.json.bak", "claude plugin uninstall"):
             self.assertIn(f"{name}", leaving)
         limits = read(ROOT / "README.md")
         self.assertIn(f"審査は {load_config()['max_reviews']} 回、直しは {save.MAX_TRIES} 回で止まり", limits)
@@ -233,9 +233,18 @@ class PackageTest(unittest.TestCase):
         self.assertIn("agent-plugins.org", copilot["$schema"])  # 無いと、Copilot が com.github.copilot を読まない
         for path in (claude["agents"], claude["hooks"], claude["types"]):
             self.assertTrue((PLUGIN / path).is_file(), path)
-        self.assertEqual(json.loads(read(PLUGIN / claude["hooks"]))["hooks"], {})  # 古い Copilot が、フックのファイルとして読む
+        # AI への案内を渡すのは、Claude Code では mod(settings.tsx)、Copilot では下のファイル。ここと `hooks/` は Claude Code が読むので、書くと 2 回入る
+        self.assertEqual(json.loads(read(PLUGIN / claude["hooks"]))["hooks"], {})
+        self.assertFalse((PLUGIN / "hooks").exists())
+        self.assertEqual(list(json.loads(read(PLUGIN / "com.github.copilot" / "hooks" / "hooks.json"))["hooks"]), ["sessionStart", "subagentStart"])
         folder = PLUGIN / "com.github.copilot" / "extensions" / "llm-wiki-settings"
-        self.assertEqual([c["id"] for c in json.loads(read(folder / "extension.json"))["canvases"]], [folder.name])
+        declared = json.loads(read(folder / "extension.json"))
+        self.assertEqual([c["id"] for c in declared["canvases"]], [folder.name])
+        # コマンドは、Claude Code と同じ名前と説明にする。同じ名前のスキルがあると、コマンドの方が出なくなる
+        pane = read(PLUGIN / "mod" / "settings.tsx")
+        [name], [description] = re.findall(r"^const NAME = '([^']+)'", pane, re.MULTILINE), re.findall(r"name: NAME, description: '([^']+)'", pane)
+        self.assertEqual(declared["commands"], [{"name": name, "description": description}])
+        self.assertNotIn(name, [p.parent.name for p in SKILLS])
 
     def test_the_sample_workflow_uses_real_commands(self) -> None:
         text = read(ROOT / "examples" / "wiki-maintain.yml")
