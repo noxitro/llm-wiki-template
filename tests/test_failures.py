@@ -147,6 +147,16 @@ class HookTest(PublishCase):
         self.assertIn("自分。", self.world.read("common/mine"))
         self.assertEqual((a.outbox(), self.world.commits()), ([], 4))
 
+    def finished(self, trace: Path) -> None:
+        """trace に記録を残している git が、孫まで全部終わるのを待つ。"""
+        until = time.monotonic() + 60
+        while time.monotonic() < until:
+            files = list(trace.iterdir())
+            if any('"push"' in f.read_text(encoding="utf-8") for f in files) and all(re.search(r'"event":"(?:atexit|signal)"', f.read_text(encoding="utf-8")) for f in files):
+                return
+            time.sleep(0.1)
+        self.fail("前の git が終わらない")
+
     def test_killed_while_the_server_is_receiving(self) -> None:
         """送っている途中で AI ごと止められても、git だけが送り続けることがある。すぐにもう一度動かしても、2 回は出ない。"""
         a = self.world.pc("alice")
@@ -155,8 +165,9 @@ class HookTest(PublishCase):
                 reply = a.save(evidence(), page(f"common/p{i}", title=f"題 {i}{i}{i}", keywords=f"k{i}"))
                 args = ["save", "--id", reply.id, "--review", a.review(reply), "--reviewer", BY]
                 self.hook(hook, "[ -e go ] && exit 0; touch here; n=0; while [ ! -e go ] && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done")
-                here, go = self.world.remote / "here", self.world.remote / "go"
-                process = subprocess.Popen([*APART, *args], cwd=a.project, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, env={**os.environ, "LLM_WIKI_HOME": str(a.home)})
+                here, go, trace = self.world.remote / "here", self.world.remote / "go", self.world.dir / f"trace{i}"
+                trace.mkdir()
+                process = subprocess.Popen([*APART, *args], cwd=a.project, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, env={**os.environ, "LLM_WIKI_HOME": str(a.home), "GIT_TRACE2_EVENT": str(trace)})
                 self.addCleanup(process.kill)
                 until = time.monotonic() + 60
                 while not here.exists() and time.monotonic() < until:
@@ -169,6 +180,7 @@ class HookTest(PublishCase):
                 time.sleep(1)
                 go.touch()  # 前の git も、ここから先へ進む
                 self.assertIn("state: published", again.communicate(timeout=100)[0].decode("utf-8"))
+                self.finished(trace)  # 前の git が進み終わる前に数えると、後から 2 回目が出ても気付けない
                 self.assertEqual((a.outbox(), self.world.commits()), ([], 2 + i))
                 for path in (self.world.remote / "hooks" / hook, here, go):
                     path.unlink()
@@ -205,13 +217,14 @@ class FaultCase(PublishCase):
         self.assertNotIn(b"Traceback", done.stderr, done.stderr.decode("utf-8", "replace"))
         return Reply(done.stdout.decode("utf-8")), log.read_text(encoding="utf-8") if log.exists() else ""
 
-    def everywhere(self, how: str, args: tuple[str, ...], check: Callable[[Reply], None], stdin: str = "") -> None:
-        """失敗する場所ごとに、初めの形から動かして、check で続きを確かめる。"""
+    def everywhere(self, how: str, args: tuple[str, ...], check: Callable[[Reply], None], through: set[str], stdin: str = "") -> None:
+        """失敗する場所ごとに、初めの形から動かして、check で続きを確かめる。through は、必ず通るはずの場所(差し替えが外れて、何も失敗しないまま終わったら気付く)。"""
         self.keep()
         for at in range(1, 200):
             self.back()
             reply, place = self.faulty(how, at, *args, stdin=stdin)
             if not place:
+                self.assertLessEqual(through, set(self.places))
                 return
             self.places[place] += 1
             with self.subTest(at=at, place=place):
@@ -258,8 +271,7 @@ class KillWhilePublishingTest(FaultCase):
         def check(_: Reply) -> None:
             self.assertState(self.a.wiki(*args), "published")
             self.assertClean(2)
-        self.everywhere("kill", args, check)
-        self.assertLessEqual({"fsync", "replace", "unlink", "git push", "after git push", "git update-ref", "git commit-tree"}, set(self.places))
+        self.everywhere("kill", args, check, {"fsync", "replace", "unlink", "git push", "after git push", "git update-ref", "git commit-tree"})
 
 
 class KillWhileClashingTest(FaultCase):
@@ -275,7 +287,7 @@ class KillWhileClashingTest(FaultCase):
             self.assertIn("A の文。", self.a.wiki("save", "--id", reply.id))
             self.assertIn("B の文。", self.world.read(NAME))
             self.assertEqual((self.a.outbox(), len(self.drafts()), self.world.commits()), ([], 1, 3))
-        self.everywhere("kill", args, check)
+        self.everywhere("kill", args, check, {"fsync", "replace", "after git fetch", "git update-ref"})
 
 
 class KillWhileOfflineTest(FaultCase):
@@ -291,7 +303,7 @@ class KillWhileOfflineTest(FaultCase):
             self.retry_now(self.a)
             self.a.wiki("search", "x")
             self.assertClean(2)
-        self.everywhere("kill", args, check)
+        self.everywhere("kill", args, check, {"fsync", "replace", "unlink", "git commit-tree"})
 
 
 class KillWhileResendingTest(FaultCase):
@@ -302,7 +314,7 @@ class KillWhileResendingTest(FaultCase):
             self.retry_now(self.a)
             self.a.wiki("search", "x")
             self.assertClean(2)
-        self.everywhere("kill", ("search", "x"), check)
+        self.everywhere("kill", ("search", "x"), check, {"fsync", "replace", "unlink", "git push", "after git push", "git update-ref"})
 
 
 class KillWhileCancellingTest(FaultCase):
@@ -313,7 +325,7 @@ class KillWhileCancellingTest(FaultCase):
             self.a.wiki("discard", number)
             self.a.wiki("search", "x")
             self.assertClean(1)
-        self.everywhere("kill", ("discard", number), check)
+        self.everywhere("kill", ("discard", number), check, {"fsync", "replace", "unlink"})
 
 
 class FullDiskTest(FaultCase):
@@ -326,7 +338,7 @@ class FullDiskTest(FaultCase):
             self.assertIn("No space left on device", reply)
             self.assertState(self.a.wiki(*args), "published")
             self.assertClean(2)
-        self.everywhere("full", args, check)
+        self.everywhere("full", args, check, {"fsync", "git push", "git update-ref", "git commit-tree"})
 
     def test_while_a_clash_comes_back(self) -> None:
         self.b.write(evidence(), page())
@@ -340,7 +352,7 @@ class FullDiskTest(FaultCase):
             self.assertState(self.a.wiki(*args), "conflict")
             self.assertIn("A の文。", self.a.wiki("save", "--id", number.id))
             self.assertEqual((self.a.outbox(), len(self.drafts()), self.world.commits()), ([], 1, 3))
-        self.everywhere("full", args, check)
+        self.everywhere("full", args, check, {"fsync", "git fetch", "git update-ref"})
 
     def test_while_a_draft_is_handed_in(self) -> None:
         self.a.wiki("search", "x")
@@ -355,7 +367,7 @@ class FullDiskTest(FaultCase):
             again = self.a.wiki("save", "--id", left[0]) if left else self.a.save(evidence(), page())
             self.assertState(self.a.approve(self.assertState(again, "review")), "published")
             self.assertClean(2)
-        self.everywhere("full", ("save", "--by", BY), check, stdin=text)
+        self.everywhere("full", ("save", "--by", BY), check, {"fsync"}, stdin=text)
 
     def test_while_sending_what_was_left(self) -> None:
         self.left_behind()
@@ -364,7 +376,7 @@ class FullDiskTest(FaultCase):
             self.retry_now(self.a)
             self.a.wiki("search", "x")
             self.assertClean(2)
-        self.everywhere("full", ("search", "x"), check)
+        self.everywhere("full", ("search", "x"), check, {"fsync", "git push", "git update-ref", "git commit-tree"})
 
 
 @unittest.skipIf(os.name == "nt", "Windows には、書ける大きさの上限が無い")
@@ -400,12 +412,17 @@ class SizeLimitTest(FaultCase):
         self.sizes(args, check)
 
     def test_while_searching(self) -> None:
-        self.b.write(evidence(), page())
+        long = "\n".join(f"- {i} 番目。{'くり返しの多い長い行、' * 20}[^log]" for i in range(60))  # git の中では小さく縮み、索引では縮まない
+        self.b.write(evidence(), page(body=f"**要点**: 長い。[^log]\n\n{long}"))
 
         def check(reply: Reply) -> None:
             self.assertTrue(NAME in reply or reply.state in ("error", "git_error"), reply)
             self.assertIn(NAME, self.a.wiki("search", "LNK2019"))
         self.sizes(("search", "LNK2019"), check)
+        for size in (60000, 100000):  # ページは取り寄せられて、索引だけが書けない
+            self.back()
+            with self.subTest(size=size):
+                self.assertIn("当たり 1 件", self.limited(size, "search", "LNK2019"))
 
 
 class CrowdTest(PublishCase):

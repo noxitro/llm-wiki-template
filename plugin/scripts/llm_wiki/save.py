@@ -163,7 +163,7 @@ def waiting_drafts(repo: Repo, older_than: float = 0) -> list[dict]:
             data = read_json(path)
         except WikiError:
             continue
-        if isinstance(data, dict) and time.time() - float(data.get("updated") or 0) >= older_than:
+        if isinstance(data, dict) and (not older_than or time.time() - float(data.get("updated") or 0) >= older_than):  # 時計が戻ると、書いたばかりのものが「先の日時」になる
             out.append(data)
     return out
 
