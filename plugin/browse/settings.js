@@ -453,7 +453,7 @@ async function start() {
     now = await call('/api/settings');
   } catch (error) {
     fill(main, h('h1', null, 'LLM Wiki の設定'), h('p', { class: 'band', role: 'alert' }, icon('caution'), error.message),
-      error.status === 401 ? h('p', null, framed ? 'この枠を閉じて、もう一度開いてください。' : 'Claude Code なら /wiki-settings、ほかでは、AI に「wiki の設定を開いて」と頼むと、開き直せます。') : null);
+      error.status === 401 ? h('p', null, framed ? 'この枠を閉じて、/wiki-settings と打つか、AI に「wiki の設定を開いて」と頼むと、開き直せます。' : 'Claude Code か GitHub Copilot なら /wiki-settings、ほかでは、AI に「wiki の設定を開いて」と頼むと、開き直せます。') : null);
     return;
   }
   draw();
