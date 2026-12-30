@@ -850,7 +850,7 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
         if c.reason == "stay":
             lines.append(f"  {_undo(draft.sections, c.refused)}")
         elif c.reason == "asked":
-            lines.append(f"  2 つの質問を show で読み、人に聞く。答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方は、文章を直すか `seen` を渡す。聞けなければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
+            lines.append(f"  2 つの質問を show で読み、人に聞く。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `page` か `seen` も、新しい base で同じ下書きに入れる。聞けないか、片方しか答えが出なければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
         elif c.reason == "closed" and c.kind == "retire" and c.source != c.path:
             page = f" と `remove page {short(c.path)}`" if any(s.key == ("page", c.path) for s in draft.sections) else ""
             lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら `remove retire {short(c.source)}`{page} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")

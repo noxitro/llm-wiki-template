@@ -239,6 +239,12 @@ def refuse_another_name(person: dict, url: str, empty: bool, tip: str) -> None:
     mine = {wiki_key(u): u for u in person.get("wikis") or []}
     if wiki_key(url) in mine:  # もう登録してある。新しくは取り込まない
         return
+    own = Repo(url)
+    if own.last():  # この URL の写しがもうある。履歴が書き直されていれば、足しても、その写しで止まる
+        with own.lock(timeout=20):
+            catch_up(own, load_config(), now(), shared=False)
+        if own.rewritten():
+            return
     known = [repo for repo in map(Repo, {**{wiki_key(u): u for u in left_urls()}, **mine}.values()) if repo.key != wiki_key(url) and repo.last() and (empty or tip and repo.last() != tip)]
     with ThreadPoolExecutor() as pool:  # つながらない wiki があっても、待つのは 1 つ分だけ
         same = list(pool.map(_emptied if empty else lambda repo: repo.rewritten() == tip or head_of(repo.url) == tip, known))
@@ -333,6 +339,8 @@ def remove(person: dict, url: str, erase: bool = False, seen: str = "", yes: boo
                      *([f"この wiki を使うことにしていたフォルダを、「使わない」にする: {'、'.join(changed)}"] if changed else []),
                      *(["使う wiki が無くなるので、「AI が自分から使う所」を元に戻し、PC 全体で使うための案内も消す"] if before["everywhere"] and not after["everywhere"] else []), *kept]
         stuck = repo.erase(copy=not unsure) if yes and repo.dir.exists() and goes else []
+        if yes and mine and repo.state().get("url"):
+            repo.update_state(left=True)  # 足し直すまで、別の URL で足すときに比べる(left_urls)
     told += [*(["この PC にある写しも消す"] if goes and not unsure else []),
              *([f"最新を取り込めず、main の履歴が書き直されていないかを確かめられないので、この PC にある写しは残す。取り込めるときに、もう一度 `remove-wiki --wiki {repo.url}` を行うと消える"] if goes and unsure else []),
              *([f"消せなかったものがある(ほかのプログラムが使っている): {'、'.join(stuck)}。害は無い。気になれば、後で人が `~/.llm-wiki/{repo.dir.name}/` を消す"] if stuck else []),

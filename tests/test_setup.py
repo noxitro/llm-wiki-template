@@ -371,8 +371,73 @@ class AnotherNameTest(RewrittenCase):
             a.admin("remove-wiki", "--wiki", self.world.url, "--yes")
         self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
         self.assertIn(f"`setup-user --wiki {self.world.url}` で足し直し", self.assertState(a.admin("setup-user", "--user", "alice", "--wiki", other, "--yes"), "rewritten"))
+        self.assertTrue(a.repo.state()["left"])
         self.assertIn("設定した", a.admin("setup-user", "--user", "alice", "--wiki", self.world.url, "--yes"))
+        self.assertFalse(a.repo.state()["left"])
         self.assertState(a.wiki("guide", "ingest"), "rewritten")
+
+    def read_as(self, pc, *urls: str) -> None:
+        """プロジェクトの設定が指す wiki を、登録しないで読む。"""
+        place = pc.project / ".llm-wiki.json"
+        for url in urls:
+            place.write_text(json.dumps({"wiki": url, "scope": "render"}), encoding="utf-8")
+            pc.wiki("search", "foo")
+            self.assertTrue(self.copy(pc, url).last())
+        place.unlink()
+
+    def named(self, *names: str) -> None:
+        """git の設定で、同じ wiki を指す別の URL を作る。"""
+        file = self.world.dir / "gitconfig"
+        file.write_text(f'[url "{self.world.url}"]\n' + "".join(f"\tinsteadOf = {name}\n" for name in names), encoding="utf-8")
+        change = swapped(GIT_CONFIG_GLOBAL=str(file))
+        change.__enter__()
+        self.addCleanup(change.__exit__, None, None, None)
+
+    def copy(self, pc, url: str) -> Repo:
+        """その PC にある、url の写し。"""
+        with swapped(LLM_WIKI_HOME=str(pc.home)):
+            return Repo(url)
+
+    def test_two_names_that_were_only_read(self) -> None:
+        """登録せずに 2 通りの URL で読んだだけなら、書き直された後でも、どちらも足せて、足した所で止まる。"""
+        b, one, two = self.world.pc("bob"), "https://wiki.test/acme/team.git", "https://other.test/acme/team.git"
+        self.named(one, two)
+        b.admin("remove-wiki", "--wiki", self.world.url, "--yes")
+        self.read_as(b, one, two)
+        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        for url in (one, two):
+            self.assertIn("設定した", b.admin("setup-user", "--user", "bob", "--wiki", url, "--yes"))
+            self.assertTrue(self.copy(b, url).rewritten())
+
+    def test_two_names_taken_off(self) -> None:
+        """外した印のある写しが 2 つあっても、どちらも足し直せる。写しの無い URL と、書き直された後に初めて読んだ URL では、足せない。"""
+        a, one, two = self.a, "https://wiki.test/acme/team.git", "https://other.test/acme/team.git"
+        self.named(one, two)
+        self.assertIn("設定した", a.admin("setup-user", "--user", "alice", "--wiki", one, "--yes"))
+        a.wiki("search", "foo", "--wiki", one)
+        self.read_as(a, one)
+        with mock.patch.object(Repo, "sync", return_value="通信できない"):
+            for url in (one, self.world.url):
+                a.admin("remove-wiki", "--wiki", url, "--yes")
+        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        self.assertState(a.admin("setup-user", "--user", "alice", "--wiki", two, "--yes"), "rewritten")
+        self.read_as(a, two)
+        self.assertEqual(self.copy(a, two).rewritten(), "")
+        self.assertState(a.admin("setup-user", "--user", "alice", "--wiki", two, "--yes"), "rewritten")
+        for url in (self.world.url, one):
+            self.assertIn("設定した", a.admin("setup-user", "--user", "alice", "--wiki", url, "--yes"))
+            self.assertTrue(self.copy(a, url).rewritten())
+
+    def test_an_empty_wiki_after_one_only_read(self) -> None:
+        """読んだだけの wiki が空になっても、関係の無い空の wiki を足せる。"""
+        b, name = self.world.pc("bob"), "https://wiki.test/acme/team.git"
+        self.named(name)
+        b.admin("remove-wiki", "--wiki", self.world.url, "--yes")
+        self.read_as(b, name)
+        for branch in ("main", "rules"):
+            git("update-ref", "-d", f"refs/heads/{branch}", cwd=self.world.remote)
+        git("init", "--bare", "-q", "-b", "main", "new.git", cwd=self.world.dir)
+        self.assertIn("設定した", b.admin("setup-user", "--user", "bob", "--wiki", (self.world.dir / "new.git").as_uri(), "--yes"))
 
 
 class NoPermissionTest(WikiTest):

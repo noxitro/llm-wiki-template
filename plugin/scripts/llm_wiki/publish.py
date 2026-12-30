@@ -18,7 +18,7 @@ from typing import Callable, ContextManager, Iterable
 from . import custom, pages
 from .apply import TEXT_OPS, Applier, Outcome, load, text_mark
 from .check import ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, errors
-from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
+from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
 from .frontmatter import Doc, YamlError, strings_of
 from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
 
@@ -244,7 +244,8 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
         # 使えない名前のページは、is_page に当たらない。新しく書いたものは、それでも点検に通す
         if text is None or not (is_page(path) or path in outcome.rewritten or path in outcome.created):
             continue
-        found = errors(check_page(path, text, after.__contains__, config, now))
+        # 人への質問の形は、付けるときに見ている(save._said)。ここで誤りになるのは、道具を通さずに付いていたものだけなので、直しも、まとめるのも止めない
+        found = [f for f in errors(check_page(path, text, after.__contains__, config, now)) if not f.message.startswith(X_QUESTION)]
         home = path if path in before else sources.get(path, path)  # 移した先なら、移す前の場所
         if found and home in before:
             # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、時計のずれた PC が書いた、だれにも直せない日時だけ。

@@ -449,12 +449,12 @@ def _place(key: str) -> Path:
 
 
 def left_urls() -> list[str]:
-    """この PC に、写しか、まだ公開していない分がある wiki の URL。登録を外したものと、読むために開いただけのものも入る。"""
+    """登録を外した後も、この PC に、写しか、まだ公開していない分が残っている wiki の URL。読むために開いただけのものは入らない。"""
     found = []
     for file in sorted((home() / ".llm-wiki").glob("*/state.json")):
         with suppress(WikiError, ValueError):  # 読めないものは、数えない
             state = read_json(file)
-            url = state.get("url") if isinstance(state, dict) else None
+            url = state.get("url") if isinstance(state, dict) and state.get("left") else None
             if isinstance(url, str) and url and _place(wiki_key(url)) == file.parent:
                 found.append(url)
     return found

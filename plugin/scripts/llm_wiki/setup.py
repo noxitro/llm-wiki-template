@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import ContextManager
 
 from .common import COMMON, NO_WINDOW, PLUGIN_ROOT, RAW, SLUG_RE, USER_RE, WikiError, home, name_problem, patiently, read_json, remove_file, reveal, write_json, write_text
-from .repo import check_url, file_lock, wiki_key
+from .repo import Repo, check_url, file_lock, wiki_key
 
 PERSON_FILE = ".llm-wiki.json"
 PROJECT_FILE = ".llm-wiki.json"
@@ -125,6 +125,8 @@ def set_up_person(user: str, url: str, submit: str, email: str = "", default: bo
             if lost:
                 patiently(lambda: os.replace(person_file(), person_backup()))
             write_json(person_file(), person)
+            if url and (repo := Repo(url)).state().get("left"):
+                repo.update_state(left=False)  # 外した印(manage.remove が付ける)
         return person
 
 

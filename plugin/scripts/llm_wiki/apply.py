@@ -16,7 +16,7 @@ from typing import Iterable
 from . import pages
 from .check import QUESTION_MAX, Refusal, merge_problem
 from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, FORMAT, HIDDEN_RE, HOME_PAGE, INDEX, X, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_READ,
-                     X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, parse_time, resource_of, scope_of, short)
+                     X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, one_line, parse_time, resource_of, scope_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, Unreadable, run_git
 
@@ -201,6 +201,14 @@ class Applier:
         there = pages.question_of(doc)
         return bool(there and op.get("attended") and not self.change.get("unattended") and there == op.get("question"))
 
+    def _replies(self, path: str, doc: Doc) -> list[dict]:
+        """同じ変更で、path(まとめる先)に人の答えとして渡した、文章の直しと `seen`。`seen` は後で当たるので、当たらないものは数えない。"""
+        def fits(op: dict) -> bool:
+            if op["op"] == "page":
+                return path in self.outcome.rewritten
+            return op["path"] not in self.give_up and not any(i in self.lost for i in op.get("needs") or []) and op.get("read") in (None, self.before.get(op["path"]) or text_mark(doc))
+        return [op for op in self.change["ops"] if op["op"] in ("page", "seen") and op.get("attended") and self._live(op["path"]) == path and fits(op)]
+
     def _tell_asked(self) -> None:
         """直した後も質問が残っているページを、返事に出す。"""
         ops = [op for op in self.change["ops"] if op["op"] in (*TEXT_OPS, "verify", "seen")]
@@ -379,7 +387,7 @@ class Applier:
             doc.set("generated", self._signed(doc, self._written_after(doc), set() if settled else pages.authors_of(doc)))
             # 前の文章への確認は数えられなくなる。この wiki の記録は git に残るので外し、ほかの道具の記録は残す
             doc.set("verified", [e for e in list_of(doc.get("verified")) if not (isinstance(e, dict) and text_of(e.get(X_USER)))] or None)
-            for key in (X_SEEN, X_SEEN_BY_PERSON, *([X_QUESTION] if self._answered(op, doc) else [])):
+            for key in (X_SEEN, X_SEEN_BY_PERSON, *([X_QUESTION] if self._answered(op, doc) or not pages.question_of(doc) else [])):
                 doc.set(key, None)
             for name, key in TEXT_FIELDS.items():
                 doc.set(key, merged[name] or None)
@@ -472,12 +480,16 @@ class Applier:
         if refused := self.refused[path]:
             raise Conflict("stay", path, refused=refused)
         unused, asked = strings_of(doc.get(X_UNUSED)), pages.question_of(doc)
-        if asked and not self._answered(op, doc) and asked != pages.question_of(new):  # 答えの出ていない質問は、廃止する方と一緒に消さず、残す方に移す
-            if pages.question_of(new):
+        # まとめることは、答えとみなさない。質問は残す方に移し、外すのは、残す方に答えを渡したときだけ
+        kept, replies = pages.question_of(new), self._replies(target, new)
+        if asked and asked != kept and not (replies and self._answered(op, doc)):
+            if kept and not any(self._answered(reply, new) for reply in replies):
                 raise Conflict("asked", path)
             told, text = f"{short(path)} の分: {text_of(asked.get('text'))}", text_of(asked.get("text"))
             new.set(X_QUESTION, {**asked, "text": told if len(told) <= QUESTION_MAX else text})
         else:
+            if asked and asked != kept:  # 書き足してまとめただけで、聞いていないこともある
+                self.outcome.notes.append(f"{short(path)}: 残っていた人への質問「{one_line(text_of(asked.get('text')))}」は、{short(target)} への直しか seen で、答えが出たとみなして外した。まだなら、{short(target)} に question で付け直す")
             asked = {}
         # 残す方に書き足した文章には、廃止する方の文章が入っている。まだ確かめられていない文章なら、それを書いた人の確認も数えない
         inherits = target in self.outcome.rewritten and pages.expected_status(doc, self.config)[0] != "stable"
