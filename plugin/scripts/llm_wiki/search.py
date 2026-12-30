@@ -209,7 +209,12 @@ class Index:
         except (sqlite3.DatabaseError, LookupError, AttributeError, TypeError, ValueError):  # 表どうしが食い違うと、読めても中身が合わない
             self.db.close()
             self.db = self._open(remake=True)
-            self._refresh()
+            try:
+                self._refresh()
+            except sqlite3.OperationalError:  # ディスクがいっぱいで、作り直しても書けない
+                self.db.close()
+                self.db = self._in_memory()
+                self._refresh()
             return act()
 
     def _file(self) -> Path:
@@ -233,6 +238,9 @@ class Index:
                     db.close()
                 if isinstance(e, (OSError, sqlite3.OperationalError)):  # 使用中など。壊れているのではない
                     break
+        return self._in_memory()
+
+    def _in_memory(self) -> sqlite3.Connection:
         db = sqlite3.connect(":memory:", isolation_level=None)
         self._create(db)
         return db
@@ -270,7 +278,8 @@ class Index:
                             self._insert(path, current[path], texts[path])
                 self.db.execute("COMMIT")
             except BaseException:
-                self.db.execute("ROLLBACK")
+                if self.db.in_transaction:  # ディスクがいっぱいのときなどは、SQLite が先に取り消している
+                    self.db.execute("ROLLBACK")
                 raise
             if ready:
                 self.absent = [p for p in changed if p not in texts]  # 次に開くときに、もう一度取り寄せる

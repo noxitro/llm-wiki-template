@@ -58,6 +58,8 @@ LATE_SECONDS = 120
 FOLDER = "040000"
 # git が残した鍵のファイルを、使われていないとみなすまでの秒数
 LEFT_SECONDS = 10
+# 書いている途中で強制終了されて残ったファイル(common.write_text)とみなすまでの秒数。書くのは一瞬なので、これより古いものは、もうだれも使っていない
+HALF_SECONDS = 60
 # 外から受け継ぐと、git が別の場所を見てしまう環境変数
 _GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES")
 
@@ -74,9 +76,9 @@ _DENIED_RE = re.compile(r"Permission to \S+ denied|Permission denied \(|marked a
 class GitError(WikiError):
     def __init__(self, args: tuple[str, ...], code: int, stderr: str) -> None:
         self.code = code
-        self.stderr = stderr.strip()
+        self.stderr = stderr.strip() or _silent(code)
         name = next((a for a in args if not a.startswith("-") and "=" not in a), args[0])  # `--git-dir=…` などの前置きでなく、頼んだ操作
-        super().__init__(f"git {name} が失敗した: {_tail(self.stderr) or code}", state="git_error")
+        super().__init__(f"git {name} が失敗した: {_tail(self.stderr)}", state="git_error")
 
 
 class Done(NamedTuple):
@@ -89,6 +91,10 @@ class Done(NamedTuple):
 
     def error(self) -> str:
         return self.stderr.decode("utf-8", "replace").strip()
+
+    def why(self) -> str:
+        """失敗した理由。人に見せる。"""
+        return _tail(self.error()) or _silent(self.code)
 
 
 def run_git(args: Iterable[str], cwd: Path | None = None, data: bytes | None = None, env: dict[str, str] | None = None,
@@ -509,9 +515,18 @@ class Repo:
         with file_lock(self.dir / "lock", timeout):
             self._holder = threading.get_ident()
             try:
+                self._sweep()
                 yield
             finally:
                 self._holder = 0
+
+    def _sweep(self) -> None:
+        """書いている途中で強制終了されて残ったファイルを消す。下書きの文章も入っているので、取り消した後まで残さない。"""
+        for folder in (self.dir, self.outbox, self.dir / "drafts"):
+            for left in folder.glob("*.json.*.tmp"):
+                with suppress(OSError):  # 消せなければ、次のときに消す
+                    if abs(time.time() - left.stat().st_mtime) > HALF_SECONDS:
+                        left.unlink()
 
     def state(self) -> dict:
         try:
@@ -699,7 +714,7 @@ class Repo:
         try:
             listed = self.git("ls-remote", "--symref", "origin", "HEAD", "refs/heads/*", timeout=30, check=False)
             if listed.code:
-                return self._remake() if self._unusable() else _tail(listed.error()) or "つながらない"
+                return self._remake() if self._unusable() else listed.why()
         except GitError as e:
             return e.stderr
         text = listed.text()
@@ -757,7 +772,7 @@ class Repo:
             # 小さいので、中身も一緒に取り寄せる(この後でつながらなくなっても使える)。印は後から書くので、履歴が書き直されていても追いつく
             done = self.git("fetch", "--quiet", "--no-filter", "--no-tags", "--no-write-fetch-head", "origin", f"refs/heads/{RULES_BRANCH}", timeout=60, check=False)
             if done.code:
-                problem = f"`{RULES_BRANCH}` ブランチを取り込めない: {_tail(done.error())}"
+                problem = f"`{RULES_BRANCH}` ブランチを取り込めない: {done.why()}"
                 # 小さいので pack にならず、電源断で空のファイルが残ることがある。git は、同じ番号のものを置き直さないので、待っていても直らない
                 if any(self._broken(f.parent.name + f.name) for f in (self.git_dir / "objects").glob("[0-9a-f][0-9a-f]/*")):
                     return self._remake() or (None if self._rules_match() else problem)
@@ -813,7 +828,7 @@ class Repo:
                 except GitError:  # 手元の履歴が壊れていて、比べられないか、進められない。作り直した写しで比べる
                     return self._remake()
             if self.git("ls-remote", "origin", "HEAD", timeout=30, check=False).code:
-                return _tail(done.error()) or "取り込めなかった"
+                return done.why()
         except GitError as e:
             return e.stderr
         # つながるのに取り込めないのは、手元の写しが壊れているとき
@@ -1114,7 +1129,7 @@ class Repo:
             done = self._send([lease, f"{commit}:refs/heads/{branch}"], timeout=120)
         except GitError as e:
             self._waited(since)
-            return e.stderr or "終わらなかった"
+            return e.stderr
         if not done.code:
             self._set_ref(RULES if rules else MAIN, commit)
             self.update_state(**({"rules": commit} if rules else {"fetched": time.time(), "empty": False, "main": commit, "writable": self._stamp()}), unanswered=None)
@@ -1128,7 +1143,7 @@ class Repo:
         # 断られた印の行(`! <番号>:refs/heads/main [remote rejected] (…)`)は、サーバーの説明がどれだけ長くても残す。番号は毎回違うので、同じ理由をまとめられるように外す
         marks = [re.sub(r"^!\s+\S+:refs/heads/\S+\s+", "! ", ln) for ln in lines if ln.startswith("!")]
         said = "\n".join(ln for ln in lines if ln.strip("-=*#") and ln != "remote:" and not ln.startswith(("!", "To ", "Done", "hint:")))
-        return "\n".join([*marks, said[-800:]]).strip() or "出せなかった"
+        return "\n".join([*marks, said[-800:]]).strip() or done.why()
 
 
 RULES_IS_DEFAULT = f"リモートの既定ブランチが、決まりを置く `{RULES_BRANCH}` になっている。人に、リポジトリの設定で、ページのブランチ(main など)を既定にしてもらう"
@@ -1177,6 +1192,11 @@ def _rules_tip(listed: str) -> str:
 
 # つながらないときに、git がいつも最後に付ける文。本当の理由は、その前にある
 _ALWAYS_SAID = ("fatal: Could not read from remote repository.", "Please make sure you have the correct access rights", "and the repository exists.")
+
+
+def _silent(code: int) -> str:
+    """git が理由の文を出さずに失敗したとき。ディスクがいっぱいだと、理由の文も書けない。"""
+    return f"理由の文が無い(終了コード {code})。この PC の空き容量とメモリを確かめる"
 
 
 def _tail(text: str) -> str:
