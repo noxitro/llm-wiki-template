@@ -109,6 +109,11 @@ class Draft:
         if given:
             self.data["session"] = mark
 
+    def note_hands(self, given: list[Section]) -> None:
+        """いま受け取った区切りを、人がいる作業が渡したかを残す(sign の後に呼ぶ)。自動の実行が書いた分は、人がいる作業が続きをしても、渡し直すまで、質問の答えとみなさない。"""
+        keys = {" ".join(s.key) for s in given}
+        self.data["attended"] = sorted({k for k in self.data.get("attended") or [] if k not in keys} | (set() if self.unattended else keys))
+
     def store(self, state: str) -> None:
         """自分が変えた項目だけを書く。読んだ後に、別のコマンドが区切りを直したか消していれば、上書きせずに止まる。"""
         if not self.reading:  # 読んだだけなら、まだ直していないので、戻った理由を残す
@@ -272,7 +277,7 @@ class Builder:
         used = {i for op in ops for i in [*(op.get("evidence") or []), *pages.cited_ids(op.get("text") or "")]}
         for name, stem in ({} if self.problems else self.stems).items():
             if stem not in used:
-                self.problems.append(f"evidence {name}: どのページからも引用されていない(本文に [^{name}] を付ける)")
+                self.problems.append(f"evidence {name}: どのページからも引用されていない(本文に [^{name}] を付ける。要らなくなったなら `remove evidence {name}` で取り消す)")
         if not self.problems and (hidden := refers({"ops": ops}, self.session.hidden, self.view)):  # リンクや引用の先を「無い」と言って、直させない
             raise Unreadable(hidden, HIDDEN)
         moment, lost = now, self.session.repo.state().get("lost") or {}
@@ -345,6 +350,10 @@ class Builder:
         _, read = read_base(s.head.get("base", "")) or ("", [])
         return {"op": s.kind, "path": s.name, "needs": list(dict.fromkeys([*read, *self.layers.get(s.name, [])])), **values}
 
+    def _asked(self, s: Section, doc: Doc | None) -> dict:
+        """読んだ時に付いていた質問と、この区切りを、人がいる作業が渡したか(apply._answered が見る)。"""
+        return {"question": pages.question_of(doc) if doc else {}, "attended": " ".join(s.key) in (self.draft.data.get("attended") or [])}
+
     def _ids(self, text: str) -> str:
         """下書きの中の短い名前を、根拠のファイルの名前に置き換える。"""
         return pages.map_prose(text, lambda t: pages.FOOTNOTE_REF_RE.sub(lambda m: f"[^{self.stems.get(m.group(1), m.group(1))}]", t))
@@ -394,7 +403,7 @@ class Builder:
             body = pages.rewrite_links(s.body, s.name, self.view.__contains__, old_source=came) if came else s.body
             text = canonical(self._ids(body), title, s.name, self.view)
             self.problems += [f"{where}: {f.message}" for f in check_local(s.name, s.head.values(), s.body, self.session.user)]
-        op = self._op(s, base=base, fields=fields, text=text)
+        op = self._op(s, base=base, fields=fields, text=text, **self._asked(s, doc))
         if base and any(o.kind == "retire" and self._kept(o) == s.name for o in self.sections):
             # まとめてよいのは、読んだこの文章に、廃止する方の事実があるから。ほかの人がその文を消していても、別の所を直しただけなら、合わせられてしまう
             op["read"] = text_mark(doc)
@@ -455,7 +464,7 @@ class Builder:
             to_read = text_mark(other) if other else None
             _, read = read_base(s.head.get("to_base", "")) or ("", [])
             to_needs = list(dict.fromkeys([*read, *self.layers.get(target, [])]))
-        return self._op(s, read=text_mark(doc), to=target, to_read=to_read, to_needs=to_needs) if doc else None
+        return self._op(s, read=text_mark(doc), to=target, to_read=to_read, to_needs=to_needs, **self._asked(s, doc)) if doc else None
 
     def _merges(self, path: str, target: str) -> None:
         """まとめてよい組で、残す方が合っているか。"""
@@ -471,7 +480,7 @@ class Builder:
 
     def _seen(self, s: Section) -> dict | None:
         doc = self._base(s)
-        return self._op(s, read=text_mark(doc), unused=strings_of(doc.get(X_UNUSED)), question=pages.question_of(doc)) if doc else None
+        return self._op(s, read=text_mark(doc), unused=strings_of(doc.get(X_UNUSED)), **self._asked(s, doc)) if doc else None
 
     def _said(self, s: Section, key: str, limit: int) -> str:
         """ページに残る 1 行の文。"""
@@ -495,7 +504,7 @@ class Builder:
 
     def _question(self, s: Section) -> dict | None:
         doc, text = self._base(s), self._said(s, "text", QUESTION_MAX)
-        return self._op(s, read=text_mark(doc), text=text, question=pages.question_of(doc)) if doc else None
+        return self._op(s, read=text_mark(doc), text=text) if doc else None
 
 
 # ---------------------------------------------------------------------------
@@ -562,6 +571,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         draft.data["sections"] = [s.as_dict() for s in merge(draft.sections, parsed)]
         more = draft.data["more"] = parsed.more
         draft.sign(True, pick is not None or answered, declared)
+        draft.note_hands(parsed.sections)
         if decided:
             draft.data["chosen"] = [*(draft.data.get("chosen") or []), *_undecided(session, draft)]
     elif draft.data.get("more"):  # 半分だけを出すと、続きで別のページに移すはずだった事実が消える
@@ -839,7 +849,12 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
         lines.append(f"- {c.describe()}")
         if c.reason == "stay":
             lines.append(f"  {_undo(draft.sections, c.refused)}")
-        elif c.reason == "closed" and c.kind != "retire":
+        elif c.reason == "asked":
+            lines.append(f"  2 つの質問を show で読み、人に聞く。答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方は、文章を直すか `seen` を渡す。聞けなければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
+        elif c.reason == "closed" and c.kind == "retire" and c.source != c.path:
+            page = f" と `remove page {short(c.path)}`" if any(s.key == ("page", c.path) for s in draft.sections) else ""
+            lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら `remove retire {short(c.source)}`{page} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
+        elif c.reason == "closed":
             lines.append(f"  人が、使わないと決めたページ。要らなければ `remove {c.kind} {short(c.path)}` で取り消す。また使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
         elif c.done:
             lines.append(f"  同じことを、ほかの人がもう済ませている。`remove {c.kind} {short(c.path)}` で取り消す")

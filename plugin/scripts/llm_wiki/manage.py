@@ -14,7 +14,7 @@ from . import custom, pages, setup
 from .check import WHY_MAX, check_local, check_text
 from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
 from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
-from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, head_tip, is_page, open_to_all, run_git, ssh_env, wiki_key
+from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, head_tip, is_page, left_urls, open_to_all, run_git, ssh_env, wiki_key
 from .save import waiting_drafts
 
 MAX_DESCRIPTION = 200
@@ -30,9 +30,9 @@ class Unreachable(WikiError):
     """wiki のリポジトリにつながらない。"""
 
 
-def reach(url: str) -> tuple[bool, str]:
+def reach(url: str, timeout: float = 30) -> tuple[bool, str]:
     """つながるかを確かめる。返すのは、空のリポジトリかと、既定ブランチの先端。"""
-    done = run_git(["ls-remote", "--", url, "HEAD", "refs/heads/*"], env=ssh_env(url), timeout=30, check=False)
+    done = run_git(["ls-remote", "--", url, "HEAD", "refs/heads/*"], env=ssh_env(url), timeout=timeout, check=False)
     if done.code:
         ssh_env.cache_clear()  # 動き続けるサーバーでも、その人が git の設定を直せば、次は通るように
         raise Unreachable(f"{url} につながらない。URL が合っているかと、読む権限があるかを確かめる。GitHub なら、端末で `gh auth login` と `gh auth setup-git` を動かす。設定はまだ書いていない\n\ngit の返事: {' '.join(done.error().split())[-300:]}")
@@ -234,29 +234,35 @@ def added(before: list[str], after: list[str]) -> list[str]:
 def refuse_another_name(person: dict, url: str, empty: bool, tip: str) -> None:
     """履歴が書き直された wiki を、別の書き方の URL で足させない。新しい wiki として取り込むと、人が何も見ないまま、新しい履歴に替わる。
 
-    empty と tip は、足す URL のもの(reach の返事)。登録してある wiki につなぐのは、足す URL の先端が、最後に取り込んだ所と違うときだけ。
+    empty と tip は、足す URL のもの(reach の返事)。比べるのは、登録してある wiki と、登録を外した後に写しが残っている wiki。つなぐのは、足す URL が空か、その先端が、最後に取り込んだ所と違うときだけ。
     """
-    decide = "人が、ブラウザで開いた設定の画面で、新しい履歴に合わせるか、外すかを決める"
-    known = [Repo(u) for u in person.get("wikis") or []]
-    if any(repo.key == wiki_key(url) for repo in known):  # もう登録してある。新しくは取り込まない
+    mine = {wiki_key(u): u for u in person.get("wikis") or []}
+    if wiki_key(url) in mine:  # もう登録してある。新しくは取り込まない
         return
-    if empty:  # 先端が無いので、比べられない
-        for repo in known:
-            if repo.rewritten() == EMPTIED:
-                raise WikiError(f"{url} は空で、もう登録してある {repo.url} も、空に作り直されて止まっている。同じリポジトリかもしれないので、足せない。先に、{decide}", state="rewritten")
-        return
-    unlike = [repo for repo in known if tip and repo.last() and repo.last() != tip]
+    known = [repo for repo in map(Repo, {**{wiki_key(u): u for u in left_urls()}, **mine}.values()) if repo.key != wiki_key(url) and repo.last() and (empty or tip and repo.last() != tip)]
     with ThreadPoolExecutor() as pool:  # つながらない wiki があっても、待つのは 1 つ分だけ
-        there = list(pool.map(lambda repo: tip if repo.rewritten() == tip else head_of(repo.url), unlike))
-    for repo in (repo for repo, at in zip(unlike, there) if at == tip):
+        same = list(pool.map(_emptied if empty else lambda repo: repo.rewritten() == tip or head_of(repo.url) == tip, known))
+    for repo in (repo for repo, is_same in zip(known, same) if is_same):
         problem: str | None = None
-        if repo.rewritten() != tip:  # 先端が同じなので、同じリポジトリ。前に取り込んだ所の続きかを確かめる
+        if empty or repo.rewritten() != tip:  # 前に取り込んだ所の続きかを確かめて、続きでなければ、止まった印を付ける
             with repo.lock(timeout=20):
                 problem = catch_up(repo, load_config(), now(), shared=False)
+        there = f"もう登録してある {repo.url}" if repo.key in mine else f"登録を外した後も写しが残っている {repo.url}"
+        decide = ("先に、" if repo.key in mine else f"先に `setup-user --wiki {repo.url}` で足し直し、") + "人が、ブラウザで開いた設定の画面で、新しい履歴に合わせるか、外すかを決める"
+        if empty:  # 先端が無いので、同じかどうかは分からない
+            raise WikiError(f"{url} は空で、{there} も、空に作り直されている。同じリポジトリかもしれないので、足せない。{decide}", state="rewritten")
         if repo.rewritten():
-            raise WikiError(f"{url} は、もう登録してある {repo.url} と同じリポジトリ。main の履歴が書き直されて止まっているので、別の URL では足せない。{decide}", state="rewritten")
+            raise WikiError(f"{url} は、{there} と同じリポジトリ。main の履歴が書き直されて止まっているので、別の URL では足せない。{decide}", state="rewritten")
         if problem:
-            raise WikiError(f"{url} は、もう登録してある {repo.url} と同じリポジトリ。そちらで最新を取り込めず、main の履歴が書き直されていないかを確かめられないので、別の URL では足せない: {one_line(problem)}")
+            raise WikiError(f"{url} は、{there} と同じリポジトリ。そちらで最新を取り込めず、main の履歴が書き直されていないかを確かめられないので、別の URL では足せない: {one_line(problem)}")
+
+
+def _emptied(repo: Repo) -> bool:
+    """前に取り込んだ wiki が、いまは空か。つながらなければ、前に見たとおり。"""
+    try:
+        return reach(repo.url, timeout=10)[0]
+    except (Unreachable, GitError):
+        return repo.rewritten() == EMPTIED
 
 
 def register(url: str, user: str = "") -> dict:

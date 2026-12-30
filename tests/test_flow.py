@@ -462,7 +462,7 @@ class GateTest(WikiTest):
         a.write(evidence(), page())
         base = a.base("common/build/foo")
         for expected, sections in {
-            "どのページからも引用されていない": [evidence("log"), evidence("extra"), page("common/x", title="x の話", keywords="x")],
+            "要らなくなったなら `remove evidence extra` で取り消す": [evidence("log"), evidence("extra"), page("common/x", title="x の話", keywords="x")],
             "番号": [page(base="abc", body=None, tags="x")],
             "番号のページが無い": [page(base="0" * 40, body=None, tags="x")],
             "根拠だけでは出せない": [evidence()],

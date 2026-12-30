@@ -48,6 +48,8 @@ EMPTIED = "empty"
 WRITABLE_SECONDS = 86400
 # 送る方だけが返事をしなかった後、確かめるのを休む間(下書きを何回かに分けて渡しても、そのたびに待たないように)
 UNANSWERED_SECONDS = 600
+# 返事を待たされたとみなす秒数。すぐに失敗したなら、もう一度確かめても待たないので、覚えない
+WAITED_SECONDS = 5
 # ログインせずに読めるかを確かめるのに、待つ秒数
 OPEN_SECONDS = 5
 # 短い待ちに間に合わなかった後、もう待たない間
@@ -446,6 +448,18 @@ def _place(key: str) -> Path:
     return place
 
 
+def left_urls() -> list[str]:
+    """この PC に、写しか、まだ公開していない分がある wiki の URL。登録を外したものと、読むために開いただけのものも入る。"""
+    found = []
+    for file in sorted((home() / ".llm-wiki").glob("*/state.json")):
+        with suppress(WikiError, ValueError):  # 読めないものは、数えない
+            state = read_json(file)
+            url = state.get("url") if isinstance(state, dict) else None
+            if isinstance(url, str) and url and _place(wiki_key(url)) == file.parent:
+                found.append(url)
+    return found
+
+
 def _owner(place: Path) -> str:
     """その場所にあるのが、どの wiki の写しか。無いか、まだ書いていなければ空。"""
     found: list[bytes] = []
@@ -814,18 +828,19 @@ class Repo:
         tip = self.tip()
         if not tip or self.writable() or self._lately("unanswered", UNANSWERED_SECONDS):
             return ""
+        since = time.monotonic()
         try:
             done = self._send(["--dry-run", f"{tip}:refs/heads/{self.branch}"], timeout=30)
-        except GitError:  # 時間切れ。続くコマンドを、同じだけ待たせない
+        except GitError:  # 時間切れ
             with suppress(Busy), self.lock(timeout=1):
-                self.update_state(unanswered=self._stamp())
+                self._waited(since)
             return ""
         said = done.error()
         if done.code not in (0, 1):  # 1 は、相手には届いて、先端が進んでいただけなど
-            if _DENIED_RE.search(said) and self.reachable():
-                return _tail(said)
+            if _DENIED_RE.search(said):
+                return _tail(said) if self.reachable() else ""
             with suppress(Busy), self.lock(timeout=1):  # ssh は、返事の無い相手を、時間切れより前にあきらめることがある
-                self.update_state(unanswered=self._stamp())
+                self._waited(since)
             return ""
         with suppress(Busy), self.lock(timeout=1):  # 順番が来なければ、覚えない(次に、もう一度確かめるだけ)
             self.update_state(writable=self._stamp(), unanswered=None)
@@ -834,6 +849,11 @@ class Repo:
     def writable(self) -> bool:
         """少し前に、書けると分かっているか。"""
         return self._lately("writable", WRITABLE_SECONDS)
+
+    def _waited(self, since: float) -> None:
+        """送る方の返事を長く待たされたなら覚えて、続くコマンドを、同じだけ待たせない(ロックの中で呼ぶ)。"""
+        if time.monotonic() - since >= WAITED_SECONDS:
+            self.update_state(unanswered=self._stamp())
 
     def _stamp(self) -> dict:
         return {"url": self.url, "at": time.time()}
@@ -1089,11 +1109,11 @@ class Repo:
         if off:
             return "! [rejected] 手元の先端が、当てた後に進んだ"
         # 当てた先端のままのブランチにだけ出す。取り込んだ後に既定ブランチの名前が変わっていたとき、前の名前のブランチを新しく作ってしまわないように
-        lease = f"--force-with-lease=refs/heads/{branch}:{tip or ''}"
+        lease, since = f"--force-with-lease=refs/heads/{branch}:{tip or ''}", time.monotonic()
         try:
             done = self._send([lease, f"{commit}:refs/heads/{branch}"], timeout=120)
         except GitError as e:
-            self.update_state(unanswered=self._stamp())
+            self._waited(since)
             return e.stderr or "終わらなかった"
         if not done.code:
             self._set_ref(RULES if rules else MAIN, commit)
@@ -1103,7 +1123,7 @@ class Repo:
             if not rules:
                 self.update_state(writable=None)
         elif done.code != 1:  # 相手に届かずに終わった(断られたときは 1)
-            self.update_state(unanswered=self._stamp())
+            self._waited(since)
         lines = [ln.strip() for ln in (done.stdout + b"\n" + done.stderr).decode("utf-8", "replace").splitlines()]
         # 断られた印の行(`! <番号>:refs/heads/main [remote rejected] (…)`)は、サーバーの説明がどれだけ長くても残す。番号は毎回違うので、同じ理由をまとめられるように外す
         marks = [re.sub(r"^!\s+\S+:refs/heads/\S+\s+", "! ", ln) for ln in lines if ln.startswith("!")]
