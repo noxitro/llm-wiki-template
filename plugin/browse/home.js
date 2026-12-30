@@ -3,7 +3,7 @@
 import { bare, fill, h, icon, number } from './dom.js';
 import { marks, recent, sawAll, unseen } from './mine.js';
 import { overview } from './overview.js';
-import { dot, empty, newest, paged, pageRow, plate, rows as rowsOf, shortRow, tally, typeName } from './parts.js';
+import { dot, empty, newest, paged, pageRow, plate, rows as rowsOf, shortRow, tagged, tally, typeName } from './parts.js';
 import { alive, to, wiki } from './store.js';
 
 /** ページが 1 つも無い wiki。探す・一覧・グラフなども、これになる。 */
@@ -28,7 +28,7 @@ export async function home({ signal }) {
           kept.length ? h('section', null, h('h2', null, 'しおり'), h('ul', { class: 'plain marks' }, kept.map(m => h('li', null, icon('mark'), h('a', { href: m.url }, m.title))))) : null) : null),
       h('section', { class: 'cuts' }, h('h2', null, 'ほかの分け方'), h('dl', null,
         cut('種類', tally(pages, r => r.type), v => to(`type/${v}`), typeName),
-        cut('タグ', tally(pages, r => r.tag).slice(0, 16), v => to(`tag/${v}`), v => v, h('a', { href: to('tags') }, 'タグの全部')),
+        cut('タグ', tagged(pages).slice(0, 16), v => to(`tag/${v}`), v => v, h('a', { href: to('tags') }, 'タグの全部')),
         cut('書いた人', tally(pages, r => r.user).slice(0, 16), v => to(`person/${v}`))))),
     focus: input,
   };

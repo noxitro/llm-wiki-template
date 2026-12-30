@@ -78,6 +78,7 @@ export async function load(id = wiki.id, signal) {
     row.i = i;
     row.folder = row.path.slice(0, row.path.lastIndexOf('/'));
     row.zone = zone(row.folder);
+    row.labels = [...new Set([...row.folder.split('/').slice(1), ...row.tag])];  // タグと、話題(フォルダ)の名前。フォルダと同じ名前のタグは付けない決まりなので、数えるときと探すときは、一緒に見る
     row.out = [];
     row.in = [];
     wiki.by.set(row.path, row);

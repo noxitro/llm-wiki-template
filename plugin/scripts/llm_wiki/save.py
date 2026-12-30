@@ -528,6 +528,8 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     session.require_permission()
     if (pick is not None or answered) and not draft_id:
         raise WikiError("--pick と --answered は、`save --id <番号>` と一緒に使う", state="errors")
+    if (pick is not None or answered) and (declared or unattended()):  # 人の答えを、AI が代わりに決めない
+        raise WikiError(f"人が見ていない実行では、--pick と --answered は使えない(答える人がいない)。`save --id {draft_id} --later` で、この PC に残す。次に人がいる作業で聞く(見直しの下書きなら、`question` でページに残す)", state="errors")
     if answered and later is not None:
         raise WikiError("--answered と --later は、一緒に使えない", state="errors")
     if later is not None and maintain:
@@ -1083,12 +1085,12 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
     shown = [*outcome.rewritten, *outcome.relinked]
     origins = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}
 
-    def beside(doc: Doc, rivals: list[str]) -> None:
+    def beside(at: str, doc: Doc, rivals: list[str]) -> None:
         """一緒に読む、食い違う相手と根拠。"""
         for rival in rivals:
             path = next((to for to, origin in origins.items() if origin == rival), rival)
             against[origins.get(path, path)] = path
-        cited.extend(r for r in dict.fromkeys(text_of(s.get("resource")) for s in dicts_of(doc.get("sources"))) if r not in cited)
+        cited.extend(r for r in dict.fromkeys(pages.source_at(at, text_of(s.get("resource"))) for s in dicts_of(doc.get("sources"))) if r not in cited)
 
     for op in change["ops"]:
         if op["op"] != "page" or op["path"] not in shown:
@@ -1112,7 +1114,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             out += ["前の文章からの違い:", "", fence("違い", "\n".join([*fields, *diff]) or "(文章は変わらない)"), ""]
             if fields:
                 out += ["項目が変わっている。本文が同じでも、前からある根拠を読んで、新しい項目(とくに説明と確度)が言えるかを見る。", ""]
-        beside(doc, rivals)
+        beside(op["path"], doc, rivals)
     for op in change["ops"]:
         if op["op"] != "verify" or op["path"] not in outcome.settled:
             continue
@@ -1120,7 +1122,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
         out += [f"## 確かめたページ {short(op['path'])}(この記録で確定になる)", "", f"文章は{'上に出した' if op['path'] in shown else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", "",
                 *([] if op["path"] in shown else [fence(short(op["path"]), after), ""])]
         doc = Doc.parse(after)
-        beside(doc, pages.rivals(doc.body, op["path"]))
+        beside(op["path"], doc, pages.rivals(doc.body, op["path"]))
     for op in change["ops"]:
         if op["op"] != "retire" or op["path"] not in outcome.retired:
             continue

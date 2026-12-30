@@ -41,10 +41,10 @@ class Page:
         self.source = text  # None は、中身を取り寄せられなかったもの
         found = meta_of(path, text, config) if text is not None else None
         self.readable = bool(found)
-        self.meta, self.doc = found or ({**dict.fromkeys(("type", "description", "stale_after", "superseded_by", "confidence", "updated", "user", "created", "seen", "recheck_when", "closed_at", "closed_user", "closed_why"), ""), "title": self.name.rsplit("/", 1)[-1],
+        self.meta, self.doc = found or ({**dict.fromkeys(("type", "description", "stale_after", "superseded_by", "confidence", "updated", "user", "created", "seen", "recheck_when", "closed_at", "closed_user", "closed_why", "odd"), ""), "title": self.name.rsplit("/", 1)[-1],
                                          "tags": [], "keywords": [], "authors": [], "unused": [], "rivals": [], "contradictions": 0, "question": False, "status": "unchecked"}, Doc())
         self.own = self.meta  # ファイルに書いてあるとおりの項目。meta は、閉じた scope にあると読み替わる(within)
-        self.body = reveal(pages.clean_text(self.doc.body, text_of(self.doc.get("title"))))
+        self.body = reveal(pages.clean_text(pages.inline_references(self.doc.body), text_of(self.doc.get("title"))))
         prose = pages.prose(self.body)
         links = [m[3] for m in pages.LINK_RE.finditer(prose)]
         self.targets = [t for t in (pages.resolve(path, link) for link in links) if t is not None]
@@ -53,7 +53,7 @@ class Page:
         self.code = "```" in self.body or "~~~" in self.body
         self.heads: dict[int, tuple[str, str]] | None = None  # 本文の見出し。使うときに作る(views.py)
         # 根拠: 名前 → (場所, 題名)
-        self.sources = {i: (text_of(s.get("resource")), one_line(text_of(s.get("title")))) for s in dicts_of(self.doc.get("sources")) if (i := text_of(s.get("id")))}
+        self.sources = {i: (pages.source_at(path, text_of(s.get("resource"))), one_line(text_of(s.get("title")))) for n, s in enumerate(dicts_of(self.doc.get("sources")), 1) if (i := text_of(s.get("id")) or f"({n})")}
         names = {text_of(e.get(X_USER)).lower(): one_line(text_of(e.get(X_USER))) for e in dicts_of(self.doc.get("verified"))}
         self.checkers = sorted(names[user] for user in pages.confirmed(self.doc, config))
 
@@ -103,7 +103,9 @@ class Library:
         self.shut = pages.closed_scopes(self.index or "")
         self.pages: dict[str, Page] = {}
         for i, p in enumerate(paths):
-            self.pages[p] = (kept.get(p) or Page(p, self.tree.oids[p], texts.get(p), self.config)).within(self.shut)
+            page = kept.get(p) or Page(p, self.tree.oids[p], texts.get(p), self.config)
+            if page.readable or page.source is None or pages.is_page_text(page.source):
+                self.pages[p] = page.within(self.shut)
             if tell and i % 100 == 0:
                 tell(i, len(paths))
         # この PC で書いて、まだ公開していないのに、今の wiki に重ねて読めないもの。ページは、中身を取り寄せられなかったものとして見せる
@@ -145,9 +147,10 @@ class Library:
                 elif not self.has(target):
                     self.broken.setdefault(path, []).append(target)
             for resource, _ in page.sources.values():
-                self.users.setdefault(path_of_resource(resource), []).append(path)
-            if page.deprecated and pages.PAGE_RESOURCE_RE.match(page.meta["superseded_by"]):
-                self.moved.setdefault(path_of_resource(page.meta["superseded_by"]), []).append(path)
+                if resource.startswith("/"):
+                    self.users.setdefault(path_of_resource(resource), []).append(path)
+            if page.deprecated and (target := path_of_resource(page.meta["superseded_by"])) in self.pages:
+                self.moved.setdefault(target, []).append(path)
         for path, targets in self.links.items():
             for target in +targets:
                 self.back[target].append(path)
@@ -195,20 +198,20 @@ class Library:
         return {"path": page.name, "title": meta["title"], "description": meta["description"], "type": meta["type"], "scope": scope_of(path), "tag": meta["tags"], "keyword": meta["keywords"],
                 "state": state, "confidence": meta["confidence"], "user": meta["user"], "verified": page.checkers, "checks": len(page.checkers), "updated": meta["updated"], "created": meta["created"],
                 "until": meta["stale_after"], "links": links, "backlinks": back, "sources": len(page.sources), "size": len(page.body), "has": flags, "oid": page.oid[:12],
-                "next": short(path_of_resource(meta["superseded_by"])) if page.deprecated and meta["superseded_by"] else "",
+                "next": short(path_of_resource(meta["superseded_by"])) if page.deprecated and meta["superseded_by"].startswith("/") else "",
                 **({"behind": True} if path in self.behind else {})}
 
     @cached_property
     def facts(self) -> list[dict]:
         """検索の書き方を当てる形。rows と同じ並び。"""
         out = []
-        for row, page in zip(self.rows, self.pages.values()):
+        for row, page in zip(self.rows, self.pages.values()):  # タグには、話題(scope の下のフォルダ)の名前も入れる。フォルダと同じ名前のタグは、ページに付けないため
             top = "\n".join([row["title"], row["path"], *row["keyword"], *row["tag"]])
             whole = f"{top}\n{row['description']}\n{page.body if page.readable else page.source or ''}"
             folded(whole)  # 最初の検索が待たされないように、見比べる形を、ここで作って覚えておく
-            out.append({**row, "user": page.meta["authors"], "body": page.body, "top": fold(top), "all": whole,
+            out.append({**row, "tag": [*row["path"].split("/")[1:-1], *row["tag"]], "user": page.meta["authors"], "body": page.body, "top": fold(top), "all": whole,
                         "to": [short(p) for p in +self.links[page.path]], "from": [short(p) for p in self.back[page.path]], "evidence": [t for resource, title in page.sources.values() for t in (title, resource)],
-                        "proofs": [path_of_resource(resource) for resource, _ in page.sources.values()], "prop": page.props})
+                        "proofs": [path_of_resource(resource) for resource, _ in page.sources.values() if resource.startswith("/")], "prop": page.props})
         return out
 
     @cached_property

@@ -551,8 +551,9 @@ class BroadTest(Case):
         self.put(**{f"common__p{i:03}": sound(f"題{i}番{i * 7}号", f"話{i}。", tags='["wide", "own%d"]' % i if i < broad else '["own%d"]' % i) for i in range(count)})
 
     def test_where_the_line_is(self) -> None:
-        self.assertEqual(check.broad_tags({"a": 16, "b": 15, "c": 17}, 100), ["c", "a"])
-        self.assertEqual(check.broad_tags({"a": 99}, 99), [])
+        paths = [f"wiki/common/p{i}.md" for i in range(100)]
+        self.assertEqual(check.broad_tags({"a": 16, "b": 15, "c": 17}, paths), ["c", "a"])
+        self.assertEqual(check.broad_tags({"a": 99}, paths[1:]), [])
 
     def test_told_in_three_places(self) -> None:
         self.fill(16, 100)

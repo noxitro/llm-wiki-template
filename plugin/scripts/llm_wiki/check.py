@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, NamedTuple
+from typing import Callable, Collection, Iterable, Iterator, NamedTuple
 
 from . import pages
 from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, NOT_READ, POLICY_DIR, RAW, SLUG_RE, STATUSES, WIKI_CONFIG, WINDOWS_RESERVED,
@@ -299,7 +299,7 @@ def which_stays(one: str, two: str, metas: dict[str, dict], config: dict, now: d
         meta = metas[path]
         settled = meta["status"] == "stable" and not pages.is_stale(meta["stale_after"], now)
         # 日付として読めない「最初に書いた日」は、いちばん新しいとみなす
-        return bool(check_page_path(path, config)), scope_of(path) != COMMON, not settled, -meta["checks"], meta["created"] if parse_time(meta["created"], date_ok=True) else "9999", path
+        return bool(check_page_path(path, config)), scope_of(path) != COMMON, not settled, -meta["checks"], meta["created"] if parse_time(meta["created"]) else "9999", path
 
     first, second = sorted((one, two), key=rank)
     return first, next(why for why, a, b in zip(STAYS, rank(first), rank(second)) if a != b)
@@ -356,12 +356,15 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
         error(problem)
     if len(text.encode("utf-8")) > MAX_PAGE_BYTES or max(map(len, text.split("\n"))) > MAX_LINE:
         return [*out, Finding(ERROR, where, f"ページが大きすぎて読めない({MAX_PAGE_BYTES // 1024} KB、1 行 {MAX_LINE} 文字まで)")]
-    out += check_text(where, text, hint=not published)
+    found = check_text(where, text, hint=not published)
+    # ページではない .md(README.md など)なら、もう置いてあるものの、置き場所と名前は問わない
+    aside = found if published else [*out, *found]
+    out += found
     try:
         doc = Doc.parse(text)
     except YamlError as e:
         if split_failed_softly(text):
-            return [*out, Finding(WARN, where, "frontmatter が無いので、ページとして扱わない")]
+            return [*aside, Finding(WARN, where, "frontmatter が無いので、ページとして扱わない(検索にも画面にも出ない)")]
         error(f"frontmatter を読めない: {e}")
         return out
     # ほかの道具の項目は、page では直せない。そこを理由に、ほかの直しまで止めない
@@ -369,7 +372,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     out += check_hidden(where, Doc({k: v for k, v in doc.fields.items() if k not in others}, doc.body), hint=not published) + check_hidden(where, Doc(others), WARN)
     kind = text_of(doc.get("type"))
     if not kind:
-        return [*out, Finding(WARN, where, "type が無いので、ページとして扱わない")]
+        return [*aside, Finding(WARN, where, "type が無いので、ページとして扱わない(検索にも画面にも出ない)")]
     if kind not in config["types"] and text_of(doc.get("status")) != "deprecated":  # 移した後の案内だけのページは、種類が使われなくなっても残る
         error(f"type「{kind}」は一覧に無い(使えるのは {' / '.join(config['types'])})")
 
@@ -444,7 +447,7 @@ def _check_trust(where: str, doc: Doc, status: str, config: dict, now: datetime,
     generated = doc.get("generated")
     if not isinstance(generated, dict):
         return [Finding(ERROR, where, "generated が無い")]
-    at = parse_time(generated.get("at"))
+    at = parse_time(generated.get("at"), date_ok=False)
     if not ACTOR_RE.match(text_of(generated.get("by"))) and not re.match(r"^[a-z]+:\S+$", text_of(generated.get("by"))):
         out.append(Finding(ERROR, where, "generated.by は <ハーネス>/<モデル> で書く"))
     if not at:
@@ -470,7 +473,7 @@ def _check_trust(where: str, doc: Doc, status: str, config: dict, now: datetime,
             out.append(Finding(WARN if published and pages.counted(doc, {**config, "confirm_by": "self"}) else ERROR, where, f"status が記録と合わない(記録から決まるのは {expected})"))
         elif expected == "stable" and doc.get("stale_after") is None:
             out.append(Finding(ERROR, where, "stable なのに stale_after が無い"))
-        if doc.get("stale_after") is not None and parse_time(doc.get("stale_after"), date_ok=True) is None:
+        if doc.get("stale_after") is not None and parse_time(doc.get("stale_after")) is None:
             out.append(Finding(ERROR, where, "stale_after を日時として読めない"))
     return out
 
@@ -579,7 +582,7 @@ def _check_links(where: str, path: str, body: str, exists: Callable[[str], bool]
         m = pattern.search(text)
         if m:
             out.append(Finding(ERROR, where, f"{_place(text, m.group(0))}に、{shape} の形のリンクがある({one_line(m.group(0))[:40]})。リンクは、[相手のページの題名](/common/build/foo.md) のように書く。{AS_CODE}"))
-    for target in pages.links_in(body):
+    for target in pages.links_in(pages.inline_references(body)):
         resolved = pages.resolve(path, target)
         if resolved is None:
             continue
@@ -661,9 +664,13 @@ def tag_key(tag: str) -> str:
     return text[:-1] if len(text) > 3 and text.endswith("s") and not text.endswith(("ss", "us", "is")) else text
 
 
-def broad_tags(tags: dict[str, int], count: int) -> list[str]:
-    """広すぎて、絞るのに役立たないタグ(多い順)。tags は、タグとそのページの数。count は、ページの数。"""
-    return [t for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0])) if count >= BROAD_FROM and n > count * BROAD_SHARE]
+def broad_tags(tags: dict[str, int], paths: Collection[str]) -> list[str]:
+    """広すぎて、絞るのに役立たないタグ(多い順)。tags は、タグとそのページの数。paths は、数えたページ。
+
+    フォルダと同じ名前のタグは入れない。ほかのフォルダのページを、その話題とつなぐために付けるもの。
+    """
+    folders = {tag_key(name) for path in paths for name in short(path).split("/")[:-1]}
+    return [t for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0])) if len(paths) >= BROAD_FROM and n > len(paths) * BROAD_SHARE and tag_key(t) not in folders]
 
 
 def repeats_folder(tag: str, path: str) -> bool:
@@ -718,7 +725,7 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
     tags: dict[str, dict[str, int]] = {}
     repeated: dict[str, int] = {}
     asked: list[str] = []
-    live = {path: doc for path, doc in docs.items() if text_of(doc.get("status")) != "deprecated" and scope_of(path) not in shut}
+    live = {path: doc for path, doc in docs.items() if text_of(doc.get("type")) and text_of(doc.get("status")) != "deprecated" and scope_of(path) not in shut}
     for path, doc in live.items():
         if pages.question_of(doc):
             asked.append(path)
@@ -738,9 +745,9 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
         names = " / ".join(f"{t}({n})" for t, n in sorted(repeated.items(), key=lambda i: (-i[1], i[0])))
         out.append(Finding(WARN, "タグ", f"ページのあるフォルダと同じ名前が付いている: {names}"))
     # 直せるのは、下書きと確定のページのタグだけ(未点検のページは、書き直すときに付け直す)。割合も、その中で見る
-    counted = [doc for doc in live.values() if pages.state_of(doc, config)[0] in ("draft", "stable")]
-    plain = Counter(tag for doc in counted for tag in dict.fromkeys(strings_of(doc.get("tags"))))
-    if broad := broad_tags(plain, len(counted)):
+    counted = {path: doc for path, doc in live.items() if pages.state_of(doc, config)[0] in ("draft", "stable")}
+    plain = Counter(tag for doc in counted.values() for tag in dict.fromkeys(strings_of(doc.get("tags"))))
+    if broad := broad_tags(plain, counted):
         out.append(Finding(WARN, "タグ", f"広すぎて、絞るのに役立たない: {' / '.join(f'{t}({plain[t]}/{len(counted)} ページ)' for t in broad)}"))
     if asked:
         out.append(Finding(WARN, "質問", f"人の答えを待っているページが {len(asked)} 件ある: {some_of(asked)}"))

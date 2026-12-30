@@ -42,6 +42,8 @@ def linker(library: Library, path: str) -> Callable[[str], dict | None]:
             return {"t": "page", "to": short(found), "at": at}
         if found == f"{BUNDLE}/{INDEX}":
             return {"t": "home"}
+        if library.has(found):  # ページではないファイル。画面には出さないが、リンク切れではない
+            return {"t": "file", "to": found}
         return {"t": "gone", "to": short(found)}
     return link
 
@@ -52,12 +54,12 @@ def page(library: Library, name: str) -> dict:
     doc = found.doc
     if found.readable:
         # found.body は、題名と脚注の定義を落としたもの。根拠の一覧に無い定義は、ここに書いてある文でしか読めない
-        body = markup.read(reveal(doc.body), one_line(text_of(doc.get("title"))), set(found.sources), linker(library, path))
+        body = markup.read(reveal(pages.inline_references(doc.body)), one_line(text_of(doc.get("title"))), set(found.sources), linker(library, path))
     else:
         body = {"blocks": [{"t": "pre", "x": reveal(found.source or "")}] if found.source else [], "notes": [], "defs": {}, "outline": []}
     order = {i: n for n, i in enumerate(body["notes"], 1)}
     used = pages.used_ids(doc)
-    sources = [{"id": i, "path": short(path_of_resource(resource)), "title": title, "n": order.get(i, 0), "used": i in used, "missing": not library.has(path_of_resource(resource))}
+    sources = [{"id": i, "title": title, "n": order.get(i, 0), "used": i in used, **_source(library, resource)}
                for i, (resource, title) in found.sources.items()]
     return {**library.rows[library.numbers[path]], "readable": found.readable, "fetched": found.source is not None, **body, "sources": sources, "trust": trust(library, found), "back": backlinks(library, path),
             "out": [{"path": short(p), "count": n} for p, n in (+library.links[path]).items()], "broken": [short(p) for p in library.broken.get(path, [])], "outside": found.outside,
@@ -65,7 +67,15 @@ def page(library: Library, name: str) -> dict:
             # 使わないことにした日・人・理由。scope は、scope ごと閉じてあるときの、その名前
             "closed": {**closing_of(found.meta), "scope": "" if pages.closed(doc) else scope_of(path)} if found.closed else None,
             "against": [short(p) for p in library.against.get(path, [])], "question": "" if found.closed else one_line(text_of(pages.question_of(doc).get("text"))),
-            "unused": [short(path_of_resource(r)) for r in found.meta["unused"] if library.has(path_of_resource(r))], "props": {k: v for k, v in doc.fields.items()}}
+            "unused": [short(path_of_resource(r)) for r in found.meta["unused"] if library.has(path_of_resource(r))], "odd": found.meta["odd"], "props": {k: v for k, v in doc.fields.items()}}
+
+
+def _source(library: Library, resource: str) -> dict:
+    """根拠の場所。ほかの道具が書いたページでは、記録のファイルではなく、wiki のページ(page)か、外の URL・場所でない説明(outside)のことがある(OKF §5.1)。"""
+    path = path_of_resource(resource)
+    if not resource.startswith("/"):
+        return {"path": "", "missing": False, "outside": resource}
+    return {"path": short(path), "missing": not library.has(path), **({"page": True} if path in library.pages else {})}
 
 
 def trust(library: Library, found: Page) -> dict:
@@ -81,7 +91,9 @@ def trust(library: Library, found: Page) -> dict:
         checks.append({"user": user, "by": one_line(text_of(event.get("by"))), "at": format_time(at) if at else "", "evidence": names(event.get(X_EVIDENCE)), "counted": counted,
                        "why": "" if counted else "自動の見直しの確認(期限だけを延ばす)" if auto else ("書いたのと同じ作業の中での確認" if config["confirm_by"] == "self" else "書いた人の確認は数えない") if user.lower() in authors else "前の文章のときの確認"})
     return {"user": one_line(text_of(written.get(X_USER))), "with": names(written.get(X_WITH)), "by": one_line(text_of(written.get("by"))), "at": found.meta["updated"],
-            "checks": sorted(checks, key=lambda c: c["at"], reverse=True), "own": config["confirm_by"] == "self", "when": one_line(text_of(doc.get(X_RECHECK_WHEN))), "needed": config["min_verifications"], "days": pages.valid_days(doc, config), "until": found.meta["stale_after"]}
+            "checks": sorted(checks, key=lambda c: c["at"], reverse=True), "own": config["confirm_by"] == "self", "when": one_line(text_of(doc.get(X_RECHECK_WHEN))), "needed": config["min_verifications"], "days": pages.valid_days(doc, config), "until": found.meta["stale_after"],
+            # 期限が、確かめた日からの日数ではなく、ファイルに書いてあるものか
+            "given": (limit := pages.expected_status(doc, config)[1]) is not None and limit is doc.get("stale_after")}
 
 
 def backlinks(library: Library, path: str) -> list[dict]:

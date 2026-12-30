@@ -171,6 +171,12 @@ export function tally(list, of) {
   return [...found].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(b[0], 'ja'));
 }
 
+/** タグの内訳。数えるのは、押した先(`tag:`)と同じく、話題(フォルダ)の名前も入れて。並べるのは、タグとして使われている名前だけ(話題は、どの画面でも別に並ぶ)。 */
+export function tagged(list) {
+  const used = new Set(list.flatMap(r => r.tag));
+  return tally(list, r => r.labels).filter(([name]) => used.has(name));
+}
+
 export const newest = list => [...list].sort((a, b) => (b.updated > a.updated) - (b.updated < a.updated));
 export const ORDER = ['stable', 'draft', 'stale', 'unchecked', 'away', 'deprecated'];
 
@@ -227,10 +233,11 @@ export function soon(get, show, signal, { lines = 4, tag = 'div', ...props } = {
 /** 期限までの長さ(「あと 40 日」「12 日前に過ぎました」)。 */
 export function until(value) {
   const days = Math.ceil((new Date(value) - new Date()) / 86400_000);
+  if (Number.isNaN(days)) return '日時として読めない値';
   return days >= 0 ? `あと ${number(days)} 日` : `${ago(value)}に過ぎました`;
 }
 
-export const dated = value => h('time', { datetime: value, title: ago(value) }, day(value));
+export const dated = value => h('time', { datetime: value, title: ago(value) }, day(value) || value);
 export const person = name => h('a', { href: to(`person/${name}`) }, name);
 
 /** 並びを「、」でつなぐ。 */

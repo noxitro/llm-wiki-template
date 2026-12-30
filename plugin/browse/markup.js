@@ -21,6 +21,7 @@ export function inline(nodes, notes = null) {
       case 'a': return h('a', { class: 'outside', link: x.href, title: x.href }, inside(), icon('out', '(外のサイト)'));
       case 'page': return x.to ? h('a', { href: pageUrl(x.to, x.at), data: { path: x.to } }, inside()) : h('a', { href: `#${headingId(x.at)}` }, inside());
       case 'home': return h('a', { href: to() }, inside());
+      case 'file': return h('span', { class: 'nowhere', title: `${x.to} は、ページではないので、ここでは開けません` }, inside());
       case 'gone': return h('span', { class: 'nowhere', title: `${x.to} というページはありません` }, inside(), h('span', { class: 'unseen' }, '(無いページ)'));
       case 'img': return x.href ? h('a', { class: 'outside', link: x.href, title: x.href }, icon('file'), x.alt || '画像', icon('out', '(外のサイト)')) : h('span', { class: 'nowhere' }, `画像: ${x.alt || x.to || ''}`);
       default: return '';

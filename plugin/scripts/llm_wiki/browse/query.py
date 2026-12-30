@@ -310,7 +310,7 @@ def _day(value: str) -> str:
 def _date(text: str, value: str, now: datetime, ahead: bool) -> bool:
     """`2026-10`(その月)、`>2026-10-01`(より後)、`<30d`(30 日以内)。ahead は、これから来る日付(期限)。"""
     if m := _SPAN_RE.fullmatch(text):
-        at = parse_time(value, date_ok=True)
+        at = parse_time(value)
         far = at and (at - now if ahead else now - at)
         return bool(at) and _compare(m[1], far, timedelta(days=int(m[2]) * _SPANS[m[3]][0])) and (not ahead or far >= timedelta(0))
     if m := re.fullmatch(r"([<>]=?)?(\d{4}(?:-\d{2}(?:-\d{2})?)?)", text):

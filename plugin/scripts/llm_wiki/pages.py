@@ -7,9 +7,9 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from urllib.parse import quote as url_quote, unquote
 
-from .common import (BUNDLE, COMMON, MAX_LINE, SLUG_RE, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_QUESTION, X_READ, X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
-                     one_line, parse_time, path_of_resource, resource_of)
-from .frontmatter import Doc, dicts_of, strings_of, text_of
+from .common import (BUNDLE, COMMON, MAX_LINE, RAW, RESERVED, SLUG_RE, STATUSES, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_QUESTION, X_READ, X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
+                     one_line, parse_time, resource_of)
+from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, text_of
 
 PAGE_ORDER = ("type", "title", "description", "tags", "status", "stale_after", "superseded_by", X_CLOSED, "generated", "verified", "sources",
               X_CREATED, X_CONFIDENCE, X_KEYWORDS, X_VALID_DAYS, X_RECHECK_WHEN, X_UNUSED, X_SEEN, X_SEEN_BY_PERSON, X_QUESTION)
@@ -19,6 +19,9 @@ PAGE_RESOURCE_RE = re.compile(r"^/(?!raw/)[a-z0-9-]+(?:/[a-z0-9-]+)+\.md$")
 CONTRADICTION_RE = re.compile(r"^[^\S\n]*>[^\S\n]*⚠️?[^\S\n]*矛盾", re.MULTILINE)
 LINK_RE = re.compile(r"(!?)\[((?:[^\[\]\\]|\\.|\[[^\[\]]*\]){0,1000})\]\((<[^>]*>|[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)((?:\s+(?:\"[^\"]*\"|'[^']*'))?)\)")
 REFERENCE_LINK_RE = re.compile(r"\[(?!\^)[^\]\[]+\]\[(?!\^)[^\]\[]*\]|^ {0,3}\[(?!\^)[^\]\[]+\]:\s", re.MULTILINE)
+# 参照形のリンク(`[表示][名前]` と、`[名前]: 行き先` の行)。書くときは使わせない。ほかの道具が書いたページを読むために要る
+_DEFINITION_RE = re.compile(r"^ {0,3}\[(?!\^)((?:[^\[\]\\]|\\.){1,999})\]:[ \t]*(<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*$")
+_REFERENCE_RE = re.compile(r"(?<!\\)(!?)\[(?!\^)((?:[^\[\]\\]|\\.|\[[^\[\]]*\]){1,1000})\](?:\[((?:[^\[\]\\]|\\.){0,999})\])?(?![\[(:])")
 WIKILINK_RE = re.compile(r"\[\[[^\]\[]+\]\]")
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
 FOOTNOTE_DEF_RE = re.compile(r"^ {0,3}\[\^([^\]\s]+)\]:.*$")
@@ -229,6 +232,47 @@ def resolve(source: str, target: str) -> str | None:
     return joined if joined == BUNDLE or joined.startswith(BUNDLE + "/") else ""
 
 
+def page_at(source: str, value: str) -> str:
+    """frontmatter の、ページを指す項目(`superseded_by`)の先。`/` で始まればルートから、ほかはそのファイルの場所から見る(OKF §6)。ページを指していなければ空。"""
+    path = (resolve(source, value) if value.strip() else "") or ""
+    parts = path.split("/")
+    return path if path.endswith(".md") and parts[1] != RAW and parts[-1] not in RESERVED else ""
+
+
+def source_at(source: str, value: str) -> str:
+    """`sources` の `resource` を、`/raw/…` の形にする。外の URL や、場所でない説明は、書かれたまま。"""
+    path = (resolve(source, value) if value.strip() else "") or ""
+    return resource_of(path) if "." in posixpath.basename(path) else value.strip()
+
+
+def inline_references(text: str) -> str:
+    """参照形のリンクを、その場に行き先を書く形に直した本文。行の数は変わらない。読むときにだけ使う。"""
+    if "]:" not in text:
+        return text
+    lines, targets = mark_code(text), {}
+    out: list[str] = []
+    for in_code, line in lines:
+        m = None if in_code or len(line) > MAX_LINE else _DEFINITION_RE.match(line)
+        if m:
+            target = m[2] if m[2].startswith("<") or not re.search(r"[()]", m[2]) else f"<{m[2]}>"
+            targets.setdefault(_label(m[1]), target)
+        out.append("" if m else line)
+    if not targets:
+        return text
+    for i, (in_code, _) in enumerate(lines):
+        if in_code or len(out[i]) > MAX_LINE:
+            continue
+        for m in reversed(list(_REFERENCE_RE.finditer(mask_code(out[i])))):
+            shown = out[i][m.start(2):m.end(2)]
+            if target := targets.get(_label(m[3] or shown)):
+                out[i] = f"{out[i][:m.start()]}{m[1]}[{shown}]({target}){out[i][m.end():]}"
+    return "\n".join(out)
+
+
+def _label(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
 def links_in(text: str) -> list[str]:
     """本文のリンクの先(画像を含む)。コードの中は見ない。"""
     return [m.group(3) for m in LINK_RE.finditer(prose(text))]
@@ -269,7 +313,7 @@ def rewrite_links(text: str, source: str, exists: Callable[[str], bool], old_sou
 def rivals(body: str, source: str) -> list[str]:
     """`⚠️ 矛盾` の行が、食い違う相手として指しているページ。"""
     out, inside = [], False
-    for line in prose(body).split("\n"):
+    for line in prose(inline_references(body)).split("\n"):
         inside = bool(CONTRADICTION_RE.match(line)) or inside and line.lstrip().startswith(">")
         out += [path for path in (resolve(source, target) for target in links_in(line) if inside) if path]
     return list(dict.fromkeys(out))
@@ -413,17 +457,50 @@ def within(until: str, now: datetime) -> bool:
     return bool(until) and not is_stale(until, now)
 
 
-def expected_status(doc: Doc, config: dict) -> tuple[str, str | None]:
-    """記録から決まる (status, stale_after)。"""
+def odd_status(doc: Doc) -> str:
+    """OKF に無い `status` の値。無ければ空。"""
+    value = doc.get("status")
+    text = "" if value is None or value == [] or value == {} else one_line(str(value))
+    return "" if text in STATUSES else text
+
+
+def _limit(doc: Doc, computed: str) -> Any:
+    """記録から決まる期限と、ファイルに書いてある期限の、早い方。
+
+    この道具が書いた値は、いつも、確かめた日時から丸 N 日たった時刻になる。それなら、今の日数で決め直した方を使う(wiki の設定を変えると、全部のページに効く)。
+    ほかの道具や人が書いた値は、早めるときだけ使う。日時として読めない値は、期限内とみなさない(OKF §5.5)ので、そのまま返す。
+    """
+    value = doc.get("stale_after")
+    if value is None or value in ("", [], {}):
+        return computed
+    limit = parse_time(value)
+    if limit is None:
+        return value
+    checked = [at.replace(microsecond=0) for event in dicts_of(doc.get("verified")) if (at := parse_time(event.get("at")))]
+    return computed if limit >= parse_time(computed) or any(limit > at and (limit - at) % days(1) == timedelta(0) for at in checked) else value
+
+
+def expected_status(doc: Doc, config: dict) -> tuple[str, Any]:
+    """記録から決まる (status, stale_after)。OKF に無い status は、確かめた記録があっても、確定とみなさない。"""
     if text_of(doc.get("status")) == "deprecated":
         return "deprecated", None
+    if odd := odd_status(doc):
+        return odd, None
     needed = config["min_verifications"]
     if len(counted(doc, config)) >= needed:  # 確定かどうかは、自動の見直しの記録を除いて決める。期限だけは、それも数える
         try:
-            return "stable", format_time(counted(doc, config, auto=True)[needed - 1] + days(valid_days(doc, config)))
+            return "stable", _limit(doc, format_time(counted(doc, config, auto=True)[needed - 1] + days(valid_days(doc, config))))
         except OverflowError:  # 日付として表せない先の記録は、確かめたことにしない
             pass
     return "draft", None
+
+
+def is_page_text(text: str) -> bool:
+    """ページとして書かれた文か。frontmatter か type の無い .md(README.md など)は、読み飛ばす(OKF §3.2)。壊れていて読めないだけのものは、ページのつもりとみなす。"""
+    try:
+        return split(text.lstrip("\ufeff"))[0] is not None and bool(list_of(Doc.parse(text).get("type")))
+    except (YamlError, RecursionError):
+        return True
 
 
 def standing(doc: Doc, config: dict) -> dict:
@@ -438,7 +515,7 @@ def is_recorded(doc: Doc) -> bool:
 
 
 def settle(doc: Doc, config: dict) -> None:
-    """status と stale_after を、記録から決め直す。だれかが書いた値は使わない。"""
+    """status と stale_after を、記録から決め直す。"""
     status, stale_after = expected_status(doc, config)
     doc.set("status", status)
     doc.set("stale_after", stale_after)
@@ -448,7 +525,7 @@ def is_stale(value: Any, now: datetime) -> bool:
     """stale_after を過ぎているか。読めない値は、期限内とみなさない(OKF §5.5)。"""
     if value is None or value == "":
         return False
-    limit = parse_time(value, date_ok=True)
+    limit = parse_time(value)
     return limit is None or now >= limit
 
 
@@ -496,7 +573,7 @@ def label(status: str, stale: bool, closed: bool = False) -> str:
 def state_of(doc: Doc, config: dict) -> tuple[str, str]:
     """見せるための (状態, 期限)。ファイルの status は信用せず、記録から決める。"""
     status, stale_after = expected_status(doc, config)
-    return (status if status == "deprecated" or is_recorded(doc) else "unchecked"), stale_after or ""
+    return (status if status == "deprecated" or status in STATUSES and is_recorded(doc) else "unchecked"), format_time(at) if (at := parse_time(stale_after)) else one_line(str(stale_after or ""))[:40]
 
 
 # ---------------------------------------------------------------------------
@@ -528,9 +605,9 @@ def successor(path: str, read: Callable[[str], Doc | None], limit: int = 10) -> 
         target = text_of(doc.get("superseded_by"))
         if not target:  # まとめ先が、その後で「使わない」になった。文章はそこにある
             return current
-        if not PAGE_RESOURCE_RE.match(target):
+        current = page_at(current, target)
+        if not current:
             return path
-        current = path_of_resource(target)
         if current in seen:
             return path
         seen.add(current)

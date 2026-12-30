@@ -15,7 +15,7 @@ const CUTS = {
   place: ['場所', null],
   type: ['種類', row => row.type || unknown(row), typeName],
   state: ['状態', row => row.state, name => site.states[name]],
-  tag: ['タグ', row => row.tag.length ? row.tag : [unknown(row) || '(タグなし)']],
+  tag: ['タグ', row => row.labels.length ? row.labels : [unknown(row) || '(タグなし)']],
   user: ['書いた人', row => row.user || unknown(row) || '(記録なし)'],
 };
 

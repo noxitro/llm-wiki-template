@@ -373,6 +373,9 @@ class Applier:
             doc.set(key, merge_list(base[name], current[name], mine[name]) or None)
         changed = [name for name in (*TEXT_FIELDS, "text") if merged[name] != current[name]]
         relinked = changed == ["text"] and pages.only_links_fixed(current["text"], merged["text"], path, self._reached)
+        if odd := pages.odd_status(doc):
+            doc.set("status", "draft")  # この後で、記録から決め直す
+            self.outcome.notes.append(f"{short(path)}: status の「{odd[:40]}」は、この wiki が知らない値なので、記録から決め直した")
         expired, before = not self._in_term(doc) and pages.expected_status(doc, self.config)[0] == "stable", doc.get(X_VALID_DAYS)
         doc.set(X_VALID_DAYS, merged["valid_days"])
         if expired and (relinked or not changed) and self._in_term(doc):  # 確かめ直しも審査も無しに、確定へ戻る道になる
@@ -391,10 +394,12 @@ class Applier:
                 doc.set(key, None)
             for name, key in TEXT_FIELDS.items():
                 doc.set(key, merged[name] or None)
-            if not parse_time(text_of(doc.get(X_CREATED)), date_ok=True):
+            if not parse_time(text_of(doc.get(X_CREATED))):
                 doc.set(X_CREATED, format_time(self.now)[:10])
         doc.body = merged["text"]
         self._finish(path, doc, base)
+        if odd and path not in self.outcome.rewritten and self._in_term(doc):  # 文章はそのままで確定になるので、審査を通す
+            self.outcome.settled.append(path)
 
     def _welcome(self, path: str) -> None:
         """使わないことにした scope には、文章を増やさない。書いた後、出すまでの間に閉じられていることもある。"""
@@ -445,7 +450,10 @@ class Applier:
             return
         event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {}), **({X_AUTO: True} if auto else {})}
         doc.set("verified", [*list_of(doc.get("verified")), event])
+        doc.set("stale_after", None)  # ほかの道具が決めた早い期限は、確かめ直したので終わり
         self._finish(path, doc)
+        if odd := pages.odd_status(doc):
+            self.outcome.notes.append(f"{short(path)}: status に、この wiki が知らない値「{odd[:40]}」が書いてあるので、確かめた記録を足しても確定にはならない。人がそうした理由が無いと分かれば、page で直す")
         if not settled and self._in_term(doc):
             self.outcome.settled.append(path)
         elif auto and not settled:
@@ -458,7 +466,7 @@ class Applier:
             raise Conflict("exists", target)
         if scope_of(target) != scope_of(path):
             self._welcome(target)
-        moved = Doc(doc.fields, pages.rewrite_links(doc.body, target, self.tree.__contains__, old_source=path), doc.raw)
+        moved = Doc(doc.fields, pages.rewrite_links(pages.inline_references(doc.body), target, self.tree.__contains__, old_source=path), doc.raw)
         pages.settle(moved, self.config)  # 確定の条件が後から変わっていると、書いてある状態が、今の決まりに合わない
         self._write(target, moved)
         self._guide(path, doc, target, text_of(doc.get("title")))
@@ -640,14 +648,14 @@ class Applier:
                        X_KIND: "file", X_PURGED: True}, "このファイルの中身は消した。")
             self.tree.write(path, doc.render(EVIDENCE_ORDER))
             for page, text in self.tree.read_all(self.tree.pages(), "引用しているページに写った題名を、全部は消せない。").items():
-                if resource_of(path) in text:
+                if path.rsplit("/", 1)[-1] in text:
                     self._forget_title(page, resource_of(path))
         self.outcome.touched.append(path)
 
     def _forget_title(self, page: str, resource: str) -> None:
         """根拠の題名は、ページの sources と脚注にも写っている。"""
         doc = load(self.tree, page)
-        entries = [{**e, "title": "(中身を消した根拠)"} if text_of(e.get("resource")) == resource else e for e in dicts_of(doc.get("sources"))]
+        entries = [{**e, "title": "(中身を消した根拠)"} if pages.source_at(page, text_of(e.get("resource"))) == resource else e for e in dicts_of(doc.get("sources"))]
         if entries:
             doc.set("sources", entries)
             title = text_of(doc.get("title"))

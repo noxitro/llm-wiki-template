@@ -245,10 +245,10 @@ _TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(\.\d+)?([Zz]
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def parse_time(value: Any, date_ok: bool = False) -> datetime | None:
-    """RFC 3339 の日時。時差が無い・秒が無いものは読めないとみなす。
+def parse_time(value: Any, date_ok: bool = True) -> datetime | None:
+    """RFC 3339 の日時。日付だけの値は、UTC の 0 時と読む(OKF §5)。時差が無い・秒が無いものは読めないとみなす。
 
-    date_ok なら、日付だけの値を UTC の 0 時と読む(OKF §5.5 の stale_after)。
+    date_ok を False にするのは、この wiki が書く形(時刻まで要る)かを点検するときだけ。
     """
     if not isinstance(value, str):
         return None

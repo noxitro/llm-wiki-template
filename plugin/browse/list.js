@@ -210,7 +210,7 @@ function grouped(rows, by) {
   const [, compare, , of] = COLUMNS[by];
   const parts = new Map();
   for (const r of rows) {
-    const values = (by === 'folder' ? [r.folder] : [of(r)].flat()).filter(Boolean);
+    const values = (by === 'folder' ? [r.folder] : by === 'tag' ? r.labels : [of(r)].flat()).filter(Boolean);
     for (const v of values.length ? values : [unknown(r)]) {
       if (!parts.has(v)) parts.set(v, []);
       parts.get(v).push(r);

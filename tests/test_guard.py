@@ -84,6 +84,21 @@ class UnattendedTest(GuardCase):
         self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--answered", stdin="")), "published")
         self.assertNotIn("Wiki-Unattended", self.note())
 
+    def test_nobody_answers_for_a_person(self) -> None:
+        """人が見ていない実行では、AI が、人の代わりに選んだり、答えをもらったことにしたりできない。"""
+        self.a.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": "alice", "email": "alice@users.noreply.github.com", "submit": "auto", "wikis": [self.world.url], "write": "propose"}), encoding="utf-8")
+        commits = self.world.commits()
+        for env, flags in ((ALONE, ()), ({}, ("--unattended",))):
+            with self.subTest(env=env, flags=flags):
+                self.a.env = env
+                reply = self.assertState(self.a.save(evidence(), page(), args=flags), "ask")
+                self.assertIn("人が見ていない実行では", self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", NAME, *flags, stdin=""), "errors"))
+                self.assertState(self.a.wiki("save", "--id", reply.id, "--later", *flags, stdin=""), "later")
+                self.assertIn("人が見ていない実行では", self.assertState(self.a.wiki("save", "--id", reply.id, "--answered", *flags, stdin=""), "errors"))
+                self.assertEqual(self.world.commits(), commits)
+        self.a.env = {}
+        self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin="")), "published")
+
     def test_picked_up_by_someone_who_is_there(self) -> None:
         """人のいない実行で書きかけた下書きを、人のいる別の作業で直して出した。"""
         self.a.env, self.a.work = ALONE, "one"

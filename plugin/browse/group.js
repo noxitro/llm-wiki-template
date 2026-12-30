@@ -3,7 +3,7 @@
 import { fill, h, icon, number, titled } from './dom.js';
 import { changeList } from './changes.js';
 import { mine } from './mine.js';
-import { counts, dot, empty, ending, joined, meter, needsCare, newest, ORDER, paged, pageRow, part, plate, rows as rowsOf, sheet, shortRow, soon, stateBar, tally, topic, typeName } from './parts.js';
+import { counts, dot, empty, ending, joined, meter, needsCare, newest, ORDER, paged, pageRow, part, plate, rows as rowsOf, sheet, shortRow, soon, stateBar, tagged, tally, topic, typeName } from './parts.js';
 import { markButton } from './query.js';
 import { alive, ask, Problem, site, term, to, unread, wiki } from './store.js';
 
@@ -11,7 +11,7 @@ const KINDS = {
   scope: { of: r => r.scope, name: v => v, field: 'scope', label: 'scope' },
   folder: { of: null, name: v => v.split('/').at(-1), field: 'path', label: '話題' },
   type: { of: r => r.type, name: typeName, field: 'type', label: '種類' },
-  tag: { of: r => r.tag, name: v => v, field: 'tag', label: 'タグ' },
+  tag: { of: r => r.labels, name: v => v, field: 'tag', label: 'タグ' },
   person: { of: r => r.user, name: v => v, field: 'user', label: '人' },
 };
 const collator = new Intl.Collator('ja', { numeric: true });
@@ -32,6 +32,9 @@ export async function group({ verb, name, signal }) {
   const care = inside.filter(needsCare).length;
   const old = all.length - inside.length;
   const deeper = verb === 'scope' || verb === 'folder' ? tally(inside, r => r.folder === name ? null : r.folder.slice(name.length + 1).split('/')[0]) : [];
+  // ほかの話題に置いてあって、この話題と同じ名前のタグが付いたページ
+  const word = kind.name(name);
+  const beside = verb === 'folder' ? alive(wiki.rows).filter(r => !inside.includes(r) && r.labels.includes(word)) : [];
   const mark = markButton(() => [to(`${verb}/${name}`), `${kind.label}: ${kind.name(name)}`]);
   mark.show();
   const inList = (field, v) => to('list', { q: `${query} ${term(field, v)}` });
@@ -43,12 +46,13 @@ export async function group({ verb, name, signal }) {
       shut ? h('p', { class: 'band quiet' }, icon('help'), h('span', null, ending(shut, 'この scope は、使わないことになりました。'), 'ページは残っていて、開けば読めます。')) : null,
       h('p', { class: 'group-links' }, h('a', { class: 'button small', href: to('search', { q: rest }) }, icon('search'), 'この中を探す'), h('a', { class: 'button small', href: to('list', { q: rest }) }, icon('list'), '一覧'), shut ? null : h('a', { class: 'button small', href: to('map', { q: query }) }, icon('map'), 'グラフ'), mark),
       deeper.length ? h('section', null, h('h2', null, '話題'), h('ul', { class: 'topics' }, deeper.map(([v, n]) => h('li', null, h('a', { href: to(`folder/${name}/${v}`) }, v), h('span', { class: 'count' }, number(n)))))) : null,
-      inside.length ? pageList(inside, 'pages') : empty(all.length ? 'いま使われているページは、ありません' : 'まだページがありません', all.length ? null : 'この scope の話を AI が書くと、ここに並びます。')),
+      inside.length ? pageList(inside, 'pages') : empty(all.length ? 'いま使われているページは、ありません' : 'まだページがありません', all.length ? null : 'この scope の話を AI が書くと、ここに並びます。'),
+      beside.length ? pageList(beside, 'beside', `ほかの話題にある「${word}」のページ`) : null),
     aside: [
       part('状態', [inside.length ? stateBar(inside, query) : null, care ? h('p', null, h('a', { href: to('list', { q: `${query} ${term('has', site.signs.care)}` }) }, `見直しが要る ${number(care)} ページ`)) : null, old ? h('p', null, h('a', { href: to('list', { q: `${query} ${term('state', site.states.deprecated)}` }) }, `廃止と「使わない」の ${number(old)} ページ`)) : null]),
       popular.length ? part('よくリンクされるページ', h('ul', { class: 'plain' }, popular.map(r => shortRow(r, h('span', { class: 'soft' }, ` ${number(r.backlinks)} か所から`))))) : null,
       verb === 'type' ? null : several('種類', tally(inside, r => r.type).map(([v, n]) => [v, n, typeName(v)]), v => inList('type', v)),
-      several('タグ', tally(inside, r => r.tag).filter(([v]) => verb !== 'tag' || v !== name), v => inList('tag', v)),
+      several('タグ', tagged(inside).filter(([v]) => verb === 'tag' || verb === 'folder' ? v !== word : true), v => inList('tag', v)),
       verb === 'scope' || verb === 'folder' ? null : !wiki.many ? several('話題', tally(inside, r => r.folder === r.scope ? '' : r.folder).map(([v, n]) => [v, n, topic(v)]), v => inList('path', `${v}/`)) : several('scope', tally(inside, r => r.scope), v => inList('scope', v)),
       several('書いた人', tally(inside, r => r.user), v => inList('user', v)),
       ties(inside, verb === 'scope' ? r => r.scope : r => r.folder, verb === 'scope' ? 'リンクでつながる scope' : 'リンクでつながる話題', verb === 'scope' ? 'scope' : 'folder'),
@@ -101,7 +105,7 @@ async function person(name, wrote, signal) {
       h('p', { class: 'group-links' }, h('a', { class: 'button small', href: to('list', { q: term('user', name) }) }, icon('list'), '書いたページの一覧'), h('a', { class: 'button small', href: to('map', { q: term('user', name) }) }, icon('map'), 'グラフ')),
       wrote.length ? pageList(wrote, 'wrote', '書いたページ', false) : null,
       checked.length ? pageList(checked, 'checked', '確かめたページ', false) : null, past),
-    aside: [wrote.length ? part('書いたページの状態', stateBar(wrote, term('user', name))) : null, several('よく書く話題', tally(wrote, r => r.folder).map(([v, n]) => [v, n, called(v)]), v => to(`folder/${v}`)), several('よく使うタグ', tally(wrote, r => r.tag), v => to(`tag/${v}`))],
+    aside: [wrote.length ? part('書いたページの状態', stateBar(wrote, term('user', name))) : null, several('よく書く話題', tally(wrote, r => r.folder).map(([v, n]) => [v, n, called(v)]), v => to(`folder/${v}`)), several('よく使うタグ', tagged(wrote), v => to(`tag/${v}`))],
   };
 }
 
@@ -111,7 +115,7 @@ async function person(name, wrote, signal) {
 
 export async function tags() {
   const inside = new Map();
-  for (const r of alive(wiki.rows)) for (const t of r.tag) inside.set(t, [...(inside.get(t) ?? []), r]);
+  for (const r of alive(wiki.rows)) for (const t of r.labels) inside.set(t, [...(inside.get(t) ?? []), r]);
   if (!inside.size) return { title: 'タグ', body: unread() ? empty('タグは、まだ分かりません', '本文を取り寄せられていません。つながると、もう一度取り寄せます。') : empty('タグの付いたページは、まだありません') };
   const none = alive(wiki.rows).filter(r => !r.tag.length && r.state !== 'away');
   const all = [...inside].sort((a, b) => b[1].length - a[1].length || collator.compare(a[0], b[0]));
@@ -120,7 +124,7 @@ export async function tags() {
   const line = ([tag, rows]) => h('tr', null, h('th', { scope: 'row' }, h('a', { href: to(`tag/${tag}`) }, tag)),
     h('td', { class: 'meter-cell' }, h('span', null, meter(rows.length, top), h('b', null, number(rows.length)))),
     h('td', { class: 'to-r' }, `${Math.round(100 * rows.filter(r => r.state === 'stable').length / rows.length)}%`),
-    h('td', { class: 'with' }, tally(rows, r => r.tag.filter(t => t !== tag)).slice(0, 4).map(([t]) => [h('a', { class: 'tag', href: to('list', { q: `${term('tag', tag)} ${term('tag', t)}` }) }, t), ' '])),
+    h('td', { class: 'with' }, tally(rows, r => r.labels.filter(t => t !== tag)).slice(0, 4).map(([t]) => [h('a', { class: 'tag', href: to('list', { q: `${term('tag', tag)} ${term('tag', t)}` }) }, t), ' '])),
     h('td', { class: 'used' }, wiki.many ? tally(rows, r => r.scope).map(([s]) => [plate(s), ' ']) : joined(tally(rows, r => r.folder === r.scope ? '' : r.folder).slice(0, 4).map(([f]) => h('a', { class: 'whereabouts', href: to(`folder/${f}`) }, dot(f), topic(f))), ' ')));
   const odd = likely([...inside.keys()]);
   const box = h('div');
@@ -137,7 +141,7 @@ export async function tags() {
   draw(order.value);
   return {
     title: 'タグ',
-    body: [h('div', { class: 'head-row' }, h('p', { class: 'soft' }, `${number(all.length)} 個のタグがあります。`), order), box],
+    body: [h('div', { class: 'head-row' }, h('p', { class: 'soft' }, `${number(all.length)} 個のタグがあります。話題(フォルダ)の名前も、タグとして数えています。`), order), box],
     aside: [odd.length ? part('書き方のゆれかもしれないタグ', h('ul', { class: 'plain' }, odd.map(pair => h('li', null, h('span', { class: 'short' }, pair.flatMap((t, i) => [i ? ' と ' : null, h('a', { href: to(`tag/${t}`) }, t)])))))) : null,
       none.length ? part('タグの無いページ', paged(none, r => shortRow(r), { name: 'untagged', first: 10 }), none.length) : null],
   };

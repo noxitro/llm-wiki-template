@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import suppress
 from typing import Any
 
 FENCE = "---"
@@ -27,6 +28,7 @@ _FLOAT_RE = re.compile(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$")
 _NULLS = {"", "~", "null", "Null", "NULL"}
 _TRUES = {"true", "True", "TRUE"}
 _FALSES = {"false", "False", "FALSE"}
+# 引用符なしで書くキー。読むときは、YAML で書けるもの(日本語や、空白の入ったもの)を、どれも受け入れる
 _KEY_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 # JSON では素のまま書けるが、YAML では改行や使えない文字として扱われるもの
 _YAML_UNSAFE = re.compile(r"[\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]")
@@ -224,16 +226,29 @@ def _scalar_or_flow(text: str) -> Any:
 
 
 def _split_key(line: str) -> tuple[str, str]:
-    key, colon, rest = line.partition(":")
-    if colon and _KEY_RE.match(key.rstrip()) and (not rest or rest[0] in " \t"):
-        return key.rstrip(), rest.strip()
     if line[:1] in "'\"" and line[:1]:
         flow = _Flow(line)
         key = flow.quoted()
         rest = line[flow.pos:]
         if re.match(r"^\s*:(\s|$)", rest):
             return key, rest.split(":", 1)[1].strip()
+    elif m := re.search(r":(?=\s|$)", line):
+        key = line[:m.start()].strip()
+        with suppress(YamlError):
+            _check_plain(key, flow=False)
+            if key:
+                return key, line[m.end():].strip()
     raise YamlError(f"「キー: 値」の形でない行: {line.strip()}")
+
+
+def _is_pair(text: str) -> bool:
+    """一覧の `- ` の後ろが、`キー: 値` で始まるか。"""
+    if text[:1] in ("[", "{"):
+        return False
+    try:
+        return bool(_split_key(text))
+    except YamlError:
+        return False
 
 
 def _blank(line: str) -> bool:
@@ -265,7 +280,7 @@ def _parse_block(lines: list[str], depth: int = 0) -> Any:
             while j < len(rows) and _indent(rows[j]) > base:
                 j += 1
             rest = rows[i + 1:j]
-            if rest or (first and first[0] not in "'\"[{" and re.match(r"^[A-Za-z0-9_][\w.-]*\s*:(\s|$)", first)):
+            if rest or _is_pair(first):
                 # `- k: v` の続き。最初の行を、続きと同じ字下げにそろえて読む
                 inner = _indent(rest[0]) if rest else base + 2
                 items.append(_parse_mapping([" " * inner + first, *rest] if first else rest, depth + 1))

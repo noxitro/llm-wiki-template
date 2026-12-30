@@ -3,7 +3,7 @@
 import { ago, bare, copy, fill, h, icon, number, titled, when } from './dom.js';
 import { light } from './lit.js';
 import { blocks, recorded } from './markup.js';
-import { failed, joined, shortRow, waiting } from './parts.js';
+import { failed, joined, pageLink, shortRow, waiting } from './parts.js';
 import { evidence, pageUrl, Problem, unread, wiki } from './store.js';
 
 const KINDS = { command: ['command', 'コマンドの出力'], file: ['file', 'ファイルの写し'], doc: ['doc', '文書の写し'] };
@@ -21,12 +21,16 @@ export const evidenceFacts = found => h('p', { class: 'facts' }, h('span', { cla
 
 const urls = got => got.urls?.map(u => h('p', { class: 'soft' }, h('a', { class: 'outside', link: u }, u, icon('out', '(外のサイト)'))));
 
+/** 記録のファイルではない根拠。外の URL か、場所でない説明。 */
+export const outside = ({ outside: at }) => /^https?:\/\//i.test(at) ? h('a', { class: 'outside', link: at }, at, icon('out', '(外のサイト)')) : h('span', null, at || '場所が書いてありません');
+
 /** ページの下の一覧。中身は、開いた裏で 1 回にまとめて取り寄せておく。 */
 export function proofs(found, signal) {
   if (!found.sources.length) return { el: h('section', { class: 'proofs' }, h('h2', { id: 'sources', tabindex: -1 }, '根拠'), h('p', null, 'このページには、根拠が 1 つも付いていません。')), ready: null, point() {}, show() {} };
   const all = [...found.sources].sort((a, b) => (a.n || 1e9) - (b.n || 1e9));
   const items = new Map(all.map(s => [s.id, item(s)]));
-  const ready = evidence(all.map(s => s.path)).then(got => got.forEach((g, i) => items.get(all[i].id).show(g)), error => signal.aborted || items.forEach(i => fill(i.inside, failed(error))));
+  const files = all.filter(s => s.path && !s.page);
+  const ready = evidence(files.map(s => s.path)).then(got => got.forEach((g, i) => items.get(files[i].id).show(g)), error => signal.aborted || files.forEach(s => fill(items.get(s.id).inside, failed(error))));
   const link = p => h('a', { href: pageUrl(p), data: { path: p } }, p.split('/').at(-1));
   return {
     el: h('section', { class: 'proofs' }, h('h2', { id: 'sources', tabindex: -1 }, `根拠 ${number(all.length)} 件`), h('ol', null, [...items.values()].map(i => i.el)),
@@ -51,7 +55,11 @@ export function proofs(found, signal) {
 function item(s) {
   const facts = h('span', { class: 'proof-facts' });
   const inside = h('div', { class: 'proof-body' }, waiting(3));
-  const el = h('li', null, h('details', null, h('summary', null, h('span', { class: 'proof-number' }, s.n || '–'), h('span', null, titled(s.title || s.id)), facts), inside));
+  const el = h('li', null, h('details', null, h('summary', null, h('span', { class: 'proof-number' }, s.n || '–'), h('span', null, titled(s.title || s.outside || wiki.by.get(s.path)?.title || s.id)), facts), inside));
+  if (!s.path || s.page) {
+    fill(facts, s.used ? null : h('span', { class: 'trouble' }, '本文で使っていない'));
+    fill(inside, h('p', null, s.page ? ['この wiki のページ: ', pageLink(s.path)] : outside(s)));
+  }
   return { el, inside, show(got) {
     fill(facts, kind(got), got.at ? ` ${ago(got.at)}` : null, s.used ? null : h('span', { class: 'trouble' }, '本文で使っていない'), got.there ? null : h('span', { class: 'trouble' }, icon('caution'), '見つからない'));
     fill(inside, got.from ? h('p', { class: 'soft' }, got.from) : null, urls(got), evidenceBody(got, 60), h('p', { class: 'soft' }, h('a', { href: pageUrl(got.path) }, 'この根拠だけを開く'), got.pages.length > 1 ? `(ほか ${got.pages.length - 1} ページも使っています)` : null));
