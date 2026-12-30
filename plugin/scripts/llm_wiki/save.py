@@ -714,10 +714,11 @@ def _each(about: str) -> str:
 
 def _titles(session: Session, draft: Draft) -> list[str]:
     """この下書きで書く・変えるページと、その題名。題名も変えるなら、新しい方。"""
+    came = {page_path(s.head["to"]): s.name for s in draft.sections if s.kind == "move" and s.head.get("to")}  # 移した先は、まだ無い
     found: dict[str, str] = {}
     for s in draft.sections:
         if s.kind != "evidence":
-            found[s.name] = s.head.get("title") or found.get(s.name) or text_of((load(session.open(), s.name) or Doc({})).get("title"))
+            found[s.name] = s.head.get("title") or found.get(s.name) or text_of((load(session.open(), came.get(s.name, s.name)) or Doc({})).get("title"))
     return [f"- {short(path)}" + (f": {one_line(title)}" if title else "") for path, title in found.items()]
 
 
@@ -752,7 +753,7 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
     if draft.alone:  # 使えないコマンドを案内しない
         left = f"。`remove close <パス>` を渡して外し、人に聞くことを 1 行で書いた `question <パス>` に替える(`save --id {draft.id}`)" if closing and not new else f"。{_leave_it(draft.id, draft.data['maintain'])}"
         return Reply("ask", [f"人に選んでもらってから進めるもの({_pages_in(draft.data)})だが、人が見ていない実行なので、ここでは決められない{left}{draft.way_back}。{_next_mark()}"], draft)
-    doubt = [*_doubt(draft), "", *alike] if unsure else []
+    doubt = ["迷った所に関わるページは、パスでなく題名で、質問の文に書く:", *_titles(session, draft), "", *_doubt(draft), "", *alike] if unsure else []
     how = f"- 場所を変えるなら、`remove page <前のパス>` と、新しいパスの `page`(項目と本文の全部)を渡す。{_next_mark()}"
     if closing and not new:
         draft.data["closing"] = [_asked(op) for op in closing]
@@ -774,7 +775,7 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
             f"- 人が答えられないなら(選択肢を出すツールが無い、質問を閉じられた): `remove close <パス>` と、人に聞くことを 1 行で書いた `question <パス>` を、`save --id {draft.id}` で渡す(ページに残り、次に読んだ人に聞く){'。ほかの迷った所は、`--later` で残す' if unsure and not draft.data['maintain'] else ''}", how, *_written(draft)], draft)
     if not new:
         return Reply("ask", [
-            f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}迷った所に関わるページは、パスでなく題名で、質問の文に書く:", *_titles(session, draft), "", *doubt,
+            f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}", "", *doubt,
             f"- 答えをもらったら: 答えに合わせて直した区切りを、`save --id {draft.id} --answered` で渡す(直す所が無ければ、何も渡さずに動かす)",
             f"- 要らないと言われたら: `discard {draft.id}`", cannot, how, *_written(draft)], draft)
     return Reply("ask", [
