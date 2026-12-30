@@ -958,7 +958,7 @@ def _spelled(session: Session, draft: Draft, change: dict) -> list[str]:
 
 def _digest(change: dict) -> str:
     """下書きの中身の指紋。当てた後の文章は、ほかの人の直しでも変わるので、別に比べる(publish.marks)。"""
-    parts: list = [[op["path"], op["fields"], op["text"], (op["base"] or {}).get("text"), *filter(None, [op["why"]])] for op in change["ops"] if op["op"] == "page"]
+    parts: list = [[op["path"], op["fields"], op["text"], (op["base"] or {}).get("text"), op["why"]] for op in change["ops"] if op["op"] == "page"]
     parts += [[op["path"], op["to"], op["read"], op["to_read"]] for op in change["ops"] if op["op"] == "retire"]
     parts += [[op["path"], op["read"], [_name_of(i) for i in op["evidence"]]] for op in change["ops"] if op["op"] == "verify"]
     evidence = [[_name_of(pages.stem_of(e["path"])), e["title"], e["kind"], e["from"], e["url"], e["body"]] for e in change["evidence"]]
@@ -1143,7 +1143,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             if came:
                 old.body = pages.rewrite_links(old.body, op["path"], view.__contains__, old_source=came)
             now = snapshot(old, op["path"], view)
-            if any(now[k] != op["base"].get(k, "") for k in (*TEXT_FIELDS, "text")):
+            if any(now[k] != op["base"][k] for k in (*TEXT_FIELDS, "text")):
                 out += ["書いた AI が読んだ後に、ほかの人が直している。上は、2 つの直しを、機械が合わせた文章。", ""]
             rivals += pages.rivals(old.body, op["path"])  # 消した印の相手も(もう食い違わないかを見る)
             fields = _changed_fields(old, doc)

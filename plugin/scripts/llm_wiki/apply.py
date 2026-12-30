@@ -365,7 +365,7 @@ class Applier:
         current = snapshot(doc, path, self.tree)
         text = pages.one_sentence_per_line(pages.rewrite_links(op["text"], path, self.tree.__contains__, follow=self._live)) if op.get("text") is not None else base["text"]
         mine = {**base, **op["fields"], "text": text}
-        merged = {name: _merge_value(base.get(name, ""), current[name], mine.get(name, ""), path) for name in (*TEXT_FIELDS, "valid_days")}  # 前の版が残した分には、後から足した項目が無い
+        merged = {name: _merge_value(base[name], current[name], mine[name], path) for name in (*TEXT_FIELDS, "valid_days")}
         merged["text"] = merge_text(base["text"], current["text"], text, self.tree.repo.dir)
         if merged["text"] is None:
             raise Conflict("text", path)

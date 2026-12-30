@@ -208,8 +208,8 @@ class PlaceTest(unittest.TestCase):
                 ("wiki: 新しく書く「a: b」", "説明。\n\n- 新しく書く: common/a\n  根拠: x: y", ["common/a"]),
                 ("wiki: 移す「甲」", "- 移す: common/a → render/a", ["common/a → render/a"]),
                 ("wiki: 新しく書く「甲」(ほか 1 件)", "- 新しく書く: common/a「甲」\n  説明: あ\n- 直す: common/b「乙: 丙」", ["common/a", "common/b"]),
-                ("wiki: common/a を書く(ほか 1 件)", "- 書く: common/a\n- 確かめる: common/b", ["common/b"]),  # 前の版。1 つ目は、1 行目にある
-                ("wiki: common/a を書く", "", []),
+                ("wiki: common/a を消す(ほか 1 件)", "- 消す: common/a\n- 消す: common/b", ["common/b"]),  # 1 つ目は、1 行目にある
+                ("wiki: common/a を消す", "", []),
                 ("手で直した", "- fix: a", [])):
             with self.subTest(subject=subject):
                 self.assertEqual(places(subject, body), expected)

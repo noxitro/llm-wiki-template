@@ -7,8 +7,8 @@ import { ask, pageUrl, to, wiki } from './store.js';
 
 const HOW = { A: ['plus', '書いた'], M: ['again', '変えた'], D: ['close', '消した'] };
 const last = path => path.split('/').at(-1);
-/** 変更の名前。前の版は「<場所> を書く」と書いたので、いまもあるページなら、題名にする。 */
-const called = change => bare(change.title.replace(/^wiki: /, '').replace(/^(\S+) (?=を)/, (all, path) => wiki.by.has(path) ? `「${wiki.by.get(path).title}」` : all));
+/** 変更の名前。コミットの 1 行目の、`wiki: ` の後。 */
+const called = change => bare(change.title.replace(/^wiki: /, ''));
 
 /** 審査の結果。確かめた記録を足しても、確定に変わらなければ、審査は要らない。unread は、1 ページの記録で、ほかのページの直しと一緒に、文章を変えずに触れただけか。 */
 const review = (value, unread) => unread ? h('span', null, '文章は変えていないので、文章の審査はしていません') : value.startsWith('verify-pass') ? h('span', { title: value.slice(12) }, '確かめた記録が、別の AI の審査を通りました') : value.startsWith('pass') ? h('span', { title: value.slice(5) }, '別の AI の審査を通りました') : value === 'none' ? h('span', { class: 'trouble' }, icon('caution'), '審査なし') : null;

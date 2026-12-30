@@ -394,7 +394,7 @@ def message(change: dict, outcome: Outcome, tree: Tree) -> str:
 
 
 def places(subject: str, body: str) -> list[str]:
-    """コミットの文に並べた場所(前の版が書いた分も)。1 行目に出ているものは除く。この道具が書いたコミットでなければ、空。"""
+    """コミットの文に並べた場所。1 行目に出ているものは除く。この道具が書いたコミットでなければ、空。"""
     found = [place.strip() for place in re.findall(r"^- [^:\n]+: ([^「\n]+)", body, re.MULTILINE)] if subject.startswith("wiki: ") else []
     return [place for place in found if place not in subject.split()]
 
