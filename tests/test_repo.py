@@ -751,7 +751,7 @@ class PermissionTest(WikiTest):
         tree.save("x", ME)
         for ask in (self.repo.unwritable, lambda: self.repo.push(tree.commit)):
             self.repo.update_state(unanswered=None)
-            with late as sent:
+            with late as sent, mock.patch.object(repo_module, "WAITED_SECONDS", 0):
                 ask()
                 self.assertEqual((self.repo.unwritable(), self.repo.unwritable(), sent.call_count), ("", "", 1))
         self.assertFalse(self.repo.writable())
@@ -768,13 +768,25 @@ class PermissionTest(WikiTest):
         tree.save("x", ME)
         for ask in (self.repo.unwritable, lambda: self.repo.push(tree.commit)):
             self.repo.update_state(unanswered=None)
-            with self.said(128, "ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.") as sent:
+            with self.said(128, "ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.") as sent, mock.patch.object(repo_module, "WAITED_SECONDS", 0):
                 ask()
                 self.assertEqual((self.repo.unwritable(), self.repo.unwritable(), sent.call_count), ("", "", 1))
         self.repo.update_state(unanswered=None)
         with self.said(1, "! x:refs/heads/main [rejected] (stale info)"):
             self.assertIn("rejected", self.repo.push(tree.commit))
         self.assertIsNone(self.repo.state()["unanswered"], "届いて断られただけなら、覚えない")
+
+    def test_a_quick_failure_is_not_remembered(self) -> None:
+        """すぐに失敗したときと、断られたときは、覚えない。直した後の次の確かめで、すぐに書けると分かる。"""
+        tree = Tree(self.repo, self.repo.tip())
+        tree.write("wiki/common/a.md", "a")
+        tree.save("x", ME)
+        for seconds, text in ((repo_module.WAITED_SECONDS, "fatal: unable to access 'x': Could not resolve host: github.com"), (0, "git@github.com: Permission denied (publickey).")):
+            for ask in (self.repo.unwritable, lambda: self.repo.push(tree.commit)):
+                with self.subTest(text), self.said(128, text), mock.patch.object(Repo, "reachable", return_value=False), mock.patch.object(repo_module, "WAITED_SECONDS", seconds):
+                    ask()
+                self.assertFalse(self.repo.state().get("unanswered"))
+        self.assertEqual((self.repo.unwritable(), self.repo.writable()), ("", True))
 
     def test_nothing_is_sent_and_the_answer_is_kept(self) -> None:
         before = git("for-each-ref", cwd=self.world.remote)

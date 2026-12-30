@@ -162,7 +162,7 @@ class EmptyTest(WikiTest):
         self.assertEqual(a.admin("scopes").split()[2:], ["common", "render"])
 
 
-class RewrittenTest(WikiTest):
+class RewrittenCase(WikiTest):
     """main の履歴が書き直された後の、AI の側。合わせるのは、人が画面で見て押したときだけ。"""
 
     def setUp(self) -> None:
@@ -174,6 +174,8 @@ class RewrittenTest(WikiTest):
     def press(self, mark: str) -> Reply:
         return self.a.screen(do="history", wiki=self.world.url, mark=mark)
 
+
+class RewrittenTest(RewrittenCase):
     def test_reading_goes_on_and_writing_stops(self) -> None:
         a = self.a
         reply = a.save(evidence("two"), page("render/two", title="別の話", keywords="two", body="**要点**: 別。[^two]"))
@@ -256,42 +258,6 @@ class RewrittenTest(WikiTest):
         self.assertEqual((person.read_text(encoding="utf-8"), a.repo.rewritten()), (before, there))
         self.assertIn("bar.lib が要る", a.wiki("show", "common/build/foo"))
 
-    def test_the_same_repository_by_another_name(self) -> None:
-        """別の書き方の URL は、別の wiki として扱うので、足すと、止まらずに新しい履歴を取り込んでしまう。"""
-        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
-        self.assertState(self.a.wiki("guide", "ingest"), "rewritten")
-        other = self.world.url.replace("/team-wiki.git", "/./team-wiki.git")
-        self.assertNotEqual(repo_module.wiki_key(other), self.a.repo.key)
-        for args in ((), ("--yes",), ("--default", "--yes")):
-            self.assertState(self.a.admin("setup-user", "--user", "alice", "--wiki", other, *args), "rewritten")
-        self.assertState(self.a.screen(do="register", wiki=other), "rewritten")
-        self.assertIn("設定した", self.a.admin("setup-user", "--user", "alice", "--wiki", self.world.url, "--yes"))
-        self.assertState(self.a.wiki("guide", "ingest"), "rewritten")
-
-    def test_another_name_before_it_is_noticed(self) -> None:
-        """この PC が、まだ書き直しに気付いていなくても、別の書き方の URL では足せない。"""
-        other = self.world.url.replace("/team-wiki.git", "/./team-wiki.git")
-        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
-        for args in ((), ("--default", "--yes")):
-            self.a.repo.update_state(rewritten="")
-            self.assertState(self.a.admin("setup-user", "--user", "alice", "--wiki", other, *args), "rewritten")
-            self.assertTrue(self.a.repo.rewritten())
-
-    def test_another_name_of_one_made_empty_again(self) -> None:
-        """空に作り直されたときは、先端を比べられない。空の URL は、同じリポジトリかもしれないので足せない。"""
-        a, other = self.a, self.world.url.replace("/team-wiki.git", "/./team-wiki.git")
-        git("update-ref", "-d", "refs/heads/main", cwd=self.world.remote)
-        git("update-ref", "-d", "refs/heads/rules", cwd=self.world.remote)
-        self.assertState(a.wiki("guide", "ingest"), "rewritten")
-        self.assertEqual(a.repo.rewritten(), repo_module.EMPTIED)
-        for args in ((), ("--default", "--yes")):
-            self.assertIn("同じリポジトリかもしれない", self.assertState(a.admin("setup-user", "--user", "alice", "--wiki", other, *args), "rewritten"))
-        self.assertState(a.screen(do="register", wiki=other), "rewritten")
-        there = World()
-        self.addCleanup(there.close)
-        there.start()
-        self.assertTrue(json.loads(a.screen(do="register", wiki=there.url))["ready"], "空でない、ほかの wiki は足せる")
-
     def test_what_was_left_after_taking_it_off(self) -> None:
         """登録を外した wiki は、画面に出ない。残した分を消すには、先に足し直すと案内する。"""
         a, url = self.a, self.world.url
@@ -334,6 +300,144 @@ class RewrittenTest(WikiTest):
         self.assertFalse(a.repo._has(old))
         a.wiki("search", "x")
         self.assertEqual((a.outbox(), "wiki/render/two.md" in self.world.files(), a.repo._has(old)), ([], True, False))
+
+
+class AnotherNameTest(RewrittenCase):
+    """別の書き方の URL で、同じ wiki を足そうとしたとき。"""
+
+    def test_the_same_repository_by_another_name(self) -> None:
+        """別の書き方の URL は、別の wiki として扱うので、足すと、止まらずに新しい履歴を取り込んでしまう。"""
+        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        self.assertState(self.a.wiki("guide", "ingest"), "rewritten")
+        other = self.world.url.replace("/team-wiki.git", "/./team-wiki.git")
+        self.assertNotEqual(repo_module.wiki_key(other), self.a.repo.key)
+        for args in ((), ("--yes",), ("--default", "--yes")):
+            self.assertState(self.a.admin("setup-user", "--user", "alice", "--wiki", other, *args), "rewritten")
+        self.assertState(self.a.screen(do="register", wiki=other), "rewritten")
+        self.assertIn("設定した", self.a.admin("setup-user", "--user", "alice", "--wiki", self.world.url, "--yes"))
+        self.assertState(self.a.wiki("guide", "ingest"), "rewritten")
+
+    def test_another_name_before_it_is_noticed(self) -> None:
+        """この PC が、まだ書き直しに気付いていなくても、別の書き方の URL では足せない。"""
+        other = self.world.url.replace("/team-wiki.git", "/./team-wiki.git")
+        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        for args in ((), ("--default", "--yes")):
+            self.a.repo.update_state(rewritten="")
+            self.assertState(self.a.admin("setup-user", "--user", "alice", "--wiki", other, *args), "rewritten")
+            self.assertTrue(self.a.repo.rewritten())
+
+    def test_another_name_of_one_made_empty_again(self) -> None:
+        """空に作り直されたときは、先端を比べられない。空の URL は、同じリポジトリかもしれないので足せない。"""
+        a, other = self.a, self.world.url.replace("/team-wiki.git", "/./team-wiki.git")
+        git("update-ref", "-d", "refs/heads/main", cwd=self.world.remote)
+        git("update-ref", "-d", "refs/heads/rules", cwd=self.world.remote)
+        self.assertState(a.wiki("guide", "ingest"), "rewritten")
+        self.assertEqual(a.repo.rewritten(), repo_module.EMPTIED)
+        for args in ((), ("--default", "--yes")):
+            self.assertIn("同じリポジトリかもしれない", self.assertState(a.admin("setup-user", "--user", "alice", "--wiki", other, *args), "rewritten"))
+        self.assertState(a.screen(do="register", wiki=other), "rewritten")
+        there = World()
+        self.addCleanup(there.close)
+        there.start()
+        self.assertTrue(json.loads(a.screen(do="register", wiki=there.url))["ready"], "空でない、ほかの wiki は足せる")
+
+    def test_another_name_of_one_that_is_empty_now(self) -> None:
+        """空に作り直されたことに、まだ気付いていないときと、別の書き直しで止まった後に空にされたとき。"""
+        other, index = self.world.url.replace("/team-wiki.git", "/./team-wiki.git"), self.world.read("wiki/index.md")
+        for halted in (False, True):
+            with self.subTest(halted=halted):
+                if halted:
+                    self.world.restore(self.old_tip)
+                    self.a.wiki("search", "x")
+                    self.world.rewrite({"wiki/index.md": index})
+                    self.assertState(self.a.wiki("guide", "ingest"), "rewritten")
+                for name in ("main", *(["rules"] if not halted else [])):
+                    git("update-ref", "-d", f"refs/heads/{name}", cwd=self.world.remote)
+                self.assertNotEqual(self.a.repo.rewritten(), repo_module.EMPTIED)
+                self.assertState(self.a.admin("setup-user", "--user", "alice", "--wiki", other, "--default", "--yes"), "rewritten")
+                self.assertEqual(self.a.repo.rewritten(), repo_module.EMPTIED)
+        self.world.restore(self.old_tip)
+        away = self.world.remote.with_name("away.git")
+        git("init", "--bare", "-q", "-b", "main", "new.git", cwd=self.world.dir)
+        self.a.repo.update_state(rewritten="")
+        self.assertState(self.a.admin("setup-user", "--user", "alice", "--wiki", (self.world.dir / "new.git").as_uri()), "")  # 登録してある方が空でなければ、空の wiki を足せる
+        self.world.remote.rename(away)
+        self.assertState(self.a.admin("setup-user", "--user", "alice", "--wiki", (self.world.dir / "new.git").as_uri()), "")  # つながらなくても足せる
+
+    def test_another_name_of_one_taken_off(self) -> None:
+        """つながらない間に外した wiki の写しが残っている。外している間に書き直されていても、別の URL では足せない。"""
+        a, other = self.a, self.world.url.replace("/team-wiki.git", "/./team-wiki.git")
+        with mock.patch.object(Repo, "sync", return_value="通信できない"):
+            a.admin("remove-wiki", "--wiki", self.world.url, "--yes")
+        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        self.assertIn(f"`setup-user --wiki {self.world.url}` で足し直し", self.assertState(a.admin("setup-user", "--user", "alice", "--wiki", other, "--yes"), "rewritten"))
+        self.assertTrue(a.repo.state()["left"])
+        self.assertIn("設定した", a.admin("setup-user", "--user", "alice", "--wiki", self.world.url, "--yes"))
+        self.assertFalse(a.repo.state()["left"])
+        self.assertState(a.wiki("guide", "ingest"), "rewritten")
+
+    def read_as(self, pc, *urls: str) -> None:
+        """プロジェクトの設定が指す wiki を、登録しないで読む。"""
+        place = pc.project / ".llm-wiki.json"
+        for url in urls:
+            place.write_text(json.dumps({"wiki": url, "scope": "render"}), encoding="utf-8")
+            pc.wiki("search", "foo")
+            self.assertTrue(self.copy(pc, url).last())
+        place.unlink()
+
+    def named(self, *names: str) -> None:
+        """git の設定で、同じ wiki を指す別の URL を作る。"""
+        file = self.world.dir / "gitconfig"
+        file.write_text(f'[url "{self.world.url}"]\n' + "".join(f"\tinsteadOf = {name}\n" for name in names), encoding="utf-8")
+        change = swapped(GIT_CONFIG_GLOBAL=str(file))
+        change.__enter__()
+        self.addCleanup(change.__exit__, None, None, None)
+
+    def copy(self, pc, url: str) -> Repo:
+        """その PC にある、url の写し。"""
+        with swapped(LLM_WIKI_HOME=str(pc.home)):
+            return Repo(url)
+
+    def test_two_names_that_were_only_read(self) -> None:
+        """登録せずに 2 通りの URL で読んだだけなら、書き直された後でも、どちらも足せて、足した所で止まる。"""
+        b, one, two = self.world.pc("bob"), "https://wiki.test/acme/team.git", "https://other.test/acme/team.git"
+        self.named(one, two)
+        b.admin("remove-wiki", "--wiki", self.world.url, "--yes")
+        self.read_as(b, one, two)
+        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        for url in (one, two):
+            self.assertIn("設定した", b.admin("setup-user", "--user", "bob", "--wiki", url, "--yes"))
+            self.assertTrue(self.copy(b, url).rewritten())
+
+    def test_two_names_taken_off(self) -> None:
+        """外した印のある写しが 2 つあっても、どちらも足し直せる。写しの無い URL と、書き直された後に初めて読んだ URL では、足せない。"""
+        a, one, two = self.a, "https://wiki.test/acme/team.git", "https://other.test/acme/team.git"
+        self.named(one, two)
+        self.assertIn("設定した", a.admin("setup-user", "--user", "alice", "--wiki", one, "--yes"))
+        a.wiki("search", "foo", "--wiki", one)
+        self.read_as(a, one)
+        with mock.patch.object(Repo, "sync", return_value="通信できない"):
+            for url in (one, self.world.url):
+                a.admin("remove-wiki", "--wiki", url, "--yes")
+        self.world.rewrite({"wiki/index.md": self.world.read("wiki/index.md")})
+        self.assertState(a.admin("setup-user", "--user", "alice", "--wiki", two, "--yes"), "rewritten")
+        self.read_as(a, two)
+        self.assertEqual(self.copy(a, two).rewritten(), "")
+        self.assertState(a.admin("setup-user", "--user", "alice", "--wiki", two, "--yes"), "rewritten")
+        for url in (self.world.url, one):
+            self.assertIn("設定した", a.admin("setup-user", "--user", "alice", "--wiki", url, "--yes"))
+            self.assertTrue(self.copy(a, url).rewritten())
+
+    def test_an_empty_wiki_after_one_only_read(self) -> None:
+        """読んだだけの wiki が空になっても、関係の無い空の wiki を足せる。"""
+        b, name = self.world.pc("bob"), "https://wiki.test/acme/team.git"
+        self.named(name)
+        b.admin("remove-wiki", "--wiki", self.world.url, "--yes")
+        self.read_as(b, name)
+        for branch in ("main", "rules"):
+            git("update-ref", "-d", f"refs/heads/{branch}", cwd=self.world.remote)
+        git("init", "--bare", "-q", "-b", "main", "new.git", cwd=self.world.dir)
+        self.assertIn("設定した", b.admin("setup-user", "--user", "bob", "--wiki", (self.world.dir / "new.git").as_uri(), "--yes"))
 
 
 class NoPermissionTest(WikiTest):
