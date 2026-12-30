@@ -453,10 +453,19 @@ async function start() {
     now = await call('/api/settings');
   } catch (error) {
     fill(main, h('h1', null, 'LLM Wiki の設定'), h('p', { class: 'band', role: 'alert' }, icon('caution'), error.message),
-      error.status === 401 ? h('p', null, framed ? 'この枠を閉じて、もう一度開いてください。' : 'Claude Code なら /wiki-settings、ほかでは、AI に「wiki の設定を開いて」と頼むと、開き直せます。') : null);
+      error.status === 401 ? h('p', null, framed ? 'この枠を閉じて、/wiki-settings と打つか、AI に「wiki の設定を開いて」と頼むと、開き直せます。' : 'Claude Code か GitHub Copilot なら /wiki-settings、ほかでは、AI に「wiki の設定を開いて」と頼むと、開き直せます。') : null);
     return;
   }
   draw();
 }
+
+// 開いたままの画面に、新しい切符の付いた URL が来たとき(コマンドをもう一度打ったか、URL を貼った)。`#` から後ろが変わるだけでは、読み込みが起きない。
+// 打っている途中の文章を失わないように、読み直さず、鍵だけを替える
+addEventListener('hashchange', () => {
+  if (!location.hash.startsWith('#ticket=')) return;
+  for (const name in failed) delete failed[name];                          // 前の鍵でできなかった知らせは、もう古い
+  for (const [url, { failed: why }] of about) if (why) about.delete(url);  // 描き直すときに、もう一度確かめる
+  start();
+});
 
 start();
