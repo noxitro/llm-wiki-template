@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import random
 import re
+import sqlite3
 import time
 import unittest
+from unittest import mock
 
 from helpers import WikiTest, evidence, page, swapped
 from llm_wiki.repo import Tree
@@ -133,6 +135,21 @@ class SearchTest(WikiTest):
                 with Index(repo, tree, config) as index:
                     self.assertLessEqual(set(index.all()), set(expected), at)
                     index.query(query_tokens(["LNK2019"]))
+
+    def test_no_room_for_the_index(self) -> None:
+        """ディスクがいっぱいで索引を書けなくても、今回だけメモリに作って答える。"""
+        self.a.wiki("search", "x")
+        self.world.seed({"wiki/common/long.md": self.world.read("render/shader").replace("shader cache", "zebra") + "とても長い。\n" * 3000})
+        real = Index._create
+
+        def full(index: Index, db: sqlite3.Connection) -> None:  # 今の大きさより増やせないファイルにする
+            real(index, db)
+            if db.execute("PRAGMA database_list").fetchone()[2]:
+                db.execute("PRAGMA max_page_count = 1")
+
+        with mock.patch.object(Index, "_create", full):
+            self.assertEqual(self.found("zebra"), ["common/long"])
+        self.assertEqual(self.found("zebra"), ["common/long"])
 
     def test_words_that_look_like_options(self) -> None:
         self.write_pages(("common/pic", "-fPIC が要る", "共有ライブラリで要る。", "-lfoo"))
