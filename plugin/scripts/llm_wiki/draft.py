@@ -77,7 +77,8 @@ def place_for(mark: str) -> str:
         return ""
     for left in rows:
         with suppress(OSError):  # ほかのセッションが、先に消すことがある
-            if time.time() - left.stat().st_mtime > LEFT_SECONDS:
+            # 人が置いたものは消さない(ほかの所から移したファイルは、置いた直後でも日付が古い)
+            if left.name.startswith("wiki-") and time.time() - left.stat().st_mtime > LEFT_SECONDS:
                 left.unlink()
     return (box / f"wiki-{mark}.txt").as_posix()
 

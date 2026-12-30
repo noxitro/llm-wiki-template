@@ -526,7 +526,7 @@ LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と�
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
 UNEXPLAINED = "今あるページの文章を直すなら、`page` の項目に `why: <分かったことと、どう直したかを 1 行で>` を足す(履歴に残る。本文は送り直さなくてよい)"
 GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使う AI に、書きかけがあると知らせる)。"
-IN_PLACE = "渡し方: 置いたファイルの中で、直す所だけを直し、同じコマンドをもう一度動かす(新しい合い言葉は要らない)"
+IN_PLACE = "渡し方: 置いたファイルの中で、直す所だけを直し、同じコマンドをもう一度動かす(合い言葉は、前に出たものをそのまま使う)"
 
 
 def receive(session: Session, text: str | None, draft_id: str | None, by: str, maintain: bool = False, review: str = "", reviewer: str = "",
@@ -812,7 +812,10 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         record = draft.data["review"]
         same = _same(record, change, trial, outcome)
         if not review or not same or record.get("token") != review:
-            return _ask_review(session, draft, outcome, same, "" if not review else "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。")
+            why = "" if given else "新しく渡された区切りは無いので、前に受け取った分のまま、審査に回す(直した分があるなら、先に渡す)。"  # 渡したつもりの直しが入らないまま、公開まで進まないように
+            if review:
+                why = "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。"
+            return _ask_review(session, draft, outcome, same, why)
         if not ACTOR_RE.match(reviewer):
             raise WikiError("--reviewer に、審査した AI を <ハーネス>/<モデル> の形で書く", state="errors")
         change.update(reviewer=reviewer, judged=record["judged"])  # 公開の直前に当て直した結果と比べる(publish.judged)
@@ -850,7 +853,7 @@ def _try(session: Session, view: Tree, change: dict) -> tuple[Tree, Outcome, dic
 def _next_mark() -> str:
     mark = new_mark()
     place = place_for(mark)
-    return f"次に渡す下書きの合い言葉: {mark}" + (f"、置くファイル: `{place}`" if place else "")
+    return f"次に渡す下書きの合い言葉: {mark}" + (f"、置くファイル: `{place}`(`--file` を足して渡す)" if place else "")
 
 
 def _again(draft: Draft, state: str, lines: list[str], how: str = "", keep: bool = True, unread: bool = False) -> Reply:
@@ -859,7 +862,7 @@ def _again(draft: Draft, state: str, lines: list[str], how: str = "", keep: bool
     draft.data["tries"] += 0 if draft.reading else 1
     if draft.data["tries"] > MAX_TRIES:
         draft.store("stopped")
-        return Reply("stopped", [f"{MAX_TRIES} 回直しても通らないので、ここでやめる。書けなかったことと次の理由を、1 行で人に伝える。", "", *lines], draft)
+        return Reply("stopped", [f"{MAX_TRIES} 回直しても通らないので、ここでやめる。書けなかったことと次の理由を、1 行で人に伝える。", "", *lines], draft, unread)
     if keep:
         draft.store(state)
     return Reply(state, [*lines, "", how or f"渡し方: `save --id {draft.id}`。{_next_mark()}"], draft if keep else None, unread)

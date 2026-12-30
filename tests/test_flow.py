@@ -14,7 +14,7 @@ from unittest import mock
 
 from helpers import BY, MARK, SCRIPTS, Reply, WikiTest, evidence, git, page, repo_module, section, swapped
 import wiki
-from llm_wiki import draft, output
+from llm_wiki import draft, output, save
 from llm_wiki.common import WikiError
 from llm_wiki.draft import SAMPLE_MARK
 from llm_wiki.repo import file_lock
@@ -535,8 +535,28 @@ const char* const keys[] = {"a", "b"};
         reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), end="more")), "more")
         reply = self.assertState(self.pass_on(self.put(reply, page(type="Note")), "--id", reply.id), "errors")
         reply = self.assertState(self.pass_on(self.put(reply, page(body=None)), "--id", reply.id), "review")
-        self.assertRegex(reply, "置くファイル")  # 審査で落ちたときの分
+        self.assertRegex(reply, "置くファイル.*`--file`")  # 審査で落ちたときの分
         self.assertEqual(self.left(), [])
+
+    def test_a_fix_that_was_only_placed_is_not_taken_as_passed(self) -> None:
+        """`--file` を付け忘れても、前の文章のまま審査に回ることに気付ける。"""
+        reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page())), "review")
+        self.assertNotIn("新しく渡された区切りは無い", reply)
+        path = self.put(reply, page(body="**要点**: 直した文。[^log]"))
+        self.assertIn("新しく渡された区切りは無い", self.assertState(self.a.save_again(reply.id), "review"))
+        self.assertState(self.a.approve(self.pass_on(path, "--id", reply.id)), "published")
+        self.assertIn("直した文", self.world.read("common/build/foo"))
+
+    def test_code_stays_as_it_was_when_an_old_page_is_mended(self) -> None:
+        """見直しで、読んだ本文の文章だけを直して渡す。"""
+        body = f"**要点**: 真偽値で書く。[^log]\n\n```json\n{self.CODE}\n```"
+        self.assertState(self.a.approve(self.pass_on(self.put(self.a.guide("ingest"), evidence(body=self.CODE), page(body=body)))), "published")
+        text = re.search(r"(?s)<<<資料 (\w+): common/build/foo\n.*?\n---\n(.*?)\n資料 \1>>>", self.a.wiki("show", "common/build/foo")).group(2)
+        path = self.put(self.a.guide("maintain"), page(base=self.a.base("common/build/foo"), body=text.replace("真偽値で書く", "引用符で囲まない")))
+        self.assertState(self.a.approve(self.pass_on(path, "--maintain", "--by", BY)), "published")
+        now = self.world.read("common/build/foo")
+        self.assertIn("引用符で囲まない", now)
+        self.assertIn(self.CODE, now)
 
     def test_an_unreadable_file_is_fixed_where_it_is(self) -> None:
         """全部を書き直させると、写した根拠が変わりうる。"""
@@ -560,12 +580,29 @@ const char* const keys[] = {"a", "b"};
         self.assertIn("置いたファイルの中で", self.assertState(self.pass_on(path, "--id", reply.id), "errors"))
         self.assertEqual(self.left(), [path.name])
 
+    def test_giving_up_leaves_the_unreadable_file(self) -> None:
+        """受け取っていない直しは、置いたファイルにしか無い。"""
+        with mock.patch.object(save, "MAX_TRIES", 1):
+            reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page(type="Note"))), "errors")
+            path = self.put(reply, page(), end="")
+            self.assertState(self.pass_on(path, "--id", reply.id), "stopped")
+        self.assertEqual(self.left(), [path.name])
+        path.write_text(path.read_text(encoding="utf-8") + "end\n", encoding="utf-8")
+        self.assertState(self.pass_on(path, "--id", reply.id), "review")
+
+    def test_all_the_problems_of_an_unreadable_file_can_be_read(self) -> None:
+        """番号で続きを読むと、前に受け取った分の返事になる。"""
+        reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page())), "review")
+        path = self.put(reply, page(body=None), *(f"項目でない行 {i} {'あ' * 40}" for i in range(100)))
+        self.assertIn("同じコマンド に `--part 2`", self.assertState(self.pass_on(path, "--id", reply.id), "errors"))
+        self.assertIn("項目でない行 99", self.pass_on(path, "--id", reply.id, "--part", "2"))
+
     def test_a_refused_command_leaves_the_file(self) -> None:
         """受け取らずに止まったら、引数だけを直して、同じファイルを渡せる。"""
         path = self.put(self.a.guide("ingest"), evidence(), page())
         self.assertState(self.pass_on(path, "--by", "nobody"), "errors")
         self.assertState(self.pass_on(path), "review")
-        self.assertIn("受け取ったものは消す", self.assertState(self.pass_on(path), "errors"))
+        self.assertRegex(self.assertState(self.pass_on(path), "errors"), "受け取ったものは消す.*`status`")
 
     def test_other_harnesses_are_not_told_a_file(self) -> None:
         for work, env in (("", {}), ("", {"COPILOT_AGENT_SESSION_ID": "x"}), ("one", {"COPILOT_AGENT_SESSION_ID": "x"})):  # 最後は、Claude Code の中で動かした Copilot
@@ -576,10 +613,12 @@ const char* const keys[] = {"a", "b"};
         self.assertFalse(self.box.exists())
 
     def test_what_was_never_passed_goes_away(self) -> None:
-        old, fresh = self.put(self.a.guide("ingest"), evidence()), self.put(self.a.guide("ingest"), evidence())
-        os.utime(old, (time.time() - draft.LEFT_SECONDS - 60,) * 2)
+        old, fresh, other = self.put(self.a.guide("ingest"), evidence()), self.put(self.a.guide("ingest"), evidence()), self.box / "paper.pdf"
+        other.write_bytes(b"%PDF")  # 人が、ほかの所から移した、日付の古いもの
+        for path in (old, other):
+            os.utime(path, (time.time() - draft.LEFT_SECONDS - 60,) * 2)
         self.a.guide("ingest")
-        self.assertEqual(self.left(), [fresh.name])
+        self.assertEqual(self.left(), sorted([fresh.name, other.name]))
 
     def test_without_the_folder_it_goes_by_the_standard_input(self) -> None:
         self.box.parent.mkdir(exist_ok=True)

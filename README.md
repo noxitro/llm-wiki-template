@@ -195,7 +195,7 @@ Claude Code は、AI が初めてスキルを使うときに許可を求めま�
 
 Claude Code でスキルが許可を取るのは、読み書きの入口 `wiki.py` と、下書きを置くフォルダ `~/.llm-wiki/inbox/` への書き込みだけです。設定を変えたり中身を消したりする `wiki_admin.py` は含みません。
 
-`~/.llm-wiki/` をほかの場所へのリンクにしているときは、スキルの許可だけでは、下書きを置けません。リンク先への許可を、自分の `~/.claude/settings.json` の `permissions.allow` に足してください(リンク先が `D:\llm-wiki` なら `"Edit(//d/llm-wiki/inbox/**)"`)。足さないと、JSON やコードの入った下書きを渡せないことがあります。
+`~/.llm-wiki/` か、ホームのフォルダそのものが、ほかの場所へのリンクになっているときは、スキルの許可だけでは、下書きを置けません。`inbox` の本当の場所への許可を、自分の `~/.claude/settings.json` の `permissions.allow` に足してください(本当の場所が `D:\llm-wiki\inbox` なら `"Edit(//d/llm-wiki/inbox/**)"`)。足さないと、JSON やコードの入った下書きを渡せないことがあります。
 
 GitHub Copilot CLI では、`wiki.py` を動かすたびに確認が出ます(1.0.130 では、スキルに書いた許可が効きません)。`copilot --allow-tool='shell(python:*)'` で起動するか、確認で「これからも許す」方を選ぶと減りますが、どちらも、`wiki_admin.py` を含むすべての `python` を確認なしで動かすことになります。
 

@@ -24,7 +24,7 @@ def find_file(name: str) -> Path:
         raise WikiError("ネットワークの場所にあるファイルは読まない", state="errors")
     path = next((p for p in map(Path, names) if p.is_file()), None)
     if path is None:
-        raise WikiError(f"下書きのファイルが無い: {name}(受け取ったものは消す。前に渡していたなら、返事に出た番号で `save --id` を動かす)", state="errors")
+        raise WikiError(f"下書きのファイルが無い: {name}(受け取ったものは消す。前に渡していたなら、その返事か `status` に出る番号で、`save --id` を動かす)", state="errors")
     if path.stat().st_size > 1_000_000:
         raise WikiError(f"下書きのファイルが大きすぎる: {name}", state="errors")
     return path
@@ -127,8 +127,8 @@ def run(session: Session, args: argparse.Namespace) -> str:
         reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended, bool(file))
         if file and not reply.unread:
             draft.clear(file)
-        # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む
-        args.again = f"save --id {reply.draft.id}" if reply.draft else ""
+        # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む。読めなかったときだけは、番号では、前に受け取った分の返事になる
+        args.again = f"save --id {reply.draft.id}" if reply.draft and not reply.unread else ""
         return reply.render()
     if args.command == "packet":
         return save.packet(session, args.id, args.part)
