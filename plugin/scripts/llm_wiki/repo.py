@@ -58,6 +58,8 @@ LATE_SECONDS = 120
 FOLDER = "040000"
 # git が残した鍵のファイルを、使われていないとみなすまでの秒数
 LEFT_SECONDS = 10
+# 書いている途中で強制終了されて残ったファイル(common.write_text)とみなすまでの秒数。書くのは一瞬なので、これより古いものは、もうだれも使っていない
+HALF_SECONDS = 60
 # 外から受け継ぐと、git が別の場所を見てしまう環境変数
 _GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES")
 
@@ -76,7 +78,9 @@ class GitError(WikiError):
         self.code = code
         self.stderr = stderr.strip()
         name = next((a for a in args if not a.startswith("-") and "=" not in a), args[0])  # `--git-dir=…` などの前置きでなく、頼んだ操作
-        super().__init__(f"git {name} が失敗した: {_tail(self.stderr) or code}", state="git_error")
+        # ディスクがいっぱいだと、git は理由の文も書けない
+        why = _tail(self.stderr) or f"理由の文が無い(終了コード {code})。この PC の空き容量とメモリを確かめる"
+        super().__init__(f"git {name} が失敗した: {why}", state="git_error")
 
 
 class Done(NamedTuple):
@@ -509,9 +513,18 @@ class Repo:
         with file_lock(self.dir / "lock", timeout):
             self._holder = threading.get_ident()
             try:
+                self._sweep()
                 yield
             finally:
                 self._holder = 0
+
+    def _sweep(self) -> None:
+        """書いている途中で強制終了されて残ったファイルを消す。下書きの文章も入っているので、取り消した後まで残さない。"""
+        for folder in (self.dir, self.outbox, self.dir / "drafts"):
+            for left in folder.glob("*.json.*.tmp"):
+                with suppress(OSError):  # 消せなければ、次のときに消す
+                    if abs(time.time() - left.stat().st_mtime) > HALF_SECONDS:
+                        left.unlink()
 
     def state(self) -> dict:
         try:

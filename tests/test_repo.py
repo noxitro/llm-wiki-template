@@ -486,7 +486,7 @@ class RepoTest(WikiTest):
         self.assertEqual(str(GitError(("--git-dir=x", "-c", "a.b=c", "fetch", "origin"), 128, said)), "git fetch が失敗した: git@github.com: Permission denied (publickey).")
         locked = "fatal: Unable to create 'x.lock': File exists."
         advice = "\n\nAnother git process seems to be running in this repository, e.g.\nan editor opened by 'git commit'. Please make sure all processes\nare terminated then try again.\n"
-        for given, shown in ((locked + advice, locked), ("a\nb\nerror: c\nfatal: d\n", "b\nerror: c\nfatal: d"), ("a\nb\nc\nd\n", "b\nc\nd"), ("", "128")):
+        for given, shown in ((locked + advice, locked), ("a\nb\nerror: c\nfatal: d\n", "b\nerror: c\nfatal: d"), ("a\nb\nc\nd\n", "b\nc\nd"), ("", "理由の文が無い(終了コード 128)。この PC の空き容量とメモリを確かめる")):
             self.assertEqual(str(GitError(("fetch",), 128, given)), f"git fetch が失敗した: {shown}")
         repo, real = self.repo(), run_git
         with mock.patch.object(repo_module, "run_git", lambda args, *rest, **kwargs: Done(128, b"", said.encode()) if "ls-remote" in args else real(args, *rest, **kwargs)):
