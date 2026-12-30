@@ -8,7 +8,7 @@
 | `plugin/.claude-plugin/plugin.json`・`plugin/plugin.json` | プラグインの名前と版。前が Claude Code、後ろが Copilot(Agent Plugins v1 の書式)のもので、同じ中身にそろえる |
 | `plugin/rules/` | 決まり 6 つ。`schema.md`(ページの形と下書きの渡し方)・`query.md`(探す)・`ingest.md`(書いてよい条件と手順)・`asked.md`(頼まれて書くとき。`guide ingest --asked` にだけ出る)・`review.md`(審査の観点)・`maintain.md`(見直し) |
 | `plugin/skills/` | スキル 5 本。`allowed-tools` は 1 行の文字列で書く(一覧で書くと、Copilot がスキルごと外す) |
-| `plugin/com.github.copilot/` | Copilot が読む場所。`agents/` は審査するサブエージェント(Claude Code からも、`plugin.json` の `agents` で同じファイルを指す)、`extensions/` は設定の画面を出す canvas、`hooks/` はセッションの初めに AI への短い案内を渡すフック |
+| `plugin/com.github.copilot/` | Copilot が読む場所。`agents/` は審査するサブエージェント(Claude Code からも、`plugin.json` の `agents` で同じファイルを指す)、`extensions/` は設定の画面を出す canvas と、それを開くコマンド(`/wiki-settings`)。名前と説明は `extension.json` にだけ書く(Copilot は、使うまで `extension.mjs` を動かさず、これを読んで一覧に出す)。`hooks/` はセッションの初めに AI への短い案内を渡すフック |
 | `plugin/mod/`・`plugin/types/` | Claude Code の中に設定の画面を出す pane(`/wiki-settings`)と、会話の初めに AI への短い案内を渡すフックと、その型 |
 | `plugin/scripts/wiki.py` | ふだんの入口(探す・読む・書く・点検)。スキルの許可はこれだけ |
 | `plugin/scripts/wiki_admin.py` | 設定と管理の入口(画面を出せない所と、画面に無い管理の操作)。`--yes` を付けるまで、何をするかを見せるだけ |
