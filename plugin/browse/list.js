@@ -15,7 +15,7 @@ const dates = of => (a, b) => (of(a) > of(b)) - (of(a) < of(b));
 // 終わりの行の計算
 const mean = of => rows => `平均 ${(rows.reduce((sum, r) => sum + of(r), 0) / rows.length).toFixed(1)}`;
 const span = of => rows => {
-  const all = rows.map(of).filter(Boolean).sort();
+  const all = rows.map(of).filter(day).sort();
   return all.length ? `${day(all[0])} から ${day(all.at(-1))}` : '';
 };
 const kinds = of => rows => `${number(tally(rows, of).length)} 種類`;
@@ -28,7 +28,7 @@ const states = rows => {
 const COLUMNS = {
   title: ['題名', texts(r => r.title), r => [unseen(r) ? h('span', { class: 'fresh', title: 'まだ見ていない変更があります' }) : null, pageLink(r.path), troubles(r)], r => bare(r.title), rows => `${number(rows.length)} ページ`],
   state: ['状態', numbers(r => ORDER.indexOf(r.state)), r => state(r), called, states],
-  scope: ['scope', texts(r => r.scope), r => plate(r.scope), r => r.scope, kinds(r => r.scope)],
+  scope: ['scope', texts(r => r.scope), r => r.scope ? plate(r.scope) : '—', r => r.scope, kinds(r => r.scope)],
   folder: ['話題', texts(r => r.folder), r => topic(r.folder) ? h('span', { class: 'whereabouts' }, wiki.many ? null : dot(r.folder), h('a', { href: to(`folder/${r.folder}`) }, topic(r.folder))) : '—', r => topic(r.folder), kinds(r => r.folder)],
   type: ['種類', texts(r => r.type), r => r.type ? h('a', { href: to(`type/${r.type}`) }, typeName(r.type)) : '—', r => typeName(r.type), kinds(r => r.type)],
   tag: ['タグ', texts(r => r.tag.join(' ')), r => joined(r.tag.map(t => h('a', { class: 'tag', href: to(`tag/${t}`) }, t)), ' '), r => r.tag, kinds(r => r.tag)],
@@ -36,7 +36,7 @@ const COLUMNS = {
   user: ['書いた人', texts(r => r.user), r => r.user ? person(r.user) : '—', r => r.user, kinds(r => r.user)],
   verified: ['確かめた人', texts(r => r.verified.join(' ')), r => r.verified.length ? joined(r.verified.map(person)) : '—', r => r.verified, kinds(r => r.verified)],
   confidence: ['確度', numbers(r => '◎○'.indexOf(r.confidence || '×')), r => SURE[r.confidence] ?? '—', r => r.confidence, null],
-  until: ['期限', dates(r => r.until || '9999'), r => r.until ? h('time', { datetime: r.until }, day(r.until)) : '—', r => day(r.until), span(r => r.until)],
+  until: ['期限', dates(r => r.until || '9999'), r => r.until ? h('time', { datetime: r.until }, day(r.until) || r.until) : '—', r => day(r.until) || r.until, span(r => r.until)],
   created: ['作成', dates(r => r.created), r => r.created || '—', r => r.created, span(r => r.created)],
   backlinks: ['リンク元', numbers(r => r.backlinks), r => number(r.backlinks), r => r.backlinks, mean(r => r.backlinks)],
   links: ['リンク先', numbers(r => r.links), r => number(r.links), r => r.links, mean(r => r.links)],

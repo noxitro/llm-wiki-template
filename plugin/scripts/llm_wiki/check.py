@@ -22,6 +22,8 @@ WHY_MAX, QUESTION_MAX = 200, 300
 BROAD_FROM, BROAD_SHARE = 100, 0.15
 AS_CODE = "コードや記号のことなら、バッククォート(`)で囲む"
 IN_FUTURE = "未来の日時"
+BAD_STATUS = f"status は {' / '.join(STATUSES)} のどれか"
+BAD_LIMIT = "stale_after を日時として読めない"
 NO_TAGS = "タグが無い(1 個以上付ける。置くフォルダと同じ名前は、数に入らない)"
 
 
@@ -399,7 +401,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
 
     status = text_of(doc.get("status"))
     if status not in STATUSES:
-        error(f"status は {' / '.join(STATUSES)} のどれか")
+        error(BAD_STATUS)
     out += _check_trust(where, doc, status, config, now, published)
     out += _check_successor(where, path, doc, status, exists)
     out += _check_notes(where, doc)
@@ -474,7 +476,7 @@ def _check_trust(where: str, doc: Doc, status: str, config: dict, now: datetime,
         elif expected == "stable" and doc.get("stale_after") is None:
             out.append(Finding(ERROR, where, "stable なのに stale_after が無い"))
         if doc.get("stale_after") is not None and parse_time(doc.get("stale_after")) is None:
-            out.append(Finding(ERROR, where, "stale_after を日時として読めない"))
+            out.append(Finding(ERROR, where, BAD_LIMIT))
     return out
 
 
@@ -669,7 +671,7 @@ def broad_tags(tags: dict[str, int], paths: Collection[str]) -> list[str]:
 
     フォルダと同じ名前のタグは入れない。ほかのフォルダのページを、その話題とつなぐために付けるもの。
     """
-    folders = {tag_key(name) for path in paths for name in short(path).split("/")[:-1]}
+    folders = {tag_key(name) for path in paths for name in short(path).split("/")[1:-1]}
     return [t for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0])) if len(paths) >= BROAD_FROM and n > len(paths) * BROAD_SHARE and tag_key(t) not in folders]
 
 

@@ -6,7 +6,7 @@ from functools import cache, reduce
 from typing import Callable, Iterable
 
 from . import custom, pages, setup
-from .check import (DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, QUESTION_MAX, RECHECK_MAX, TITLE_MAX, WARN, WHY_MAX, Finding, broad_tags, can_merge, check_page_path, check_text, check_tree, render as render_findings,
+from .check import (BAD_LIMIT, BAD_STATUS, DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, QUESTION_MAX, RECHECK_MAX, TITLE_MAX, WARN, WHY_MAX, Finding, broad_tags, can_merge, check_page_path, check_text, check_tree, render as render_findings,
                     which_stays)
 from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_QUESTION, X_RECHECK_WHEN, X_SEEN_BY_PERSON, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
                      WikiError, path_of_resource, read_json, resource_of, scope_of, short, unattended, unmangle, write_json)
@@ -249,7 +249,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     config, now = session.config, session.now
     recheck = days(config["maintain_recheck_days"])
     with session.index() as index:
-        metas, unreadable = index.all(), [p for p in index.unreadable() if scope_of(p) not in session.shut]
+        metas, unreadable = index.all(), [p for p in sorted([*index.unreadable(), *index.others()]) if scope_of(p) not in session.shut]
     latest = format_time(now + CLOCK_SKEW)
     for meta in metas.values():  # 時計の進んだ PC が付けた「見た」印で、何年も隠れないように
         meta["seen"] = "" if meta["seen"] > latest else meta["seen"]
@@ -289,6 +289,8 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
         misplaced = check_page_path(path, config)
         if misplaced and path in unreadable:  # 名前のために page も、中身のために move も retire もできない
             return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-manage スキルの purge)"
+        if message == BAD_LIMIT:  # 下書きには書けない項目。確かめた記録から決め直す
+            return check(path, "確かめ直して verify")
         return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
 
     def alike_to(path: str) -> str:
@@ -320,7 +322,8 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     unjudged = unreviewed(session, metas, tip)
     broken = [(page_path(f.where), f) for f in (lint_findings(session, with_evidence=False) if findings is None else findings) if f.level == ERROR]
     collect(((p, f"点検のエラー: {one_line(f.message)}", fix(p, f.message)) for p, f in broken
-             if is_page(p) and not (auto and f.message.startswith(X_QUESTION))), skip_seen=False)  # 質問の形の誤りは、人が答えて質問が外れると無くなる
+             # 質問の形の誤りは、人が答えて質問が外れると無くなる。知らない status は、人がいる作業でだけ直せる
+             if is_page(p) and not (auto and (f.message.startswith(X_QUESTION) or f.message == BAD_STATUS))), skip_seen=False)
     if findings is None and not auto:  # 根拠を全部読むので、人が頼んだ見直しでだけ見る。自動の見直しでは、点検のエラーとして人に伝わる
         collect(((p, f"根拠 {short(raw)} に、鍵か個人の情報らしいもの({kinds})がある", "根拠を show で読み、本物かを見る(値は、どこにも書かない)。本物なら、場所だけを人に伝える(消せるのは、wiki-manage スキルの purge。鍵なら、先に使えなくする)。"
                   + ("違えば、何もしない(引用しているページが無いので、seen は付けられない)" if p == raw else "違えば seen"))
@@ -358,7 +361,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     collect((p, f"広すぎるタグ {'、'.join(f'`{t}`({used[t]}/{len(live)} ページ)' for t in found)}", "中身に合う、細かい名前のタグに替える(tags の行だけの page)。ほかにタグがあれば、外すだけでもよい。このままでよければ seen")
             for p in oldest(decided) if not live[p]["seen"] and (found := [t for t in broad if t in live[p]["tags"]]))
     # 「見た」印を付けられず、片付くまで挙がり続けるので、最後にする
-    collect(((p, "ページの形になっていない(探しても出ない)", "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable if p not in reasons), skip_seen=False)
+    collect(((p, "ページの形になっていない(探しても出ない)", fix(p, "") if check_page_path(p, config) else "根拠を取れることだけを、page で全部の項目から書き直す。要らないものなら、人に伝える") for p in unreadable if p not in reasons), skip_seen=False)
     # 最近入ったページから少しだけ抜き取り、審査が効いているかを見る。ほかの候補が多くても、枠を残す
     recent = sorted((p for p, m in live.items() if p not in seen_before and p not in held and (not m["seen"] or m["seen"] < m["updated"] <= latest)), key=lambda p: live[p]["updated"], reverse=True)
     limit = top or config["maintain_items"]

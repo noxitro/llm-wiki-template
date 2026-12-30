@@ -3,6 +3,7 @@
 
 import { keep } from './dom.js';
 import { serve, USUAL } from './force.js';
+import { tagged } from './parts.js';
 import { alive, ask, site, wiki } from './store.js';
 
 // CSP で、スクリプトの URL は決まった作り方のものしか使えない。ここでは、この 1 つだけを通す
@@ -15,7 +16,7 @@ export const GROUPS = {
   '': ['話題', r => r.path.split('/').slice(0, -1).slice(0, 2).join('/')],
   type: ['種類', r => site.kinds[r.type] ?? r.type],
   state: ['状態', r => site.states[r.state]],
-  tag: ['タグ', (r, rank) => r.tag.toSorted((a, b) => rank.get(b) - rank.get(a))[0]],
+  tag: ['タグ', (r, rank) => r.labels.filter(t => rank.has(t)).toSorted((a, b) => rank.get(b) - rank.get(a))[0]],
   user: ['書いた人', r => r.user],
   link: ['まとめない', () => ''],
 };
@@ -174,8 +175,7 @@ export async function net(by = '') {
     shared?.stop();
     shared = run;
     run.ready = tied(kinds).then(async ties => {
-      const rank = new Map();
-      for (const tag of rows.flatMap(r => r.tag)) rank.set(tag, (rank.get(tag) ?? 0) + 1);
+      const rank = new Map(tagged(rows));
       const groups = rows.map(r => GROUPS[by][1](r, rank) || (by === 'link' ? '' : 'なし'));
       const made = run.made = engine(rows.map(r => r.path), groups, ties.pulls, force, true);
       await made.settled;

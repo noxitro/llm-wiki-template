@@ -5,7 +5,7 @@ import { changeList } from './changes.js';
 import { mine } from './mine.js';
 import { counts, dot, empty, ending, joined, meter, needsCare, newest, ORDER, paged, pageRow, part, plate, rows as rowsOf, sheet, shortRow, soon, stateBar, tagged, tally, topic, typeName } from './parts.js';
 import { markButton } from './query.js';
-import { alive, ask, Problem, site, term, to, unread, wiki } from './store.js';
+import { alive, ask, Problem, site, tagName, term, to, unread, wiki } from './store.js';
 
 const KINDS = {
   scope: { of: r => r.scope, name: v => v, field: 'scope', label: 'scope' },
@@ -20,7 +20,7 @@ const ORDERS = { updated: ['新しい順', newest], backlinks: ['よくリンク
 
 export async function group({ verb, name, signal }) {
   const kind = KINDS[verb];
-  const all = wiki.rows.filter(verb === 'folder' ? r => r.folder === name || r.folder.startsWith(`${name}/`) : r => [kind.of(r)].flat().includes(name));
+  const all = wiki.rows.filter(verb === 'folder' ? r => r.folder === name || r.folder.startsWith(`${name}/`) : r => [kind.of(r)].flat().includes(verb === 'tag' ? tagName(name) : name));
   const inside = alive(all);
   if (verb === 'person') return person(name, inside, signal);
   if (!all.length && !(verb === 'scope' && wiki.scopes.some(s => s.name === name))) throw new Problem('', 'not_found');
@@ -34,7 +34,7 @@ export async function group({ verb, name, signal }) {
   const deeper = verb === 'scope' || verb === 'folder' ? tally(inside, r => r.folder === name ? null : r.folder.slice(name.length + 1).split('/')[0]) : [];
   // ほかの話題に置いてあって、この話題と同じ名前のタグが付いたページ
   const word = kind.name(name);
-  const beside = verb === 'folder' ? alive(wiki.rows).filter(r => !inside.includes(r) && r.labels.includes(word)) : [];
+  const beside = verb === 'folder' ? alive(wiki.rows).filter(r => !inside.includes(r) && r.labels.includes(tagName(word))) : [];
   const mark = markButton(() => [to(`${verb}/${name}`), `${kind.label}: ${kind.name(name)}`]);
   mark.show();
   const inList = (field, v) => to('list', { q: `${query} ${term(field, v)}` });

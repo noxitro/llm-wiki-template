@@ -3,7 +3,7 @@
 import { ago, day, fill, h, icon, number, svg, titled, typing, when } from './dom.js';
 import { unseen } from './mine.js';
 import { kept, remember } from './nav.js';
-import { pageUrl, site, term, to, wiki, zone } from './store.js';
+import { pageUrl, site, tagName, term, to, wiki, zone } from './store.js';
 
 // ---------------------------------------------------------------------------
 // 札と印
@@ -33,11 +33,12 @@ export function sheet(attrs, ...inside) {
 }
 
 /** ページの置き場所の名前。scope が 1 つだけの wiki では、どのページにも同じ名前が付くだけなので、省く。 */
-export const placed = row => [wiki.many ? row.scope : '', topic(row.folder)].filter(Boolean).join(' / ') || row.scope;
+export const placed = row => [wiki.many ? row.scope : '', topic(row.folder)].filter(Boolean).join(' / ') || row.scope || '(ルート)';
 
 /** 色の点と、置き場所の名前。link なら、それぞれの一覧へ行ける。 */
 export function place(row, link = true) {
   const name = topic(row.folder);
+  if (!row.scope) return h('span', { class: 'whereabouts' }, dot(row.folder), h('span', null, '(ルート)'));
   const steps = [wiki.many || !name ? [`scope/${row.scope}`, row.scope] : null, name ? [`folder/${row.folder}`, name] : null].filter(Boolean);
   return h('span', { class: 'whereabouts' }, dot(row.folder), h('span', null, joined(steps.map(([where, text]) => link ? h('a', { href: to(where) }, text) : text), ' / ')));
 }
@@ -173,7 +174,7 @@ export function tally(list, of) {
 
 /** タグの内訳。数えるのは、押した先(`tag:`)と同じく、話題(フォルダ)の名前も入れて。並べるのは、タグとして使われている名前だけ(話題は、どの画面でも別に並ぶ)。 */
 export function tagged(list) {
-  const used = new Set(list.flatMap(r => r.tag));
+  const used = new Set(list.flatMap(r => r.tag.map(tagName)));
   return tally(list, r => r.labels).filter(([name]) => used.has(name));
 }
 

@@ -21,7 +21,9 @@ LINK_RE = re.compile(r"(!?)\[((?:[^\[\]\\]|\\.|\[[^\[\]]*\]){0,1000})\]\((<[^>]*
 REFERENCE_LINK_RE = re.compile(r"\[(?!\^)[^\]\[]+\]\[(?!\^)[^\]\[]*\]|^ {0,3}\[(?!\^)[^\]\[]+\]:\s", re.MULTILINE)
 # 参照形のリンク(`[表示][名前]` と、`[名前]: 行き先` の行)。書くときは使わせない。ほかの道具が書いたページを読むために要る
 _DEFINITION_RE = re.compile(r"^ {0,3}\[(?!\^)((?:[^\[\]\\]|\\.){1,999})\]:[ \t]*(<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*$")
-_REFERENCE_RE = re.compile(r"(?<!\\)(!?)\[(?!\^)((?:[^\[\]\\]|\\.|\[[^\[\]]*\]){1,1000})\](?:\[((?:[^\[\]\\]|\\.){0,999})\])?(?![\[(:])")
+_REFERENCE_RE = re.compile(r"(?<!\\)(!?)\[(?!\^)((?:[^\[\]\\]|\\.|\[[^\[\]]*\]){1,1000})\](?:\[(?!\^)((?:[^\[\]\\]|\\.){0,999})\]|(?!\[(?!\^)|\())")
+_BREAK_RE = re.compile(r"^ {0,3}(?:#{1,6}(?:\s|$)|\[\^[^\]]+\]:|(?:[-*_][ \t]*){3,}$)")  # この次の行からは、新しい段落になる
+_CHECKBOX_RE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[[xX]\](?=\s)")
 WIKILINK_RE = re.compile(r"\[\[[^\]\[]+\]\]")
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
 FOOTNOTE_DEF_RE = re.compile(r"^ {0,3}\[\^([^\]\s]+)\]:.*$")
@@ -241,19 +243,39 @@ def page_at(source: str, value: str) -> str:
 
 def source_at(source: str, value: str) -> str:
     """`sources` の `resource` を、`/raw/…` の形にする。外の URL や、場所でない説明は、書かれたまま。"""
-    path = (resolve(source, value) if value.strip() else "") or ""
-    return resource_of(path) if "." in posixpath.basename(path) else value.strip()
+    value = value.strip()
+    if not value or re.search(r"\s", value):  # 場所なら、空白は %20 と書く
+        return value
+    path = resolve(source, value) or ""
+    return resource_of(path) if path and (value.startswith(("/", "./", "../")) or path.endswith(".md")) else value
 
 
-def inline_references(text: str) -> str:
-    """参照形のリンクを、その場に行き先を書く形に直した本文。行の数は変わらない。読むときにだけ使う。"""
+def root_sources(doc: Doc, source: str) -> Doc:
+    """`sources` の場所を、`/` で始まる形にそろえる(書き戻す前と、ページを移す前に使う)。"""
+    entries = list_of(doc.get("sources"))
+    fixed = [{**e, "resource": source_at(source, text_of(e.get("resource")))} if isinstance(e, dict) and text_of(e.get("resource")) else e for e in entries]
+    if fixed != entries:
+        doc.set("sources", fixed)
+    return doc
+
+
+def inline_references(text: str, keep: bool = False) -> str:
+    """参照形のリンクを、その場に行き先を書く形に直した本文。行の数は変わらない。
+
+    keep: 使われていない定義の行を残す(ファイルに書くとき。定義に見えるだけの文を、黙って消さない)。
+    """
     if "]:" not in text:
         return text
     lines, targets = mark_code(text), {}
     out: list[str] = []
+    defined: dict[int, str] = {}
+    used: set[str] = set()
+    inside = False  # 段落の途中か。定義は、段落に割り込めない
     for in_code, line in lines:
-        m = None if in_code or len(line) > MAX_LINE else _DEFINITION_RE.match(line)
+        m = None if in_code or inside or len(line) > MAX_LINE else _DEFINITION_RE.match(line)
+        inside = not (m or in_code or not line.strip() or _BREAK_RE.match(line))
         if m:
+            defined[len(out)] = _label(m[1])
             target = m[2] if m[2].startswith("<") or not re.search(r"[()]", m[2]) else f"<{m[2]}>"
             targets.setdefault(_label(m[1]), target)
         out.append("" if m else line)
@@ -262,10 +284,16 @@ def inline_references(text: str) -> str:
     for i, (in_code, _) in enumerate(lines):
         if in_code or len(out[i]) > MAX_LINE:
             continue
-        for m in reversed(list(_REFERENCE_RE.finditer(mask_code(out[i])))):
+        start = box.end() if (box := _CHECKBOX_RE.match(out[i])) else 0
+        for m in reversed(list(_REFERENCE_RE.finditer(mask_code(out[i]), start))):
             shown = out[i][m.start(2):m.end(2)]
-            if target := targets.get(_label(m[3] or shown)):
+            if target := targets.get(name := _label(m[3] or shown)):
+                used.add(name)
                 out[i] = f"{out[i][:m.start()]}{m[1]}[{shown}]({target}){out[i][m.end():]}"
+    if keep:
+        for i, name in defined.items():
+            if name not in used:
+                out[i] = lines[i][1]
     return "\n".join(out)
 
 
@@ -446,6 +474,10 @@ def auto_until(doc: Doc, config: dict) -> str:
     その間に同じ記録を重ねても、期限は延びない(自動の分は、いくつあっても 1 人分)。足さず、候補にも出さない(within で見る)。
     """
     times = [at for _, at, auto in _checks(doc, config) if auto]
+    if times and not own_limit(doc, config):
+        limit = parse_time(doc.get("stale_after"))
+        if limit is None or max(times) < limit:  # ほかの道具や人が早めた期限が来たら、確かめ直せる
+            return format_time(limit) if limit else ""
     try:
         return format_time(max(times) + days(valid_days(doc, config))) if times else ""
     except OverflowError:
@@ -464,20 +496,26 @@ def odd_status(doc: Doc) -> str:
     return "" if text in STATUSES else text
 
 
-def _limit(doc: Doc, computed: str) -> Any:
-    """記録から決まる期限と、ファイルに書いてある期限の、早い方。
-
-    この道具が書いた値は、いつも、確かめた日時から丸 N 日たった時刻になる。それなら、今の日数で決め直した方を使う(wiki の設定を変えると、全部のページに効く)。
-    ほかの道具や人が書いた値は、早めるときだけ使う。日時として読めない値は、期限内とみなさない(OKF §5.5)ので、そのまま返す。
-    """
+def own_limit(doc: Doc, config: dict) -> bool:
+    """ファイルの `stale_after` が無いか、この道具が、どれかの確かめた記録から決めたものか。ほかの道具や人が書いた期限なら False。"""
     value = doc.get("stale_after")
     if value is None or value in ("", [], {}):
+        return True
+    limit = parse_time(value, date_ok=False)
+    try:
+        # 確定の条件は、後から変えられる。だれの記録から決めたものでもよい
+        return limit is not None and any(at.replace(microsecond=0) + days(valid_days(doc, config)) == limit for _, at, _ in _checks(doc, {**config, "confirm_by": "self"}))
+    except OverflowError:
+        return False
+
+
+def _limit(doc: Doc, config: dict, computed: str) -> Any:
+    """記録から決まる期限と、ファイルに書いてある期限の、早い方。日時として読めない値は、期限内とみなさない(OKF §5.5)ので、そのまま返す。"""
+    value = doc.get("stale_after")
+    if own_limit(doc, config):
         return computed
     limit = parse_time(value)
-    if limit is None:
-        return value
-    checked = [at.replace(microsecond=0) for event in dicts_of(doc.get("verified")) if (at := parse_time(event.get("at")))]
-    return computed if limit >= parse_time(computed) or any(limit > at and (limit - at) % days(1) == timedelta(0) for at in checked) else value
+    return computed if limit and limit >= parse_time(computed) else value
 
 
 def expected_status(doc: Doc, config: dict) -> tuple[str, Any]:
@@ -489,7 +527,7 @@ def expected_status(doc: Doc, config: dict) -> tuple[str, Any]:
     needed = config["min_verifications"]
     if len(counted(doc, config)) >= needed:  # 確定かどうかは、自動の見直しの記録を除いて決める。期限だけは、それも数える
         try:
-            return "stable", _limit(doc, format_time(counted(doc, config, auto=True)[needed - 1] + days(valid_days(doc, config))))
+            return "stable", _limit(doc, config, format_time(counted(doc, config, auto=True)[needed - 1] + days(valid_days(doc, config))))
         except OverflowError:  # 日付として表せない先の記録は、確かめたことにしない
             pass
     return "draft", None
@@ -541,8 +579,12 @@ def closed(doc: Doc) -> bool:
 def reopened(doc: Doc, config: dict) -> Doc:
     """「使わない」をやめたページ(写し)。状態は、残っている記録から決め直す。"""
     out = Doc(doc.fields, doc.body, doc.raw)
+    info = doc.get(X_CLOSED)
+    was = info.get("was") if isinstance(info, dict) else None
+    was = was if isinstance(was, dict) else {}
     out.set(X_CLOSED, None)
-    out.set("status", "draft")
+    out.set("status", was.get("status") or "draft")
+    out.set("stale_after", was.get("stale_after"))
     settle(out, config)
     return out
 
@@ -573,7 +615,7 @@ def label(status: str, stale: bool, closed: bool = False) -> str:
 def state_of(doc: Doc, config: dict) -> tuple[str, str]:
     """見せるための (状態, 期限)。ファイルの status は信用せず、記録から決める。"""
     status, stale_after = expected_status(doc, config)
-    return (status if status == "deprecated" or status in STATUSES and is_recorded(doc) else "unchecked"), format_time(at) if (at := parse_time(stale_after)) else one_line(str(stale_after or ""))[:40]
+    return (status if status == "deprecated" or status in STATUSES and is_recorded(doc) else "unchecked"), "" if stale_after is None else format_time(at) if (at := parse_time(stale_after)) else one_line(str(stale_after))[:40].strip() or repr(stale_after)[:40]
 
 
 # ---------------------------------------------------------------------------

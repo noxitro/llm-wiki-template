@@ -301,6 +301,10 @@ class Index:
         """壊れていて、ページとして読めないもの。検索には出ない。"""
         return self._read(lambda: [path for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta == "{}" and path not in self.absent])
 
+    def others(self) -> list[str]:
+        """frontmatter か type が無く、ページではないもの。見直しの候補にだけ使う。"""
+        return self._read(lambda: [path for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta == "null" and path not in self.absent])
+
     def query(self, tokens: list[str], limit: int = -1) -> list[tuple[float, str, dict]]:
         """当たったページを、よく当たった順に(点数, パス, 項目)で返す。limit が負なら全部。"""
         return self._read(lambda: self._query(tokens, limit)) if tokens else []

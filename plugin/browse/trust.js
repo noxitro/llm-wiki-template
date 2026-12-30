@@ -16,7 +16,7 @@ function line(found) {
   return {
     stable: ['前提にしてよいページです。', t.user ? [person(t.user), ' の AI が書き、'] : null, checked, 'もう一度確かめ、その記録を根拠に付けました。'],
     draft: ['手がかりに使うページです。', t.user ? [person(t.user), ' の AI が ', dated(t.at), ' に書きました。'] : null, t.own ? '書いた後に、もう一度確かめた記録がまだありません' : 'ほかの人の AI は、まだ確かめていません', verified.length ? `(あと ${t.needed - verified.length} 人)` : null, '。'],
-    stale: ['手がかりに使うページです。', checked, !day(t.until) ? `確かめましたが、書いてある期限「${t.until}」を、日時として読めません。` : t.given ? ['確かめましたが、書いてある期限(', dated(t.until), ')を過ぎました。間違いが見つかったわけではありません。'] : `確かめてから、期限の ${number(t.days)} 日を過ぎました。間違いが見つかったわけではありません。`],
+    stale: ['手がかりに使うページです。', checked, t.malformed ? `確かめましたが、書いてある期限「${t.until}」を、日時として読めません。` : t.given ? ['確かめましたが、書いてある期限(', dated(t.until), ')を過ぎました。間違いが見つかったわけではありません。'] : `確かめてから、期限の ${number(t.days)} 日を過ぎました。間違いが見つかったわけではありません。`],
     unchecked: found.odd ? [`正しいとみなさないでください。status に、この wiki が知らない値「${found.odd}」が書いてあります。`] : ['正しいとみなさないでください。だれが、何を根拠に書いたかの記録がありません。'],
     deprecated: found.successor && found.successor !== found.path ? ['このページは、', pageLink(found.successor), ' にまとめられました。']
       : found.closed ? [ending(found.closed, found.closed.scope ? `scope ${found.closed.scope} ごと、使わないことになりました。` : '使わないことにしたページです。'), '本文は、前のまま残っています。'] : ['このページは、もう使われていません。'],

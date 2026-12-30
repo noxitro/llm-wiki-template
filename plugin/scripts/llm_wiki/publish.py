@@ -17,7 +17,7 @@ from typing import Callable, ContextManager, Iterable
 
 from . import custom, pages
 from .apply import TEXT_OPS, Applier, Outcome, load, text_mark
-from .check import ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, errors
+from .check import BAD_LIMIT, BAD_STATUS, ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
 from .frontmatter import Doc, YamlError, strings_of
 from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
@@ -248,11 +248,11 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
         found = [f for f in errors(check_page(path, text, after.__contains__, config, now)) if not f.message.startswith(X_QUESTION)]
         home = path if path in before else sources.get(path, path)  # 移した先なら、移す前の場所
         if found and home in before:
-            # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、時計のずれた PC が書いた、だれにも直せない日時だけ。
+            # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、移す操作では直せないもの(時計のずれた PC が書いた日時と、ほかの道具や人が書いた status・stale_after)だけ。
             # 「使わない」をやめたときは、やめた後の形で前と比べる(「使わない」ページには、点検しない所がある)
             old, new = load(before, home, soft=True), load(after, path)
             was = pages.reopened(old, config).render() if old and new and pages.closed(old) and not pages.closed(new) else before.read(home) or ""
-            known = {f.message for f in errors(check_page(home, was, before.__contains__, config, now)) if home == path or IN_FUTURE in f.message} if path not in outcome.rewritten else set()
+            known = {f.message for f in errors(check_page(home, was, before.__contains__, config, now)) if home == path or IN_FUTURE in f.message or f.message in (BAD_STATUS, BAD_LIMIT)} if path not in outcome.rewritten else set()
             if old is not None and not strings_of(old.get("tags")):  # 前からタグの無いページは、何をするときも、それだけでは止めない
                 known.add(NO_TAGS)
             found = [f for f in found if f.message not in known]

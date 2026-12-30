@@ -75,7 +75,8 @@ def _source(library: Library, resource: str) -> dict:
     path = path_of_resource(resource)
     if not resource.startswith("/"):
         return {"path": "", "missing": False, "outside": resource}
-    return {"path": short(path), "missing": not library.has(path), **({"page": True} if path in library.pages else {})}
+    there = library.has(path)
+    return {"path": short(path), "missing": not there, **({"page": True} if path in library.pages else {"file": resource[1:]} if there and not is_evidence(path) else {})}
 
 
 def trust(library: Library, found: Page) -> dict:
@@ -93,6 +94,7 @@ def trust(library: Library, found: Page) -> dict:
     return {"user": one_line(text_of(written.get(X_USER))), "with": names(written.get(X_WITH)), "by": one_line(text_of(written.get("by"))), "at": found.meta["updated"],
             "checks": sorted(checks, key=lambda c: c["at"], reverse=True), "own": config["confirm_by"] == "self", "when": one_line(text_of(doc.get(X_RECHECK_WHEN))), "needed": config["min_verifications"], "days": pages.valid_days(doc, config), "until": found.meta["stale_after"],
             # 期限が、確かめた日からの日数ではなく、ファイルに書いてあるものか
+            "malformed": bool(found.meta["stale_after"]) and parse_time(found.meta["stale_after"]) is None,  # ブラウザは、この wiki が読めない形も日時とみなす
             "given": (limit := pages.expected_status(doc, config)[1]) is not None and limit is doc.get("stale_after")}
 
 

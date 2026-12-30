@@ -21,15 +21,16 @@ export const evidenceFacts = found => h('p', { class: 'facts' }, h('span', { cla
 
 const urls = got => got.urls?.map(u => h('p', { class: 'soft' }, h('a', { class: 'outside', link: u }, u, icon('out', '(外のサイト)'))));
 
-/** 記録のファイルではない根拠。外の URL か、場所でない説明。 */
-export const outside = ({ outside: at }) => /^https?:\/\//i.test(at) ? h('a', { class: 'outside', link: at }, at, icon('out', '(外のサイト)')) : h('span', null, at || '場所が書いてありません');
+/** 記録のファイルではない根拠の見せ方。wiki のページ、そのほかのファイル、外の URL、場所でない説明。記録のファイルなら null。 */
+export const elsewhere = ({ path, page, file, outside: at }) => page ? ['この wiki のページ: ', pageLink(path)] : file ? ['この wiki のファイル(ここでは開けません): ', h('code', null, file)]
+  : path ? null : [/^https?:\/\//i.test(at) ? h('a', { class: 'outside', link: at }, at, icon('out', '(外のサイト)')) : at || '場所が書いてありません'];
 
 /** ページの下の一覧。中身は、開いた裏で 1 回にまとめて取り寄せておく。 */
 export function proofs(found, signal) {
   if (!found.sources.length) return { el: h('section', { class: 'proofs' }, h('h2', { id: 'sources', tabindex: -1 }, '根拠'), h('p', null, 'このページには、根拠が 1 つも付いていません。')), ready: null, point() {}, show() {} };
   const all = [...found.sources].sort((a, b) => (a.n || 1e9) - (b.n || 1e9));
   const items = new Map(all.map(s => [s.id, item(s)]));
-  const files = all.filter(s => s.path && !s.page);
+  const files = all.filter(s => !elsewhere(s));
   const ready = evidence(files.map(s => s.path)).then(got => got.forEach((g, i) => items.get(files[i].id).show(g)), error => signal.aborted || files.forEach(s => fill(items.get(s.id).inside, failed(error))));
   const link = p => h('a', { href: pageUrl(p), data: { path: p } }, p.split('/').at(-1));
   return {
@@ -55,10 +56,11 @@ export function proofs(found, signal) {
 function item(s) {
   const facts = h('span', { class: 'proof-facts' });
   const inside = h('div', { class: 'proof-body' }, waiting(3));
-  const el = h('li', null, h('details', null, h('summary', null, h('span', { class: 'proof-number' }, s.n || '–'), h('span', null, titled(s.title || s.outside || wiki.by.get(s.path)?.title || s.id)), facts), inside));
-  if (!s.path || s.page) {
+  const el = h('li', null, h('details', null, h('summary', null, h('span', { class: 'proof-number' }, s.n || '–'), h('span', null, titled(s.title || s.outside || wiki.by.get(s.path)?.title || s.file || s.id)), facts), inside));
+  const other = elsewhere(s);
+  if (other) {
     fill(facts, s.used ? null : h('span', { class: 'trouble' }, '本文で使っていない'));
-    fill(inside, h('p', null, s.page ? ['この wiki のページ: ', pageLink(s.path)] : outside(s)));
+    fill(inside, h('p', null, other));
   }
   return { el, inside, show(got) {
     fill(facts, kind(got), got.at ? ` ${ago(got.at)}` : null, s.used ? null : h('span', { class: 'trouble' }, '本文で使っていない'), got.there ? null : h('span', { class: 'trouble' }, icon('caution'), '見つからない'));

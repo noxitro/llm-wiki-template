@@ -124,12 +124,13 @@ function grow(text) {
 }
 
 function byPlace() {
+  const top = leaves(alive(wiki.rows).filter(r => !r.scope));  // どの scope にも入っていないページ
   // scope が 1 つだけなら、その枝は飛ばして、話題から始める
-  if (!wiki.many) return wiki.scopes.flatMap(({ name }) => folders(alive(wiki.rows).filter(r => r.scope === name), name, true));
+  if (!wiki.many) return wiki.scopes.flatMap(({ name }) => folders(alive(wiki.rows).filter(r => r.scope === name), name, true)).concat(top);
   return wiki.scopes.map(({ name: scope }) => {
     const rows = alive(wiki.rows).filter(r => r.scope === scope);
     return branch(scope, rows.length, () => folders(rows, scope), { key: scope, badge: dot(scope) });
-  });
+  }).concat(top);
 }
 
 /** フォルダの中。下のフォルダを先に、ページを後に。 */

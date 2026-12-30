@@ -99,6 +99,18 @@ class UnattendedTest(GuardCase):
         self.a.env = {}
         self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin="")), "published")
 
+    def test_the_flag_is_remembered(self) -> None:
+        """同じ作業の中では、--unattended を付け忘れても、人の代わりに答えられない。CI という環境変数だけで、人がいる作業を止めない。"""
+        self.a.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": "alice", "email": "alice@users.noreply.github.com", "submit": "auto", "wikis": [self.world.url], "write": "propose"}), encoding="utf-8")
+        self.a.work = "one"
+        reply = self.assertState(self.a.save(evidence(), page(), args=("--unattended",)), "ask")
+        self.assertNotIn("--pick", reply)
+        self.assertIn("--later", reply)
+        told = self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin=page() + "\nend"), "errors")
+        self.assertIn("いま渡した区切りは受け取っていない", told)
+        self.a.work, self.a.env = "two", {"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
+        self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin="")), "published")
+
     def test_picked_up_by_someone_who_is_there(self) -> None:
         """人のいない実行で書きかけた下書きを、人のいる別の作業で直して出した。"""
         self.a.env, self.a.work = ALONE, "one"
