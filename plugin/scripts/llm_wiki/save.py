@@ -21,7 +21,7 @@ from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CON
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
+from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, explained, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
                       refused_hint, settle, why_returned, withdraw)
 from .repo import Busy, GitError, Repo, Tree, Unreadable, is_page
 from .search import similar, used_tags
@@ -838,7 +838,7 @@ def _try(session: Session, view: Tree, change: dict) -> tuple[Tree, Outcome, dic
             raise
         trial, outcome, problems = build(*args, lost=lost, loose=True)
     for op in change["ops"]:  # 文章が変わるかは、当ててみて分かる(タグや日数だけ・切れたリンクだけの直しには、要らない)
-        if op["op"] == "page" and op["base"] is not None and op["path"] in outcome.rewritten and not op["why"]:
+        if explained(op, outcome) and not op["why"]:
             problems.setdefault(op["path"], []).append(Finding(ERROR, short(op["path"]), UNEXPLAINED))
     return trial, outcome, problems
 
@@ -1151,7 +1151,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             out += ["前の文章からの違い:", "", fence("違い", "\n".join([*fields, *diff]) or "(文章は変わらない)"), ""]
             if fields:
                 out += ["項目が変わっている。本文が同じでも、前からある根拠を読んで、新しい項目(とくに説明と確度)が言えるかを見る。", ""]
-        if op["why"]:
+        if explained(op, outcome):
             out += ["直した理由(履歴に残り、公開した後は直せない):", "", fence("直した理由", op["why"]), ""]
         beside(op["path"], doc, rivals)
     for op in change["ops"]:

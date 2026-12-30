@@ -69,6 +69,8 @@ class Outcome:
         # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)。確定のままの延長は入らない
         self.settled: list[str] = []
         self.evidence: list[str] = []
+        # 何かを変えた操作と、その呼び名(操作の種類。頼まれたのと違うことをしたら、したことの方)。コミットの文には、これだけを並べる
+        self.did: list[tuple[str, dict]] = []
         self.conflicts: list[Conflict] = []
         # 送り直しで外した操作(確かめた記録と、見直した印)
         self.dropped: list[dict] = []
@@ -174,23 +176,26 @@ class Applier:
     def run(self) -> Outcome:
         now = self.now
         for op in self.change["ops"]:
-            self.now = self.times.get(op["path"], now)
+            self.now, before = self.times.get(op["path"], now), dict(self.tree.changes)
             try:
                 if op["path"] in self.give_up:
                     raise Conflict("text", op["path"])
                 if any(i in self.lost for i in op.get("needs") or []):
                     raise Conflict("needs", op["path"], self._home(op))
-                getattr(self, "_" + op["op"])(op)
+                did = getattr(self, "_" + op["op"])(op) or op["op"]
             except Conflict as c:
                 c.kind, c.source = op["op"], op["path"]
                 c.done = c.reason == "moved" and bool(op.get("to")) and self._live(op["to"]) == c.target
-                if self.deferred and op["op"] not in TEXT_OPS:
-                    self._leave(op, c)
+                if not self.deferred or op["op"] in TEXT_OPS:
+                    self.outcome.conflicts.append(c)
+                    if self.deferred:
+                        self.outcome.unfit = True
+                        break
                     continue
-                self.outcome.conflicts.append(c)
-                if self.deferred:
-                    self.outcome.unfit = True
-                    break
+                self._leave(op, c)
+                did = "leave"
+            if self.tree.changes != before:
+                self.outcome.did.append((did, op))
         self._tell_asked()
         return self.outcome
 
@@ -558,17 +563,18 @@ class Applier:
             doc.set(X_QUESTION, None)
         self._write(path, doc)
 
-    def _question(self, op: dict) -> None:
-        """決められなかったことを、人に聞くまで、ページに残す。"""
+    def _question(self, op: dict) -> str | None:
+        """決められなかったことを、人に聞くまで、ページに残す。前の質問が残っていれば、見直した印だけを付ける。"""
         doc = self._open(op)
         if (self.change.get("draft") or {}).get("maintain"):  # ふだんの作業では、ページの全部は見ていない
             self._look(op["path"], doc)
         if pages.question_of(doc):
             self.outcome.notes.append(f"{short(op['path'])}: 答えの出ていない質問が、もう残っているので、上書きしていない")
             self._write(op["path"], doc)
-            return
+            return "seen"
         doc.set(X_QUESTION, {"text": op["text"], "at": format_time(self.saved_at), X_USER: self.change["user"]})
         self._write(op["path"], doc)
+        return None
 
     def _close(self, op: dict) -> None:
         """「使わない」にする。本文・根拠・確かめた記録・人への質問は、そのまま残す。"""

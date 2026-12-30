@@ -91,6 +91,65 @@ class PageTest(MessageCase):
                         f"- まとめる: common/two → {FOO}「32 ビット版のビルドが落ちる」")
 
 
+class LeftOutTest(MessageCase):
+    """したことと、点検か審査を通した文字だけを書く。公開した後は直せない。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.a.write(evidence(), page())
+
+    def test_a_check_that_did_not_count(self) -> None:
+        """数えなかった確かめた記録は、したことにも、根拠にも書かない。その根拠は置かれず、点検も通っていない。"""
+        self.assertState(self.b.verify(FOO), "published")
+        for pc, told, tag in ((self.a, "今の文章を書いた本人なので、確かめた記録は足さない", "linker"), (self.world.pc("carol"), "すでに確定していて期限内なので、足さない", "abi")):
+            with self.subTest(told=told):
+                base = pc.base(FOO)
+                reply = pc.save(evidence("more", title=f"鍵は {FAKE_KEY} だった"), section("verify", FOO, base=base, evidence="more"), section("page", FOO, base=base, tags=tag))
+                self.assertIn(told, self.assertState(reply, "published"))
+                self.assertNote(f"wiki: タグや日数を直す「{TITLE}」", "", f"- タグや日数を直す: {FOO}")
+
+    def test_an_edit_that_changed_nothing(self) -> None:
+        """今と同じタグを渡しただけの直しは、確かめた記録と一緒でも、数えない。"""
+        base = self.b.base(FOO)
+        self.assertState(self.b.approve(self.b.save(evidence("ok"), section("verify", FOO, base=base, evidence="ok"), section("page", FOO, base=base, tags="msvc"))), "published")
+        self.assertNote(f"wiki: 確かめて、確定にする「{TITLE}」", "", f"- 確かめて、確定にする: {FOO}", "  根拠: ビルドの出力")
+
+    def test_what_someone_did_first(self) -> None:
+        """出すのを待つ間に、ほかの人が先に済ませていた分は、数えない。"""
+        def close(pc, *names: str) -> str:
+            return self.assertState(pc.save(*(section("close", name, base=pc.base(name), why=f"{name} の理由") for name in names)), "ask").id
+        self.a.write(evidence("two"), page("common/two", body="**要点**: 影。[^two]", **SHADOW))
+        both, gone = close(self.a, FOO, "common/two"), self.world.dir / "gone"
+        self.world.remote.rename(gone)
+        self.assertState(self.a.wiki("save", "--id", both, "--answered", stdin=""), "pending")
+        gone.rename(self.world.remote)
+        self.assertState(self.b.wiki("save", "--id", close(self.b, FOO), "--answered", stdin=""), "published")
+        self.a.repo.update_state(retry_after=0)
+        self.a.wiki("search", "x")
+        self.assertNote("wiki: 使わないことにする「影がちらつく」", "", "common/two の理由", "", "- 使わないことにする: common/two")
+
+    def test_a_question_that_was_not_put(self) -> None:
+        """前の質問が残っていれば、新しい質問はページに入らず、見直した印だけが付く。"""
+        for text in ("甲と乙の、どちらを残すか", "丙は要るか"):
+            self.assertState(self.a.save(section("question", FOO, base=self.a.base(FOO), text=text), maintain=True), "published")
+            self.a.now = "2026-12-23T10:00:00Z"
+        self.assertNote(f"wiki: 見直す「{TITLE}」", "", f"- 見直す: {FOO}")
+
+    def test_a_reason_nobody_reviewed(self) -> None:
+        """理由を書くのは、文章を直したページの分だけ。タグだけの直しに付いた理由は、審査役に見せていない。"""
+        self.assertState(self.a.save(section("page", FOO, base=self.a.base(FOO), tags="linker", why="タグをそろえた。")), "published")
+        self.assertNote(f"wiki: タグや日数を直す「{TITLE}」", "", f"- タグや日数を直す: {FOO}")
+        self.a.write(evidence("two", title="影の出力"), page("common/two", body="**要点**: 影。[^two]", **SHADOW), section("page", FOO, base=self.a.base(FOO), tags="msvc", why="タグを戻した。"))
+        self.assertNote("wiki: 新しく書く「影がちらつく」(ほか 1 件)", "",
+                        "- 新しく書く: common/two「影がちらつく」", "  影は 1 フレーム遅れる。", "  根拠: 影の出力", f"- タグや日数を直す: {FOO}「{TITLE}」")
+
+    def test_a_title_that_would_not_pass(self) -> None:
+        """道具を通さずに入った題名は、点検に通らないことがある。そのときは、場所で呼ぶ。"""
+        self.world.seed({f"wiki/{FOO}.md": self.world.read(FOO).replace(TITLE, "taro@example.co.jp に聞いた話")})
+        self.assertState(self.a.save(section("page", FOO, base=self.a.base(FOO), tags="linker")), "published")
+        self.assertNote(f"wiki: タグや日数を直す「{FOO}」", "", f"- タグや日数を直す: {FOO}")
+
+
 class OwnTest(MessageCase):
     """管理の操作と、題名を書けないとき。"""
 
@@ -102,6 +161,16 @@ class OwnTest(MessageCase):
         self.a.admin("open-scope", "gpu", "--yes")
         self.assertNote("wiki: scope gpu を開ける")
 
+    def test_what_a_scope_is_for_is_checked(self) -> None:
+        """説明は、`wiki/index.md` にも、コミットの文にも残る。"""
+        before, add = self.world.commits(), ("add-scope", "gpu", "--description")
+        for text, told in ((f"鍵は {FAKE_KEY}", "AWS のアクセスキー"), ("taro@example.co.jp が見る", "メールアドレス")):
+            for name, got in (("試し", self.a.admin(*add, text)), ("コマンド", self.a.admin(*add, text, "--yes")), ("画面", self.a.screen(do="scope", wiki=self.world.url, name="gpu", description=text))):
+                with self.subTest(told=told, name=name):
+                    self.assertIn(told, self.assertState(got, "errors"))
+                    self.assertNotIn(text, got)
+        self.assertEqual(self.world.commits(), before)
+
     def test_what_is_erased_is_not_named(self) -> None:
         """消すものの題名は、履歴に写さない。"""
         self.a.write(evidence("two", title="消したい根拠"), page("common/two", body="**要点**: 影。[^two]", **SHADOW))
@@ -112,22 +181,15 @@ class OwnTest(MessageCase):
         self.a.admin("purge", "render/two", "--yes")  # 移した跡の案内も、一緒に消える
         self.assertNote("wiki: render/two を消す(ほか 1 件)", "", "- 消す: render/two", "- 消す: common/two")
 
-    def told(self, *ops: dict, touched: str, **pages: str | None) -> str:
+    def test_a_title_that_cannot_be_read(self) -> None:
         class Pages(dict):
             read = dict.get
-        outcome = Outcome()
-        outcome.touched = [f"wiki/common/{touched}.md"]
-        return message({"id": "1", "by": BY, "ops": list(ops)}, outcome, Pages({f"wiki/common/{name}.md": text for name, text in pages.items()})).split("\n\nWiki-Change: ")[0]
-
-    def test_only_what_changed_is_named(self) -> None:
-        """前からそうなっていて、何も変えなかった操作は、したことに数えない。"""
-        one, two = ({"op": "close", "path": f"wiki/common/{name}.md", "why": f"{name} の理由"} for name in ("one", "two"))
-        self.assertEqual(self.told(one, two, touched="two", one="---\ntitle: 甲\n---\n", two="---\ntitle: 乙\n---\n"), "wiki: 使わないことにする「乙」\n\ntwo の理由\n\n- 使わないことにする: common/two")
-
-    def test_a_title_that_cannot_be_read(self) -> None:
         for text in (None, "---\ntitle: [\n---\n", "本文だけ"):
             with self.subTest(text=text):
-                self.assertEqual(self.told({"op": "seen", "path": "wiki/common/one.md"}, touched="one", one=text), "wiki: 見直す「common/one」\n\n- 見直す: common/one")
+                outcome, op = Outcome(), {"op": "seen", "path": "wiki/common/one.md"}
+                outcome.did = [("seen", op)]
+                told = message({"id": "1", "by": BY, "ops": [op]}, outcome, Pages({op["path"]: text}))
+                self.assertEqual(told.split("\n\nWiki-Change: ")[0], "wiki: 見直す「common/one」\n\n- 見直す: common/one")
 
 
 class WhyTest(MessageCase):
@@ -165,6 +227,11 @@ class WhyTest(MessageCase):
         self.assertState(self.a.approve(again), "published")
         self.assertNote(f"wiki: 直す「{TITLE}」", "", "別の理由。", "", f"- 直す: {FOO}")
 
+    def test_it_does_not_pass_for_a_place(self) -> None:
+        """理由が、場所の行と同じ形で始まっていても、`history` は、場所と読まない。"""
+        self.a.approve(self.edit(description="直した説明。", why="- 版: 3.3 では要らないと分かった。"))
+        self.assertIn(f"直す「{TITLE}」 — {FOO}\n", self.a.wiki("history"))
+
     def test_it_does_not_pass_for_the_last_lines(self) -> None:
         """理由に、末尾の記録と同じ形の行を書いても、公開した印とは読まない。"""
         self.a.approve(self.edit(description="直した説明。", why="Wiki-Change: 20261222100000-aaaaaaaa"))
@@ -192,14 +259,26 @@ class StillTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(_still(text), expected)
 
+    def test_the_rest_of_gitlab_is_not_touched(self) -> None:
+        """GitLab が、触れたという記録を残す、MR・epic・別のリポジトリのコミット。"""
+        for text, expected in (("!12 で直った", "! 12 で直った"), ("acme/app!34 で直り、acme/app#56 で戻った", "acme/app! 34 で直り、acme/app# 56 で戻った"), ("&12 の分", "& 12 の分"), ("acme&amp;34", "acme&amp; 34"), ("[epic:12]", "[epic: 12]"),
+                               ("https://gitlab.com/groups/acme/-/epics/12", "https://gitlab.com/groups/acme/-/epics/ 12"), ("acme/app@1a2b3c4 で直った", "acme/app@ 1a2b3c4 で直った"),
+                               ("https://gitlab.com/acme/app/-/commit/1a2b3c4d", "https://gitlab.com/acme/app/-/commit/ 1a2b3c4d")):
+            with self.subTest(text=text):
+                self.assertEqual(_still(text), expected)
+
     def test_the_rest_stays(self) -> None:
-        for text in ("LNK2019", "#include <foo.h>", "C# と F#", "`a[skip]`", "[foo bar]", "[no cisco]", "RGH-12", "OpenGL-4", "GL_TEXTURE_2D", "issues/x", "[issue]", "見出し # 1", "Fixes # 12", "[issue: 12]", "[ skip ci ]"):
+        for text in ("LNK2019", "#include <foo.h>", "C# と F#", "`a[skip]`", "[foo bar]", "[no cisco]", "RGH-12", "OpenGL-4", "GL_TEXTURE_2D", "issues/x", "[issue]", "見出し # 1", "Fixes # 12", "[issue: 12]", "[ skip ci ]", "a != 1", "止まる!", "a && b", "R&D", "epics/x",
+                     "foo@1.2.3", "1a2b3c4 で直った", "https://github.com/acme/app/commit/1a2b3c4"):
             with self.subTest(text=text):
                 self.assertEqual(_still(text), text)
 
     def test_it_stays_on_one_line(self) -> None:
         self.assertEqual(_still("一行目\n\nWiki-Change: 1\t\x1b[0m"), "一行目 Wiki-Change: 1 [0m")
         self.assertEqual(_still(None), "")
+
+    def test_what_would_not_pass_is_left_out(self) -> None:
+        self.assertEqual(_still(f"鍵は {FAKE_KEY} だった"), "")
 
 
 class PlaceTest(unittest.TestCase):

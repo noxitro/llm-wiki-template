@@ -183,13 +183,26 @@ def scope_there(repo: Repo, tree: Tree, name: str) -> str:
     return f"scope {name} は、もうある{'(使わないことにしてある。また使うなら `open-scope`)' if name in closed(tree) else ''}{unsent(repo, path)}"
 
 
+def _refuse_leaks(what: str, text: str) -> None:
+    """wiki を読める人全員に見える 1 行に、鍵や個人の情報らしいものがあれば止める。"""
+    if found := ["目に見えない文字"] if HIDDEN_RE.search(text) else [f.message for f in (*check_local(what, [text], ""), *check_text(what, text, hint=True))]:
+        raise WikiError(f"{what}に、書けないものがある: {'、'.join(found)}", state="errors")
+
+
+def scope_about(description: str) -> str:
+    """scope の説明を、書いてよい 1 行にする。`wiki/index.md` と履歴に残る。"""
+    text = " ".join(description.split())
+    if pages.SHUT in text:  # 閉じた scope の印と区別できなくなる
+        raise WikiError(f"説明に `{pages.SHUT}` は書けない", state="errors")
+    _refuse_leaks("説明", text)
+    return text
+
+
 def add_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str, description: str) -> str:
     there = scope_there(repo, tree, name)
     if there:
         return there
-    if pages.SHUT in description:  # 閉じた scope の印と区別できなくなる
-        raise WikiError(f"説明に `{pages.SHUT}` は書けない", state="errors")
-    return publish_own(repo, person, notes, {"op": "scope", "path": f"{BUNDLE}/{name}/.gitkeep", "name": name, "description": " ".join(description.split()), "needs": layers_of(tree).get(HOME_PAGE, [])})
+    return publish_own(repo, person, notes, {"op": "scope", "path": f"{BUNDLE}/{name}/.gitkeep", "name": name, "description": scope_about(description), "needs": layers_of(tree).get(HOME_PAGE, [])})
 
 
 def mark_there(tree: Tree, name: str, why: str | None) -> str:
@@ -206,8 +219,7 @@ def mark_there(tree: Tree, name: str, why: str | None) -> str:
         return "" if shut else f"scope {name} は、閉じていない"
     if not why or len(why) > WHY_MAX:
         raise WikiError(f"理由は、1〜{WHY_MAX} 文字の 1 行で書く(今は {len(why)} 文字)", state="errors")
-    if HIDDEN_RE.search(why) or (found := [*check_local("理由", [why], ""), *check_text("理由", why, hint=True)]):
-        raise WikiError(f"理由に、書けないものがある: {'、'.join(f.message for f in found) if not HIDDEN_RE.search(why) else '目に見えない文字'}", state="errors")
+    _refuse_leaks("理由", why)
     return f"scope {name} は、もう閉じてある(理由: {shut['closed_why']})。理由を変えるなら、`open-scope` の後に、もう一度閉じる" if shut else ""
 
 
