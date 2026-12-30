@@ -32,6 +32,11 @@ from llm_wiki.repo import GitError, Repo, Tree  # noqa: E402
 for name in ("CI", "CLAUDE_CODE_SESSION_ATTENDED"):
     os.environ.pop(name, None)
 
+# テストの git だけ、たまに動く片付け(gc)の確かめと、ディスクに書き終わるのを待つのを省く(どちらも、テストの大きさでは何も起きないのに、
+# fetch と push のたびに時間がかかる)。push を受ける側の git には環境変数が渡らないので、World.make_remote がリモートの設定にも書く
+QUICK = {"gc.auto": "0", "maintenance.auto": "false", "receive.autogc": "false", "core.fsync": "none"}
+os.environ.update({"GIT_CONFIG_COUNT": str(len(QUICK)), **{f"GIT_CONFIG_KEY_{i}": k for i, k in enumerate(QUICK)}, **{f"GIT_CONFIG_VALUE_{i}": v for i, v in enumerate(QUICK.values())}})
+
 NOW = "2026-12-22T10:00:00Z"
 MARK = "7c2e90b4"
 BY = "claude-code/claude-opus-5-6"
@@ -244,19 +249,24 @@ class World:
     # 最初の中身が入ったリモート。1 回だけ作り、テストごとに写して使う
     _seeded: Path | None = None
 
-    def __init__(self) -> None:
+    def __init__(self, started: bool = False) -> None:
+        """started: この後すぐに start を呼ぶ。"""
         self.dir = Path(tempfile.mkdtemp(prefix="llm-wiki-test-"))
         self.remote = self.dir / "team-wiki.git"
         self.url = self.remote.as_uri()
         self.pcs: list[Pc] = []
-        self.make_remote()
+        if not (started and World._seeded):  # start が、写しを置く
+            self.make_remote()
 
     def make_remote(self) -> None:
         """空のリポジトリを作る。もうあれば、消して、同じ URL に作り直す。"""
         self._drop()
         git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.dir)
-        git("config", "uploadpack.allowFilter", "true", cwd=self.remote)
-        git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=self.remote)
+        # 設定は、git を何度も起動せずに、ファイルにまとめて書く
+        with (self.remote / "config").open("a", encoding="utf-8", newline="\n") as f:
+            for name, value in {"uploadpack.allowFilter": "true", "uploadpack.allowAnySHA1InWant": "true", **QUICK}.items():
+                part, _, key = name.partition(".")
+                f.write(f"[{part}]\n\t{key} = {value}\n")
 
     def _drop(self) -> None:
         """リモートと、seed が使う写しを消す(残すと、seed の側が、履歴が書き直されたと見て止まる)。"""
@@ -377,7 +387,7 @@ class WikiTest(unittest.TestCase):
     started = True
 
     def setUp(self) -> None:
-        self.world = World()
+        self.world = World(self.started)
         self.addCleanup(self.world.close)
         self.config = plain(load_config())
         self.now = parse_time(NOW)
