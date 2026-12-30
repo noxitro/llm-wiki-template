@@ -183,12 +183,14 @@ class StillTest(unittest.TestCase):
 
     def test_issues_are_not_touched(self) -> None:
         for text, expected in (("Fixes #12", "Fixes # 12"), ("closes: acme/app#12", "closes: acme/app# 12"), ("gh-12 を直した", "gh- 12 を直した"), ("https://github.com/acme/app/issues/12", "https://github.com/acme/app/issues/ 12"),
-                               ("https://github.com/acme/app/pull/3 の話", "https://github.com/acme/app/pull/ 3 の話"), ("https://gitlab.com/acme/app/-/merge_requests/4", "https://gitlab.com/acme/app/-/merge_requests/ 4")):
+                               ("https://github.com/acme/app/pull/3 の話", "https://github.com/acme/app/pull/ 3 の話"), ("https://gitlab.com/acme/app/-/merge_requests/4", "https://gitlab.com/acme/app/-/merge_requests/ 4"),
+                               ("Fixes GL-12", "Fixes GL- 12"), ("Closes [issue:12]", "Closes [issue: 12]"), ("Closes [issue:acme/app/12]", "Closes [issue: acme/app/12]"), ("Resolves [work_item:12]", "Resolves [work_item: 12]"),
+                               ("https://gitlab.com/acme/app/-/work_items/12", "https://gitlab.com/acme/app/-/work_items/ 12"), ("https://gitlab.com/acme/app/-/issues/incident/12", "https://gitlab.com/acme/app/-/issues/incident/ 12")):
             with self.subTest(text=text):
                 self.assertEqual(_still(text), expected)
 
     def test_the_rest_stays(self) -> None:
-        for text in ("LNK2019", "#include <foo.h>", "C# と F#", "`a[skip]`", "[foo bar]", "[no cisco]", "RGH-12", "issues/x", "見出し # 1"):
+        for text in ("LNK2019", "#include <foo.h>", "C# と F#", "`a[skip]`", "[foo bar]", "[no cisco]", "RGH-12", "OpenGL-4", "GL_TEXTURE_2D", "issues/x", "[issue]", "見出し # 1", "Fixes # 12", "[issue: 12]", "[ skip ci ]"):
             with self.subTest(text=text):
                 self.assertEqual(_still(text), text)
 
