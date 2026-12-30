@@ -519,7 +519,7 @@ class Builder:
 
 # 候補に添える、迷った所の長さ
 UNSURE_MAX = 500
-CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。"
+CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。質問は、その画面だけを読めば答えられるように書く。"
 LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
 HAND_BACK = "裏で書いている `wiki-write` なら、聞かずに、この返事の全部を、頼んだ側に返して終わる。この質問への人の答えが届いたら(もう渡されていれば、返さずに)、下のとおりに続ける。"
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
@@ -749,7 +749,7 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
         return Reply("ask", [
             HAND_BACK, "",
             f"「使わない」にするページは、人に選んでもらう。{CHOOSE}",
-            "質問: 「次のページを「使わない」にしてよいですか?」選択肢は「使わない」と「そのまま残す」。題名と理由を添える(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える):",
+            "質問の文: 「下記のページを「使わない」にしてよいですか?」その下に、行を分けて、題名と理由を書く。選択肢は「使わない」と「そのまま残す」(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える):",
             *(f"- {short(op['path'])}: {one_line(titles[op['path']])} — {op['why']}" for op in closing), "", *doubt,
             f"- 「使わない」が選ばれたら: `save --id {draft.id} --answered`(迷った所の答えで直す区切りがあれば、一緒に渡す)",
             f"- 「そのまま残す」なら: `remove close <パス>` を、`save --id {draft.id} --answered` で渡す{only}",
@@ -760,11 +760,10 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
             f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}", "", *doubt,
             f"- 答えをもらったら: 答えに合わせて直した区切りを、`save --id {draft.id} --answered` で渡す(直す所が無ければ、何も渡さずに動かす)",
             f"- 要らないと言われたら: `discard {draft.id}`", cannot, how, *_written(draft)], draft)
-    one = len(new) == 1
     return Reply("ask", [
         HAND_BACK, "",
         f"この新しいページは、人に選んでもらってから書く。{CHOOSE}",
-        f"質問: 「{'この知見' if one else 'これらの知見'}を wiki に新しく書きますか?」" + ("選択肢は「書く」と「書かない」。題名と説明を添える:" if one else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢の数に上限があれば、質問を分ける):"),
+        "質問の文: 「下記の知見を wiki に新しく書きますか?」" + ("その下に、行を分けて、題名と説明を書く。選択肢は「書く」と「書かない」:" if len(new) == 1 else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢に説明を付けられないツールなら、質問の文の下に、題名と説明を並べる。選択肢の数に上限があれば、質問を分ける):"),
         *(f"- {short(op['path'])}: {op['fields']['title']} — {op['fields']['description']}" for op in new), "", *doubt,
         "- 中身に迷う所があれば(決まりの「迷ったとき」)、別の質問として一緒に聞く。答えで変わる所は、下の `--pick` のコマンドに、直した区切りを付けて渡す(パスが変わるなら、新しいパスを選ぶ)",
         f"- 選ばれたら: `save --id {draft.id} --pick <選ばれたパス> ...`(選ばれなかった分は取り消される)",

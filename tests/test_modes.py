@@ -67,6 +67,7 @@ class DoubtTest(ProposeCase):
         self.assertIn("足すか分けるか", self.a.wiki("status"))
         for reply in (self.a.save_again(one.id), self.a.save(change, draft=half.id), self.a.save(page(base=base, confidence="○", body=None), draft=wrong.id)):
             self.assertIn("足すか分けるか", self.assertState(reply, "ask"))
+            self.assertIn("その画面だけを読めば答えられるように書く", reply)
             self.assertNotIn("新しく書きますか", reply)
         self.assertNotIn("迷っている直し", self.world.read("common/build/foo"))
         self.assertState(self.a.approve(self.assertState(self.a.wiki("save", "--id", one.id, "--answered", stdin=""), "review")), "published")
@@ -162,7 +163,7 @@ class DoubtTest(ProposeCase):
 class WriteTest(ProposeCase):
     def test_new_pages_are_chosen_first(self) -> None:
         reply = self.assertState(self.a.save(evidence(), page(), *TWO), "ask")
-        for text in ("これらの知見を wiki に新しく書きますか?", "foo のリンクが止まる — foo には", "影がちらつく", f"--id {reply.id} --pick", "--later"):
+        for text in ("下記の知見を wiki に新しく書きますか?", "foo のリンクが止まる — foo には", "影がちらつく", f"--id {reply.id} --pick", "--later"):
             self.assertIn(text, reply)
         self.assertEqual(self.world.files().count("wiki/common/two.md"), 0)
         picked = self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", "common/two", stdin=""), "review")
@@ -170,6 +171,16 @@ class WriteTest(ProposeCase):
         self.assertIn("wiki/common/two.md", self.world.files())
         self.assertNotIn("wiki/common/build/foo.md", self.world.files())
         self.assertFalse([f for f in self.world.files() if "/log-" in f])  # 選ばれなかった分の根拠も出さない
+
+    def test_the_question_says_where_to_read(self) -> None:
+        """題名と説明を質問の画面の中に書かせ、会話の文章を読むのかと、人を迷わせない。"""
+        one = self.assertState(self.a.save(evidence(), page()), "ask")
+        self.assertIn("「下記の知見を wiki に新しく書きますか?」その下に、行を分けて、題名と説明を書く", one)
+        two = self.assertState(self.a.save(*TWO, draft=one.id), "ask")
+        self.assertIn("選択肢に説明を付けられないツールなら、質問の文の下に、題名と説明を並べる", two)
+        for reply in (one, two):
+            self.assertIn("その画面だけを読めば答えられるように書く", reply)
+            self.assertNotRegex(reply, "(この|これらの)知見")
 
     def test_a_fix_after_the_choice_does_not_ask_again(self) -> None:
         reply = self.a.save(evidence(), page())
@@ -281,7 +292,7 @@ class WriteTest(ProposeCase):
         reply = self.a.save(evidence(), page())
         self.a.wiki("save", "--id", reply.id, "--pick", "common/build/foo", stdin="")
         again = self.assertState(self.a.save(*TWO, draft=reply.id), "ask")
-        self.assertIn("この知見を wiki に", again)  # 選んだ分は、もう聞かない
+        self.assertIn("下記の知見を wiki に", again)  # 選んだ分は、もう聞かない
         self.assertNotIn("foo のリンクが止まる", again)
         self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", stdin="")), "published")
         self.assertIn("wiki/common/build/foo.md", self.world.files())  # 前に選んだ分は残る
