@@ -168,6 +168,7 @@ class CloseTest(Case):
         before = self.world.doc(FOO)
         asked = self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY)), "ask")
         self.assertIn(WHY, asked)
+        self.assertIn("「下記のページを「使わない」にしてよいですか?」その下に、行を分けて、題名と理由を書く", asked)
         self.assertEqual(self.world.doc(FOO).get("status"), "stable")
         # 何も答えずに動かし直しても、また聞くだけ
         self.assertState(self.a.save_again(asked.id), "ask")
