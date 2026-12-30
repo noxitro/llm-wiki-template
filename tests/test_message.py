@@ -263,13 +263,14 @@ class StillTest(unittest.TestCase):
         """GitLab が、触れたという記録を残す、MR・epic・別のリポジトリのコミット。"""
         for text, expected in (("!12 で直った", "! 12 で直った"), ("acme/app!34 で直り、acme/app#56 で戻った", "acme/app! 34 で直り、acme/app# 56 で戻った"), ("&12 の分", "& 12 の分"), ("acme&amp;34", "acme&amp; 34"), ("[epic:12]", "[epic: 12]"),
                                ("https://gitlab.com/groups/acme/-/epics/12", "https://gitlab.com/groups/acme/-/epics/ 12"), ("acme/app@1a2b3c4 で直った", "acme/app@ 1a2b3c4 で直った"),
-                               ("https://gitlab.com/acme/app/-/commit/1a2b3c4d", "https://gitlab.com/acme/app/-/commit/ 1a2b3c4d")):
+                               ("https://gitlab.com/acme/app/-/commit/1a2b3c4d", "https://gitlab.com/acme/app/-/commit/ 1a2b3c4d"), ("https://git.example.com/acme/app/commit/1a2b3c4dの直し", "https://git.example.com/acme/app/commit/ 1a2b3c4dの直し"),
+                               (f"acme/app@{'1a2b3c4d' * 8}", f"acme/app@ {'1a2b3c4d' * 8}")):
             with self.subTest(text=text):
                 self.assertEqual(_still(text), expected)
 
     def test_the_rest_stays(self) -> None:
         for text in ("LNK2019", "#include <foo.h>", "C# と F#", "`a[skip]`", "[foo bar]", "[no cisco]", "RGH-12", "OpenGL-4", "GL_TEXTURE_2D", "issues/x", "[issue]", "見出し # 1", "Fixes # 12", "[issue: 12]", "[ skip ci ]", "a != 1", "止まる!", "a && b", "R&D", "epics/x",
-                     "foo@1.2.3", "1a2b3c4 で直った", "https://github.com/acme/app/commit/1a2b3c4"):
+                     "foo@1.2.3", "@decade-ui", "1a2b3c4 で直った", "https://github.com/acme/app/commit/1a2b3c4"):
             with self.subTest(text=text):
                 self.assertEqual(_still(text), text)
 

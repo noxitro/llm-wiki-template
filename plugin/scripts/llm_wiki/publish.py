@@ -320,7 +320,7 @@ _ACTS = (
     # `Fixes #12` や `Closes GL-12` で issue を閉じる。別のリポジトリの issue にも、触れたという記録を残す。GitLab は、MR(`!12`)・epic(`&12`)・別のリポジトリのコミットにも残す
     (re.compile(r"(#|!|&(?:amp;)?|\bG[HL]-|/(?:issues(?:/incident)?|work_items|pull|merge_requests|epics)/)(?=\d)", re.ASCII | re.IGNORECASE), r"\1 "),
     (re.compile(r"(\[(?:issue|work_item|epic):)(?=\S)", re.ASCII | re.IGNORECASE), r"\1 "),
-    (re.compile(r"(@|/-/commit/)(?=[0-9a-f]{7,40}\b)", re.ASCII | re.IGNORECASE), r"\1 "),
+    (re.compile(r"(@|https?://(?!github\.com/)\S+?/commit/)(?=[0-9a-f]{7,64}\b)", re.ASCII | re.IGNORECASE), r"\1 "),
 )
 
 
