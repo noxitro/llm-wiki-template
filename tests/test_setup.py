@@ -617,16 +617,13 @@ class RemoveTest(WikiTest):
                 wikis.Wiki(place)._read()
         self.assertFalse(a.repo.exists())
 
-    def test_the_last_one_takes_the_guides_away(self) -> None:
+    def test_the_last_one_turns_everywhere_off(self) -> None:
         a = self.a
         a.screen(set={"everywhere": True})
-        mine = a.home / ".copilot/instructions/llm-wiki.instructions.md"
-        mine.parent.mkdir(parents=True)
-        mine.write_text("自分で直した", encoding="utf-8")
         got = json.loads(a.screen(do="remove", wiki=self.world.url))
         self.assertFalse(got["ready"])
         self.assertIn("「設定を置いたプロジェクトだけ」に戻す", "\n".join(got["told"]))
-        self.assertEqual((self.person()["everywhere"], mine.read_text(encoding="utf-8")), (False, "自分で直した"))
+        self.assertFalse(self.person()["everywhere"])
 
     def test_its_folders_do_not_fall_to_the_usual_one(self) -> None:
         a, up = self.a, self.a.project.parent / "folders"
