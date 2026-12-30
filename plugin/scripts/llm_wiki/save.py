@@ -163,7 +163,7 @@ def waiting_drafts(repo: Repo, older_than: float = 0) -> list[dict]:
             data = read_json(path)
         except WikiError:
             continue
-        if isinstance(data, dict) and time.time() - float(data.get("updated") or 0) >= older_than:
+        if isinstance(data, dict) and (not older_than or time.time() - float(data.get("updated") or 0) >= older_than):  # 時計が戻ると、書いたばかりのものが「先の日時」になる
             out.append(data)
     return out
 
@@ -766,7 +766,8 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
     return Reply("ask", [
         HAND_BACK, "",
         f"この新しいページは、人に選んでもらってから書く。{CHOOSE}",
-        "質問の文: 「下記の知見を wiki に新しく書きますか?」" + ("その下に、行を分けて、題名と説明を書く。選択肢は「書く」と「書かない」:" if len(new) == 1 else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢に説明を付けられないツールなら、質問の文の下に、題名と説明を並べる。選択肢の数に上限があれば、質問を分ける):"),
+        "質問の文: 「下記の知見を wiki に新しく書きますか?」" + ("その下に、行を分けて、題名と説明を書く。選択肢は「書く」と「書かない」。" if len(new) == 1 else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢に説明を付けられないツールなら、質問の文の下に、題名と説明を並べる。選択肢の数に上限があれば、質問を分ける)。"),
+        "題名と説明は、次の文のまま出す。言い換えたり縮めたりせず、「〜を書く」のような中身の予告にも替えない:",
         *(f"- {short(op['path'])}: {op['fields']['title']} — {op['fields']['description']}" for op in new), "", *doubt,
         "- 中身に迷う所があれば(決まりの「迷ったとき」)、別の質問として一緒に聞く。答えで変わる所は、下の `--pick` のコマンドに、直した区切りを付けて渡す(パスが変わるなら、新しいパスを選ぶ)",
         f"- 選ばれたら: `save --id {draft.id} --pick <選ばれたパス> ...`(選ばれなかった分は取り消される)",
