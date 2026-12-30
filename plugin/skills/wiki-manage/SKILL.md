@@ -1,6 +1,6 @@
 ---
 name: wiki-manage
-description: 「wiki を使えるようにして」「wiki をセットアップして」「wiki の設定を開いて」「wiki の設定を変えて」「このプロジェクトで wiki を使えるようにして」「このフォルダでは別の wiki を使って」「wiki を外して」「書き直された wiki の履歴に合わせて」「wiki のアイコンを置いて」「wiki のアイコンを消して」「wiki の案内を置き直して」「scope を足して」「wiki の確定の条件を変えて」「wiki に書くこと・書かないことを決めて」「wiki の根拠を消して」「この scope はもう使わない」「この scope をまた使えるようにして」と頼まれたときだけ使う。LLM Wiki の設定の画面を開く。画面でできない管理の操作もする。
+description: 「wiki を使えるようにして」「wiki をセットアップして」「wiki の設定を開いて」「wiki の設定を変えて」「このプロジェクトで wiki を使えるようにして」「このフォルダでは別の wiki を使って」「wiki を外して」「書き直された wiki の履歴に合わせて」「wiki のアイコンを置いて」「wiki のアイコンを消して」「scope を足して」「wiki の確定の条件を変えて」「wiki に書くこと・書かないことを決めて」「wiki の根拠を消して」「この scope はもう使わない」「この scope をまた使えるようにして」と頼まれたときだけ使う。LLM Wiki の設定の画面を開く。画面でできない管理の操作もする。
 allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *)
 ---
 
@@ -10,13 +10,13 @@ LLM Wiki の設定の画面を開く。使い始めるときも、設定を変�
 
 ## 画面を開く
 
-次のことは、どれも画面でできる: 使い始める(PC ごとに 1 回)、wiki を足す・外す、空のリポジトリに最初の中身を入れる、scope を足す、確定の条件を選ぶ、書くこと・書かないことの方針を決める、書き方・使う所・公開の仕方を変える、フォルダごとに変える、プロジェクトで使えるようにする、PC 全体で使うための案内を新しくする、アイコンを置く・消す。`main` の履歴が書き直された wiki を、新しい履歴に合わせるのも、画面でだけできる(人が、何が無くなるかを見て決める。コマンドは無いので、AI は代わりに行わない)。
+次のことは、どれも画面でできる: 使い始める(PC ごとに 1 回)、wiki を足す・外す、空のリポジトリに最初の中身を入れる、scope を足す、確定の条件を選ぶ、書くこと・書かないことの方針を決める、書き方・使う所・公開の仕方を変える、フォルダごとに変える、プロジェクトで使えるようにする、アイコンを置く・消す。`main` の履歴が書き直された wiki を、新しい履歴に合わせるのも、画面でだけできる(人が、何が無くなるかを見て決める。コマンドは無いので、AI は代わりに行わない)。
 
 1. プロジェクトのフォルダで `<wiki> settings` を 1 回だけ動かす。いつものブラウザに画面が開く。canvas で開くよう頼まれたか、ブラウザを開けず、`llm-wiki-settings` の canvas があれば、代わりにそれを開く。
 2. 画面のどこを使うかを、1 行で伝えて終わる。聞き取りや、代わりの入力はしない。返事に URL が出たら、人にそのまま見せる(開けるのは 1 回だけなので、自分では開かない)。
 3. 次からは `/wiki-settings` と打てば、AI を使わずに開けることも伝える(Copilot CLI では、先に `/settings experimental on` を 1 回打っておく)。
 
-プロジェクトで使えるようにした後の 3 つのファイル(`.llm-wiki.json`・`.claude/rules/llm-wiki.md`・`.github/instructions/llm-wiki.instructions.md`)のコミットは、人に頼まれてから行う。
+プロジェクトで使えるようにした後のコミット(`.llm-wiki.json`)は、人に頼まれてから行う。
 
 ## 画面を出せない所(SSH の先など)と、会話で変えるよう頼まれたとき
 
@@ -30,7 +30,6 @@ LLM Wiki の設定の画面を開く。使い始めるときも、設定を変�
 | 確定の条件を見る・変える | `<admin> wiki-config`。変えるときは、`confirm_by` と、要るなら `min_verifications`(確定に要る、確かめた人の数。1 以上。同じ人が何度確かめても 1 人と数える)を書いた JSON を、作業フォルダの外に作って `--file <ファイル>` |
 | 書くこと・書かないことの方針を見る・変える | `<admin> wiki-rules --scope <scope>`(省くと `common`)。変えるときは、書いた Markdown を作業フォルダの外に作って `--file <ファイル>`。空のファイルなら消える |
 | 書き方・使う所・公開の仕方 | `<admin> settings` に `--write <auto か propose か ask か none>`(`none` は、決めずにプロジェクトに任せる)・`--everywhere <on か off>`・`--submit <auto か manual>` |
-| 前の版のままの、PC 全体で使うための案内を置き直す | `<admin> settings --everywhere on`。人が手で直した案内は、そのまま残る |
 | フォルダごとの設定 | `<admin> settings --folder <パス>` に `--wiki <登録した URL>`・`--write`・`--off`・`--on`・`--forget` |
 | scope を見る・足す | `<admin> scopes`、`<admin> add-scope <名前> --description "<1 行の説明>"`。名前は、wiki を読める人全員に見える |
 | プロジェクトで使う | プロジェクトのルートで `<admin> setup-project --scope <scope>`(`--scope` は省ける。このプロジェクトだけ書き方を変えるなら `--write`。`none` で、決めないに戻す) |

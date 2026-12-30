@@ -617,15 +617,13 @@ class RemoveTest(WikiTest):
                 wikis.Wiki(place)._read()
         self.assertFalse(a.repo.exists())
 
-    def test_the_last_one_takes_the_guides_away(self) -> None:
+    def test_the_last_one_turns_everywhere_off(self) -> None:
         a = self.a
         a.screen(set={"everywhere": True})
-        guide, mine = a.home / ".claude/rules/llm-wiki.md", a.home / ".copilot/instructions/llm-wiki.instructions.md"
-        mine.write_text("自分で直した", encoding="utf-8")
         got = json.loads(a.screen(do="remove", wiki=self.world.url))
         self.assertFalse(got["ready"])
-        self.assertIn("元に戻し", "\n".join(got["told"]))
-        self.assertEqual((self.person()["everywhere"], guide.exists(), mine.read_text(encoding="utf-8")), (False, False, "自分で直した"))
+        self.assertIn("「設定を置いたプロジェクトだけ」に戻す", "\n".join(got["told"]))
+        self.assertFalse(self.person()["everywhere"])
 
     def test_its_folders_do_not_fall_to_the_usual_one(self) -> None:
         a, up = self.a, self.a.project.parent / "folders"
@@ -740,6 +738,7 @@ class SetupTest(WikiTest):
                     self.assertIn("setup-user", a.wiki(*args))
                 told = a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url)
                 self.assertIn(".llm-wiki.json.bak に残して、作り直す", told)
+                self.assertIn("自分から使う所: 設定を置いたプロジェクトだけ", told)
                 self.assertEqual(file.read_text(encoding="utf-8"), bad)
                 a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url, "--yes")
                 self.assertEqual(setup_of(a)["wikis"], [self.world.url])
@@ -764,13 +763,11 @@ class SetupTest(WikiTest):
     def test_setting_up_a_project_again_keeps_or_tells(self) -> None:
         a = self.world.pc("alice")
         a.admin("setup-project", "--scope", "render", "--yes")
-        file, guide = a.project / ".llm-wiki.json", a.project / setup.CLAUDE_GUIDE
+        file = a.project / ".llm-wiki.json"
         file.write_text(json.dumps({"note": "x", "scope": "render", "wiki": self.world.url}), encoding="utf-8")
         self.assertIn("(変わらない)", a.admin("setup-project", "--scope", "render"))
-        guide.write_bytes(guide.read_bytes() + "- 足した注意\n".encode("cp932"))
         told = a.admin("setup-project", "--scope", "net")
         self.assertIn(f"書く場所: {a.project.resolve()}", told)
-        self.assertIn(f"{setup.CLAUDE_GUIDE}: 今の中身と違うので、上書きする", told)
         self.assertIn("ほかの項目は残す", told)
         a.admin("setup-project", "--scope", "net", "--yes")
         self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {"note": "x", "scope": "net", "wiki": self.world.url})
@@ -790,16 +787,6 @@ class SetupTest(WikiTest):
         self.assertIn("つながらない", got)
         self.assertEqual((a.home / ".llm-wiki.json").read_text(encoding="utf-8"), before)
 
-    def test_both_harnesses_read_the_same_text(self) -> None:
-        a = self.world.pc("alice")
-        a.admin("setup-project", "--scope", "render", "--yes")
-        claude = (a.project / setup.CLAUDE_GUIDE).read_text(encoding="utf-8")
-        copilot = (a.project / setup.COPILOT_GUIDE).read_text(encoding="utf-8")
-        for name in ("wiki-query", "wiki-ingest"):  # 違うのは、スキルの呼び方だけ
-            self.assertIn(f"`llm-wiki:{name}`", claude)
-            self.assertIn(f"`{name}`", copilot)
-        self.assertEqual(copilot, '---\napplyTo: "**"\n---\n' + claude.replace("`llm-wiki:", "`"))
-        self.assertIn("scope: `render`", claude)
 
     def test_the_project_is_found_from_a_subfolder_only_up_to_the_repository(self) -> None:
         a = self.world.pc("alice")
