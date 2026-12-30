@@ -11,10 +11,17 @@ jobs:
     strategy:
       fail-fast: false # 1 つの組み合わせが落ちても、ほかの結果も見たい
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        machine: # 組に分けて、別の機械で同時に動かす。Windows は git の起動が遅いので、多めに分ける
+          - { os: ubuntu-latest, part: 1/2 }
+          - { os: ubuntu-latest, part: 2/2 }
+          - { os: macos-latest, part: 1/2 }
+          - { os: macos-latest, part: 2/2 }
+          - { os: windows-latest, part: 1/4 }
+          - { os: windows-latest, part: 2/4 }
+          - { os: windows-latest, part: 3/4 }
+          - { os: windows-latest, part: 4/4 }
         python: ["3.10", "3.13"]
-        part: ["1/2", "2/2"] # 半分ずつ、別の機械で動かす
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.machine.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -23,7 +30,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python tests/run.py
         env:
-          TEST_PART: ${{ matrix.part }}
+          TEST_PART: ${{ matrix.machine.part }}
 
   version: # plugin/ を変えたのに版が同じだと、入れてある人に届かない
     if: github.event_name == 'pull_request'
