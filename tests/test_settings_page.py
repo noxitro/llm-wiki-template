@@ -49,7 +49,7 @@ class PageTest(PageCase):
         self.assertIn("もうある", self.refused(pc, yes=True, do="scope", wiki=url, name="tool", description="別の説明"))
         asked = {"do": "project", "folder": str(pc.project), "wiki": url, "scope": "tool", "write": "propose"}
         shown = self.ask(pc, **asked)
-        self.assertEqual((shown["exists"], len(shown["changed"])), (False, 3))
+        self.assertEqual((shown["exists"], len(shown["changed"])), (False, 1))
         self.assertFalse((pc.project / setup.PROJECT_FILE).exists(), "見せるだけでは、書かない")
         self.ask(pc, yes=True, **asked)
         self.assertEqual(json.loads((pc.project / setup.PROJECT_FILE).read_text(encoding="utf-8")), {"wiki": url, "scope": "tool", "write": "propose"})
@@ -233,32 +233,13 @@ class WarningTest(PageCase):
         with mock.patch.object(manage, "open_to_all", side_effect=AssertionError("書くときにも確かめた")):
             self.assertEqual(json.loads(pc.screen(**asked))["exposed"], "")
 
-    def test_old_guides_are_put_again(self) -> None:
-        pc = self.world.pc("mio")
-        self.ask(pc, yes=True, everywhere=True)
-        guides, person = [pc.home / ".claude/rules/llm-wiki.md", pc.home / ".copilot/instructions/llm-wiki.instructions.md"], pc.home / ".llm-wiki.json"
-        new = [g.read_text(encoding="utf-8") for g in guides]
-        self.assertEqual(self.ask(pc)["old_guides"], [])
-        for guide in guides:
-            guide.write_text("前の版の文", encoding="utf-8")
-        person.write_text(json.dumps({**json.loads(person.read_text(encoding="utf-8")), "guides": {str(g): setup._hash("前の版の文") for g in guides}}), encoding="utf-8")
-        self.assertEqual(self.ask(pc)["old_guides"], list(map(str, guides)))
-        self.assertIn("前の版のまま", pc.admin("settings"))
-        guides[1].write_text("自分で直した文", encoding="utf-8")
-        self.assertEqual(self.ask(pc)["old_guides"], [str(guides[0])], "人が直したものは、古いと言わない")
-        self.assertEqual(self.ask(pc, yes=True, everywhere=True)["old_guides"], [])
-        self.assertEqual([g.read_text(encoding="utf-8") for g in guides], [new[0], "自分で直した文"])
-
-    def test_old_guides_of_a_project_are_shown_at_once(self) -> None:
+    def test_looking_at_a_project_stays_on_this_pc(self) -> None:
         pc = self.world.pc("mio", scope=None)
         asked = {"do": "project", "folder": str(pc.project)}
         self.ask(pc, yes=True, **asked, wiki=self.world.url, scope="render")
-        self.assertEqual(self.ask(pc, **asked)["changed"], [])
-        guide = pc.project / setup.CLAUDE_GUIDE
-        guide.write_text("前の版の文", encoding="utf-8")
         with mock.patch.object(Repo, "sync", side_effect=AssertionError("通信した")):
-            changed = self.ask(pc, **asked)["changed"]
-        self.assertEqual(([c.split(":")[0] for c in changed], guide.read_text(encoding="utf-8")), ([setup.CLAUDE_GUIDE], "前の版の文"))
+            now = self.ask(pc, **asked)
+        self.assertEqual((now["exists"], now["scope"], now["changed"]), (True, "render", []))
 
     def test_the_same_wiki_written_another_way_is_left(self) -> None:
         """https で登録した人と ssh で登録した人が、プロジェクトのファイルを書き換え合わない。"""
@@ -267,7 +248,7 @@ class WarningTest(PageCase):
         file = pc.project / setup.PROJECT_FILE
         file.write_text(json.dumps({"wiki": other}), encoding="utf-8")
         asked = {"do": "project", "folder": str(pc.project)}
-        self.assertNotIn(setup.PROJECT_FILE, "".join(self.ask(pc, **asked)["changed"]))
+        self.assertEqual(self.ask(pc, **asked, wiki=self.world.url)["changed"], [])
         self.ask(pc, yes=True, **asked, wiki=self.world.url, scope="render")
         self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {"wiki": other, "scope": "render"})
 
