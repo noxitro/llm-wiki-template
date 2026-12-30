@@ -79,6 +79,17 @@ class SkillTest(unittest.TestCase):
 
 
 class AgentTest(unittest.TestCase):
+    def test_who_writes_it(self) -> None:
+        """裏に任せるのは、自分から書くときだけ。任せない場面は、スキルの分かれ道と README で同じにする。"""
+        ways = re.findall(r"^   - (.+?) ?→ `<wiki> (guide [^`]+)`", read(PLUGIN / "skills" / "wiki-ingest" / "SKILL.md"), re.MULTILINE)
+        self.assertEqual([to for _, to in ways], ["guide ingest --asked", "guide ingest", "guide delegate"])
+        [told] = [line for line in read(ROOT / "README.md").split("### だれが書くか")[1].split("\n### ")[0].splitlines() if "AI が自分で書きます" in line]
+        for at, words in ((0, ("人に頼まれ",)), (1, ("人が見ていない実行", "裏で動かせない"))):
+            for word in words:
+                self.assertIn(word, ways[at][0])
+                self.assertIn(word, told)
+        self.assertIn("自分がサブエージェントである", ways[1][0])  # 任せた先が、また任せない
+
     def test_each_can_do_its_own_work_only(self) -> None:
         tools = {name: set(Doc.parse(read(path)).get("tools")) for name, path in AGENTS.items()}
         self.assertEqual(tools, {"wiki-review": {"Bash", "PowerShell", "Read"},  # 審査する側は、書くことも、ほかの AI に頼むこともできない

@@ -105,6 +105,19 @@ class ConfirmTest(WikiTest):
         self.assertState(self.again("2026-12-23T10:01:00Z", ""), "published")
         self.assertIn('status: "stable"', self.world.read("wiki/common/build/foo.md"))
 
+    def test_a_number_that_changes_inside_one_talk(self) -> None:
+        """Copilot の番号は、同じ会話の中でも、サブエージェントごとに違う。別の作業だとは決めずに、1 日待つ。"""
+        self.a.work = ""
+        self.a.env = {"COPILOT_AGENT_SESSION_ID": "sub-1"}
+        self.a.write(evidence("w"), page("common/early", title="先に書く話", keywords="early", body="**要点**: 要る。[^w]"))
+        self.a.env = {"COPILOT_AGENT_SESSION_ID": "sub-2"}
+        for now, status in (("2026-12-22T10:05:00Z", "draft"), ("2026-12-23T10:05:00Z", "stable")):
+            self.a.now = now
+            self.a.verify("common/early")
+            text = self.world.read("wiki/common/early.md")
+            self.assertIn(f'status: "{status}"', text)
+            self.assertNotIn("x-llm-wiki-session", text)
+
     def test_the_default_still_needs_another_person(self) -> None:
         self.world.rules({CONFIG: "{}"})
         self.assertIn("書いた本人", self.again("2026-12-24T10:00:00Z", "two"))

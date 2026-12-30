@@ -113,6 +113,23 @@ class UnattendedTest(GuardCase):
         self.a.work, self.a.env = "two", {"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
         self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin="")), "published")
 
+    def test_the_flag_belongs_to_the_agent_that_said_it(self) -> None:
+        """Copilot の番号は、サブエージェントごとに違う。申告した AI が続ける間だけ、付け忘れても、人のいない実行のまま。"""
+        self.a.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": "alice", "email": "alice@users.noreply.github.com", "submit": "auto", "wikis": [self.world.url], "write": "propose"}), encoding="utf-8")
+        for number, (agent, alone) in enumerate((("one", True), ("two", False))):
+            with self.subTest(agent=agent):
+                name = f"common/build/n{number}"
+                self.a.env = {"COPILOT_AGENT_SESSION_ID": "one"}
+                reply = self.assertState(self.a.save(evidence(), page(name, f"{number} 番目の話", keywords=f"n{number}"), args=("--unattended",)), "ask")
+                self.a.env = {"COPILOT_AGENT_SESSION_ID": agent}
+                self.assertState(self.a.save(page(name, f"直した {number} 番目の話", body=None), draft=reply.id), "ask")
+                picked = self.a.wiki("save", "--id", reply.id, "--pick", name, stdin="")
+                if alone:
+                    self.assertIn("人が見ていない実行では", self.assertState(picked, "errors"))
+                else:
+                    self.assertState(self.a.approve(picked), "published")
+                    self.assertNotIn("Wiki-Unattended", self.note())
+
     def test_the_same_work_is_opened_by_a_person(self) -> None:
         """`-p` の続きを人が開いたら、答えられる。続くのは、AI の申告だけ。"""
         self.a.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": "alice", "email": "alice@users.noreply.github.com", "submit": "auto", "wikis": [self.world.url], "write": "propose"}), encoding="utf-8")

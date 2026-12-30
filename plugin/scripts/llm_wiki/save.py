@@ -16,8 +16,8 @@ from pathlib import Path
 from . import pages
 from .apply import TEXT_FIELDS, TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
 from .check import QUESTION_MAX, WHY_MAX, Refusal, check_local, check_text, repeats_folder, scope_problem, tag_key
-from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, plugin_version, read_json,
-                     resource_of, scope_of, short, some_of, unattended, work_mark, write_json)
+from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, agent_mark, format_time, one_line, page_path,
+                     plugin_version, read_json, resource_of, scope_of, short, some_of, unattended, work_mark, write_json)
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
@@ -105,15 +105,15 @@ class Draft:
     def sign(self, given: bool, answered: bool, declared: bool) -> None:
         """どの作業が、人のいる所で書いたかを、区切りを受け取った時(given)に残す。後で決めると、審査した AI や、後から出した人のことになる。
 
-        人が答えた(answered)なら、人がいたことになるので、決め直す。同じ作業の中では、申告(declared)を付け忘れても消さない。
+        人が答えた(answered)なら、人がいたことになるので、決め直す。同じ AI が続けている間は、申告(declared)を付け忘れても消さない。
         """
-        mark = work_mark()
-        still = self.unattended and not answered and (not given or self.data.get("session") == mark)
+        mark = agent_mark()
+        still = self.unattended and not answered and (not given or self.data.get("giver") == mark)
         self.data["unattended"] = declared or still or (given or answered) and unattended()
-        # 申告した作業の印。ほかの作業が開いただけで、書いた作業にいる人が答えられなくならないように、分けて残す
+        # 申告した AI の印。ほかの作業が開いただけで、書いた作業にいる人が答えられなくならないように、分けて残す
         self.data["declared"] = mark if declared else self.data.get("declared", "") if still else ""
         if given:
-            self.data["session"] = mark
+            self.data.update(giver=mark, session=work_mark())
 
     def note_hands(self, given: list[Section]) -> None:
         """いま受け取った区切りを、人がいる作業が渡したかを残す(sign の後に呼ぶ)。自動の実行が書いた分は、人がいる作業が続きをしても、渡し直すまで、質問の答えとみなさない。"""
@@ -521,7 +521,7 @@ class Builder:
 UNSURE_MAX = 500
 CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。"
 LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
-HAND_BACK = "裏で書いている `wiki-write` なら、聞かずに、この返事の全部を、頼んだ側に返して終わる。人の答えが届いたら、下のとおりに続ける。"
+HAND_BACK = "裏で書いている `wiki-write` なら、聞かずに、この返事の全部を、頼んだ側に返して終わる。この質問への人の答えが届いたら(もう渡されていれば、返さずに)、下のとおりに続ける。"
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
 GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使う AI に、書きかけがあると知らせる)。"
 
@@ -644,8 +644,8 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
 
 
 def _nobody(data: dict, declared: bool) -> bool:
-    """いま動かしているのが、人のいない実行か。申告(declared)は、同じ作業の中では、付け忘れても続く。"""
-    return declared or unattended() or bool(work_mark()) and data.get("declared") == work_mark()
+    """いま動かしているのが、人のいない実行か。申告(declared)は、同じ AI が続けている間は、付け忘れても続く。"""
+    return declared or unattended() or bool(agent_mark()) and data.get("declared") == agent_mark()
 
 
 def _leave_it(draft_id: str, maintain: bool) -> str:
