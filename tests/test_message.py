@@ -180,6 +180,9 @@ class StillTest(unittest.TestCase):
         for text in ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]", "[CI-SKIP]", "[skip_ci]", "[skip-ci]"):
             with self.subTest(text=text):
                 self.assertEqual(_still(f"検査は、{text}で飛ばす"), f"検査は、[ {text[1:-1]} ]で飛ばす")
+        for text, expected in (("skip-checks: true", "skip- checks: true"), ("Skip-Checks:true", "Skip- Checks:true"), ("skip-checks : true", "skip- checks : true")):
+            with self.subTest(text=text):
+                self.assertEqual(_still(text), expected)
 
     def test_issues_are_not_touched(self) -> None:
         for text, expected in (("Fixes #12", "Fixes # 12"), ("closes: acme/app#12", "closes: acme/app# 12"), ("gh-12 を直した", "gh- 12 を直した"), ("https://github.com/acme/app/issues/12", "https://github.com/acme/app/issues/ 12"),

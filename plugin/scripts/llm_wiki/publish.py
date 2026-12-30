@@ -316,6 +316,7 @@ UNTITLED = ("shut", "unshut", "scope", "init", "purge")
 # コミットの文にあると、読んだ側が動く書き方と、動かなくするための空白の入れ方
 _ACTS = (
     (re.compile(r"\[(skip[ _-][\w-]+|[\w-]+[ _-]skip|no[ _-]ci)\]", re.ASCII | re.IGNORECASE), r"[ \1 ]"),  # GitHub や GitLab が、ワークフローを動かさない
+    (re.compile(r"\b(skip-)(?=checks\s*:)", re.ASCII | re.IGNORECASE), r"\1 "),
     # `Fixes #12` や `Closes GL-12` で issue を閉じる。別のリポジトリの issue にも、触れたという記録を残す
     (re.compile(r"(#|\bG[HL]-|/(?:issues(?:/incident)?|work_items|pull|merge_requests)/)(?=\d)", re.ASCII | re.IGNORECASE), r"\1 "),
     (re.compile(r"(\[(?:issue|work_item):)(?=\S)", re.ASCII | re.IGNORECASE), r"\1 "),
