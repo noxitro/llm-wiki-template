@@ -539,6 +539,11 @@ class FilesTest(unittest.TestCase):
                 made = re.search(rf"\b(?:function|const|let|async)\s+{name}\b|[{{,(\[]\s*{name}\s*[,}})=\]:]|^ +(?:get )?{name}\(.*\) \{{", text, re.MULTILINE)
                 self.assertTrue(made or not re.search(rf"(?<![\w.$'-]){name}\(", text), f"{file}: {name}")
 
+    def test_open_pages_take_a_new_ticket(self) -> None:
+        """開いたままの画面に新しい URL が来ても、`#` から後ろが変わるだけなので、読み込みは起きない。画面が自分で受け取る。"""
+        for name in ("main.js", "settings.js"):
+            self.assertRegex((PLUGIN / "browse" / name).read_text(encoding="utf-8"), r"addEventListener\('hashchange', [\s\S]{0,60}'#ticket='", name)
+
     @unittest.skipUnless(shutil.which("node"), "node が無い")
     def test_syntax(self) -> None:
         for path in sorted((PLUGIN / "browse").glob("*.js")):

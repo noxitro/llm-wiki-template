@@ -459,4 +459,13 @@ async function start() {
   draw();
 }
 
+// 開いたままの画面に、新しい切符の付いた URL が来たとき(コマンドをもう一度打ったか、URL を貼った)。`#` から後ろが変わるだけでは、読み込みが起きない。
+// 打っている途中の文章を失わないように、読み直さず、鍵だけを替える
+addEventListener('hashchange', () => {
+  if (!location.hash.startsWith('#ticket=')) return;
+  for (const name in failed) delete failed[name];                          // 前の鍵でできなかった知らせは、もう古い
+  for (const [url, { failed: why }] of about) if (why) about.delete(url);  // 描き直すときに、もう一度確かめる
+  start();
+});
+
 start();
