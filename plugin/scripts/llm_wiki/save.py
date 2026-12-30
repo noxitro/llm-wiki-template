@@ -363,7 +363,7 @@ class Builder:
         fields: dict = {k: s.head[k] for k in ("type", "title", "description", "confidence") if s.head.get(k)}
         for key in ("tags", "keywords"):
             if key in s.head:
-                fields[key] = [t for t in map(str.lower, s.list(key)) if not repeats_folder(t, s.name)] if key == "tags" else s.list(key)
+                fields[key] = [t for t in map(str.lower, s.list(key)) if not repeats_folder(t, s.name)] if key == "tags" else s.list(key)  # 外したことは、受け取った時に知らせる(_tell_dropped)
         if "recheck_when" in s.head:
             fields["recheck_when"] = s.head["recheck_when"]
         if "valid_days" in s.head:
@@ -572,6 +572,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         more = draft.data["more"] = parsed.more
         draft.sign(True, pick is not None or answered, declared)
         draft.note_hands(parsed.sections)
+        _tell_dropped(session, parsed.sections)
         if decided:
             draft.data["chosen"] = [*(draft.data.get("chosen") or []), *_undecided(session, draft)]
     elif draft.data.get("more"):  # 半分だけを出すと、続きで別のページに移すはずだった事実が消える
@@ -818,6 +819,13 @@ def _again(draft: Draft, state: str, lines: list[str], keep: bool = True, flags:
         return Reply(state, [*lines, "", _next_mark()])
     draft.store(state)
     return Reply(state, [*lines, "", f"渡し方: `{' '.join([f'save --id {draft.id}', *(flags or [])])}`。{_next_mark()}"], draft)
+
+
+def _tell_dropped(session: Session, given: list[Section]) -> None:
+    """いま渡されたタグのうち、置くフォルダと同じ名前なので付けないもの。黙って外すと、付けたと人に報告してしまう。"""
+    for s in given:
+        if s.kind == "page" and (dropped := [t for t in map(str.lower, s.list("tags")) if repeats_folder(t, s.name)]):
+            session.notes.append(f"{short(s.name)}: タグ {'、'.join(f'`{one_line(t)}`' for t in dropped)} は、置くフォルダと同じ名前なので付けていない(フォルダで絞れる)。人への報告にも、付けたと書かない")
 
 
 def _found(problems: dict[str, list]) -> list[str]:
