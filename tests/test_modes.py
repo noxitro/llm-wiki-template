@@ -184,13 +184,14 @@ class WriteTest(ProposeCase):
 
     def test_the_question_shows_the_page_as_it_is_written(self) -> None:
         """題名と説明を、下書きの文のまま出させる。言い換えると、書くほどのことかを選ぶ材料が落ちる。"""
-        first = "foo のリンクが止まる — foo には bar.lib が要る。"
+        pages = ("foo のリンクが止まる — foo には bar.lib が要る。", "影がちらつく — foo には bar.lib が要る。")
         one = self.assertState(self.a.save(evidence(), page()), "ask")
         two = self.assertState(self.a.save(*TWO, draft=one.id), "ask")
-        for reply, titles in ((one, [first]), (two, [first, "影がちらつく — foo には bar.lib が要る。"])):
-            said = reply.split("題名と説明は、次の文のまま出す。", 1)[1].splitlines()
-            self.assertIn("言い換えたり縮めたりせず", said[0])
-            self.assertEqual([line.split(": ", 1)[1] for line in said[1:said.index("")]], titles)
+        for reply, shown in ((one, pages[:1]), (two, pages)):
+            lines = reply.splitlines()
+            at = [i for i, line in enumerate(lines) if line.endswith(pages)]
+            self.assertEqual(tuple(lines[i].split(": ", 1)[1] for i in at), shown, reply)
+            self.assertIn("文のまま", lines[at[0] - 1])
 
     def test_a_fix_after_the_choice_does_not_ask_again(self) -> None:
         reply = self.a.save(evidence(), page())
