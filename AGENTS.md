@@ -8,10 +8,11 @@
 | `plugin/.claude-plugin/plugin.json`・`plugin/plugin.json` | プラグインの名前と版。前が Claude Code、後ろが Copilot(Agent Plugins v1 の書式)のもので、同じ中身にそろえる |
 | `plugin/rules/` | 決まり 6 つ。`schema.md`(ページの形と下書きの渡し方)・`query.md`(探す)・`ingest.md`(書いてよい条件と手順)・`asked.md`(頼まれて書くとき。`guide ingest --asked` にだけ出る)・`review.md`(審査の観点)・`maintain.md`(見直し) |
 | `plugin/skills/` | スキル 5 本。`allowed-tools` は 1 行の文字列で書く(一覧で書くと、Copilot がスキルごと外す) |
-| `plugin/com.github.copilot/` | Copilot が読む場所。`agents/` は審査するサブエージェント(Claude Code からも、`plugin.json` の `agents` で同じファイルを指す)、`extensions/` は設定の画面を出す canvas |
-| `plugin/mod/`・`plugin/types/` | Claude Code の中に設定の画面を出す pane(`/wiki-settings`)と、その型 |
+| `plugin/com.github.copilot/` | Copilot が読む場所。`agents/` は審査するサブエージェント(Claude Code からも、`plugin.json` の `agents` で同じファイルを指す)、`extensions/` は設定の画面を出す canvas、`hooks/` はセッションの初めに AI への短い案内を渡すフック |
+| `plugin/mod/`・`plugin/types/` | Claude Code の中に設定の画面を出す pane(`/wiki-settings`)と、会話の初めに AI への短い案内を渡すフックと、その型 |
 | `plugin/scripts/wiki.py` | ふだんの入口(探す・読む・書く・点検)。スキルの許可はこれだけ |
 | `plugin/scripts/wiki_admin.py` | 設定と管理の入口(画面を出せない所と、画面に無い管理の操作)。`--yes` を付けるまで、何をするかを見せるだけ |
+| `plugin/scripts/session_guide.py` | AI への短い案内。上の 2 つのフックが動かす。渡すかどうかと中身は、`setup.py` の `session_guide` が決める |
 | `plugin/browse/` | 人がブラウザで読む画面と、設定の画面(`settings.html`)。ES モジュールと CSS だけで、ビルドもライブラリも使わない。見た目の決まりは `DESIGN.md`、だれのための画面かは `PRODUCT.md` |
 | `plugin/launcher/` | AI を使わずに開く入口。`open.pyw` は `~/.llm-wiki/` に写して使い、入っているプラグインを探して動かす |
 | `plugin/scripts/llm_wiki/browse/` | 画面に中身を渡すサーバー。`process.py`(起動・使い回し・停止)・`server.py`(HTTP と守り)・`wikis.py`(API)・`library.py`(読み込んだ wiki)・`query.py`(検索の書き方)・`find.py`(当て方と並べ方)・`views.py`・`markup.py`(Markdown の変換)・`related.py`・`history.py`・`care.py` |
@@ -29,9 +30,10 @@
 - 1 つの項目は 1 か所でだけ決める。種類・見出し・上限・期限・タグ・手順・点検はプラグイン、確定の条件と書く方針はページのリポジトリの `rules` ブランチ。`main` には知見と根拠だけを置き、決まりを読まない。`rules` が「無い」のと「取り寄せられない」のを区別し、取り寄せられないときは、読む側だけが続ける。
 - 書く方針は、置かないのがふつうの使い方。無いことを知らせたり、決めるよう促したりしない。
 - ページの形を、古い版が読み書きできない形に変えるときは、`common.py` の `FORMAT` と `plugin/page-repo/wiki/index.md` の `x-llm-wiki-format` を上げる。
-- 閲覧の画面は読むだけにする。変えられるのは、設定の画面(`/api/settings`)だけで、できることは `settings.py` の `handle` に並べたものだけ: 人ごとの設定、wiki の登録と、外すこと、最初の中身と scope、確定の条件と方針(`rules` ブランチ)、プロジェクトの 3 つのファイル、アイコン、書き直された履歴に合わせること。履歴を合わせるのは、人がブラウザか canvas の画面で押したときだけで、コマンドや pane からの頼みは断る(AI が代わりに認める道を作らない)。ページと根拠は、画面からは変えない。
+- 閲覧の画面は読むだけにする。変えられるのは、設定の画面(`/api/settings`)だけで、できることは `settings.py` の `handle` に並べたものだけ: 人ごとの設定、wiki の登録と、外すこと、最初の中身と scope、確定の条件と方針(`rules` ブランチ)、プロジェクトの設定のファイル、アイコン、書き直された履歴に合わせること。履歴を合わせるのは、人がブラウザか canvas の画面で押したときだけで、コマンドや pane からの頼みは断る(AI が代わりに認める道を作らない)。ページと根拠は、画面からは変えない。
 - 設定は、画面だけで済むようにする(AI のトークンを使わせない)。スキル(`wiki-manage`)は画面を開くだけにし、会話での設定は、画面を出せない所のために残す。スキルに、画面のコマンドと同じ名前(`wiki-settings`)を付けない(Claude Code がコマンドの方を登録しなくなる)。
 - 枠の中に出せるのは、設定の画面だけ(そこから読む画面へは、`/api/open` で、いつものブラウザに開く)。画面とサーバーは、HTML の文字列を作らず、外のファイルを読まない(CSP と Trusted Types で止まる)。`plugin/browse/` を直したら、`wiki.py browse` をもう一度動かすと、新しいサーバーに入れ替わる。
+- AI への案内のファイルを、PC やプロジェクトに置かない。渡すのは、セッションの初めのフックだけにする。案内のファイルが残っているときは、同じ文が 2 回入らないように、フックは何も渡さない。フックは、失敗しても何も言わずに終わり、毎回同じ文を返す(時刻などを入れると、キャッシュが効かなくなる)。
 - `open.pyw` は、古い版が PC に残ったまま動く。変えたら `OPENER` の番号を上げる。
 - `plugin/` を変えたら、2 つの `plugin.json` の `version` を `main` より上げる(上げないと、入れてある人に届かず、PR の検査も通らない)。先に別の PR が入ったら、`main` を取り込んで、もう一度上げる。
 - テスト: `python tests/run.py`(同時に動かす。語を渡すと、名前に含むものだけ)。マニフェストの検査: `claude plugin validate .` と `claude plugin validate plugin`。pane のテスト: `claude plugin test plugin`

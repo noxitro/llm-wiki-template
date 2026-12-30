@@ -11,7 +11,7 @@ export type WikiSettings = {
   folders: FolderRule[]
   names: Record<string, string>
   mark: string
-  /** PC 全体で使うための案内のうち、前の版のままのもの。 */
+  /** PC 全体で使うために、前の版が置いた案内のファイルのうち、残っているもの。 */
   old_guides: string[]
   /** mine は、本人の書き方でだけ選べるもの(決めない)。write と合わせて使う。 */
   choices: { mine: string[][]; write: string[][]; everywhere: string[][]; submit: string[][]; confirm_by: string[][] }

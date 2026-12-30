@@ -25,7 +25,7 @@ def show(person: dict | None = None) -> dict:
         raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に、設定の画面か setup-user で、使う wiki を決める", state="not_set_up")
     now = setup.settings_of(person)
     return {**now, "folders": setup.folders_shown(now), "names": {u: "/".join(wiki_key(u).split("/")[-2:]) for u in now["wikis"]}, "mark": setup.settings_mark(person), "choices": CHOICES, "home": str(Path.home()),
-            "guides": [str(p) for p in setup.person_guides()], "old_guides": setup.old_guides(person)}
+            "old_guides": setup.old_guides(person)}
 
 
 def change(wanted: object, mark: str = "", yes: bool = True) -> dict:

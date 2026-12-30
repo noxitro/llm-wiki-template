@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import MARK, WikiTest, World, evidence, git, page, section, swapped
-from llm_wiki import common, settings
+from llm_wiki import common, settings, setup
 from llm_wiki.repo import Busy, wiki_key
 
 TWO = (evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
@@ -508,87 +508,78 @@ class FolderTest(WikiTest):
 
 
 class EverywhereTest(WikiTest):
-    def test_guides_for_the_whole_pc(self) -> None:
+    def old_files(self, a, text: str = "") -> tuple[Path, Path]:
+        """1.14 までの版が、PC 全体で使うために案内を置いた PC にする。text を渡すと、もっと前の版の文。"""
+        with swapped(LLM_WIKI_HOME=str(a.home)):
+            guides = {path: text or old for path, old in setup.person_guides().items()}
+        for path, body in guides.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        file = a.home / ".llm-wiki.json"
+        file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "everywhere": True, "guides": {str(p): setup._hash(t) for p, t in guides.items()}}), encoding="utf-8")
+        return tuple(guides)
+
+    def test_no_files_for_the_whole_pc(self) -> None:
         a = self.world.pc("alice")
         a.project.joinpath(".llm-wiki.json").unlink()
-        claude, copilot = a.home / ".claude/rules/llm-wiki.md", a.home / ".copilot/instructions/llm-wiki.instructions.md"
-        self.assertIn(str(claude), a.admin("settings", "--everywhere", "on"))
-        self.assertFalse(claude.exists())
+        before = sorted(p for p in a.home.rglob("*") if ".llm-wiki" not in str(p.relative_to(a.home)))
         a.admin("settings", "--everywhere", "on", "--yes")
-        self.assertIn("`llm-wiki:wiki-query`", claude.read_text(encoding="utf-8"))
-        self.assertTrue(copilot.read_text(encoding="utf-8").startswith('---\napplyTo: "**"\n---\n'))
         self.assertIn("PC 全体", a.wiki("status"))
         a.write(evidence(), page())  # scope を決めていなくても、common に書ける
         a.admin("settings", "--everywhere", "off", "--yes")
-        self.assertFalse(claude.exists() or copilot.exists())
+        self.assertEqual(sorted(p for p in a.home.rglob("*") if ".llm-wiki" not in str(p.relative_to(a.home))), before)
 
-    def test_an_old_guide_is_reported(self) -> None:
+    def test_files_of_an_older_version_are_reported_and_removed(self) -> None:
         a = self.world.pc("alice")
-        a.admin("settings", "--everywhere", "on", "--yes")
-        self.assertNotIn("前の版のまま", a.wiki("status"))
-        with mock.patch("llm_wiki.setup.HOW_TO_WRITE", "新しい文"):
-            self.assertIn("前の版のまま", a.wiki("status"))
-            a.admin("settings", "--everywhere", "on", "--yes")
-            self.assertNotIn("前の版のまま", a.wiki("status"))
-        a.home.joinpath(".claude/rules/llm-wiki.md").write_text("自分で直した", encoding="utf-8")
-        a.home.joinpath(".copilot/instructions/llm-wiki.instructions.md").write_text("自分で直した", encoding="utf-8")
-        self.assertNotIn("前の版のまま", a.wiki("status"))
+        for text in ("", "もっと前の版の文"):
+            with self.subTest(text=text):
+                claude, copilot = self.old_files(a, text)
+                self.assertIn("案内のファイルが残っている", a.wiki("status"))
+                a.admin("settings", "--write", "propose", "--yes")  # ほかの設定を変えただけでは、消さない
+                self.assertIn(f"{claude}: 消す", a.admin("settings", "--everywhere", "on"))
+                self.assertTrue(claude.exists() and copilot.exists())
+                a.admin("settings", "--everywhere", "on", "--yes")
+                self.assertFalse(claude.exists() or copilot.exists())
+                self.assertNotIn("案内のファイルが残っている", a.wiki("status"))
+                self.assertNotIn("guides", json.loads(a.home.joinpath(".llm-wiki.json").read_text(encoding="utf-8")))
 
     def test_a_guide_written_by_the_person_stays(self) -> None:
         a = self.world.pc("alice")
-        claude = a.home / ".claude/rules/llm-wiki.md"
-        claude.parent.mkdir(parents=True)
-        claude.write_text("自分で書いた案内\n", encoding="utf-8")
-        a.admin("settings", "--write", "propose", "--yes")
-        self.assertEqual(claude.read_text(encoding="utf-8"), "自分で書いた案内\n")
-        self.assertIn("名前を変えて残す", a.admin("settings", "--everywhere", "on", "--yes"))
-        self.assertEqual(claude.with_name("llm-wiki.md.bak").read_text(encoding="utf-8"), "自分で書いた案内\n")
-        claude.write_text("置いた後に直した\n", encoding="utf-8")
+        claude, copilot = self.old_files(a)
+        claude.write_text("自分で直した\n", encoding="utf-8")
+        self.assertIn("プラグインの案内は入らない", a.admin("settings", "--everywhere", "on", "--yes"))
+        self.assertEqual((claude.read_text(encoding="utf-8"), copilot.exists()), ("自分で直した\n", False))
+        self.assertNotIn("案内のファイルが残っている", a.wiki("status"))
         self.assertIn("手で直してあるので残す", a.admin("settings", "--everywhere", "off", "--yes"))
         self.assertTrue(claude.exists())
 
     def test_guides_placed_elsewhere_are_removed_too(self) -> None:
         a = self.world.pc("alice")
-        one, other = a.home / "one.md", a.home / "other.md"
+        one = a.home / "one.md"
+        one.write_text("案内", encoding="utf-8")
+        file = a.home / ".llm-wiki.json"
+        file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "everywhere": True, "guides": {str(one): setup._hash("案内")}}), encoding="utf-8")
         with mock.patch("llm_wiki.setup.home", lambda: a.home):
-            with mock.patch("llm_wiki.setup.person_guides", lambda: {one: "案内"}):
-                settings.change({"everywhere": True})
-            with mock.patch("llm_wiki.setup.person_guides", lambda: {other: "案内"}):
-                with mock.patch("llm_wiki.setup.remove_file", side_effect=PermissionError()), self.assertRaises(PermissionError):
-                    settings.change({"everywhere": False})
-                self.assertTrue(settings.show()["everywhere"])  # 消せなければ、設定も変えない
-                self.assertEqual(settings.change({"everywhere": False})["changed"], ["everywhere: true → false", f"{one}: 消す"])
+            with mock.patch("llm_wiki.setup.remove_file", side_effect=PermissionError()), self.assertRaises(PermissionError):
+                settings.change({"everywhere": False})
+            self.assertTrue(settings.show()["everywhere"])  # 消せなければ、設定も変えない
+            self.assertEqual(settings.change({"everywhere": False})["changed"], ["everywhere: true → false", f"{one}: 消す"])
         self.assertFalse(one.exists())
-
-    def test_guides_that_could_not_be_placed_are_placed_the_next_time(self) -> None:
-        a = self.world.pc("alice")
-        guide = a.home / "one.md"
-        guide.write_text("自分で書いた案内", encoding="utf-8")
-        with mock.patch("llm_wiki.setup.home", lambda: a.home), mock.patch("llm_wiki.setup.person_guides", lambda: {guide: text}):
-            text = "案内"
-            with mock.patch("llm_wiki.setup.write_text", side_effect=PermissionError()), self.assertRaises(PermissionError):
-                settings.change({"everywhere": True})
-            settings.change({"everywhere": True})
-            self.assertEqual((guide.read_text(encoding="utf-8"), guide.with_name("one.md.bak").read_text(encoding="utf-8")), ("案内", "自分で書いた案内"))
-            text = "新しい版の案内"
-            with mock.patch("llm_wiki.setup.write_text", side_effect=PermissionError()), self.assertRaises(PermissionError):
-                settings.change({"write": "propose"})
-            self.assertEqual(settings.change({"everywhere": False})["kept"], [])
-            self.assertFalse(guide.exists())
 
     def test_a_broken_setting_keeps_the_guides_in_step(self) -> None:
         a = self.world.pc("alice")
-        a.admin("settings", "--everywhere", "on", "--yes")
+        claude, _ = self.old_files(a)
         a.home.joinpath(".llm-wiki.json").write_text("{", encoding="utf-8")
         self.assertIn("PC 全体(AI への案内が残っている", a.admin("setup-user", "--user", "alice", "--email", "alice@users.noreply.github.com", "--wiki", self.world.url, "--yes"))
         a.admin("settings", "--everywhere", "off", "--yes")
-        self.assertFalse((a.home / ".claude/rules/llm-wiki.md").exists())
+        self.assertFalse(claude.exists())
 
     def test_a_project_without_a_scope(self) -> None:
         a = self.world.pc("alice")
         self.assertIn("決めない", a.admin("setup-project", "--write", "ask", "--yes"))
         self.assertEqual(json.loads(a.project.joinpath(".llm-wiki.json").read_text(encoding="utf-8")), {"wiki": self.world.url, "write": "ask"})
-        guide = a.project.joinpath(".claude/rules/llm-wiki.md").read_text(encoding="utf-8")
+        with swapped(LLM_WIKI_HOME=str(a.home)):
+            guide = setup.session_guide(a.project, "claude")
         self.assertIn("LLM Wiki を使う。", guide)
         self.assertNotIn("scope", guide)
         for args, want in (((), {"write": "ask"}), (("--write", "none"), {})):  # 省くと、今のまま。none なら、決めないに戻す

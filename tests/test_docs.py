@@ -233,7 +233,10 @@ class PackageTest(unittest.TestCase):
         self.assertIn("agent-plugins.org", copilot["$schema"])  # 無いと、Copilot が com.github.copilot を読まない
         for path in (claude["agents"], claude["hooks"], claude["types"]):
             self.assertTrue((PLUGIN / path).is_file(), path)
-        self.assertEqual(json.loads(read(PLUGIN / claude["hooks"]))["hooks"], {})  # 古い Copilot が、フックのファイルとして読む
+        self.assertEqual(json.loads(read(PLUGIN / claude["hooks"]))["hooks"], {})  # 古い Copilot が、フックのファイルとして読む。セッションの初めの案内は、Claude Code では mod(settings.tsx)、Copilot では下のファイルから渡す
+        for name in ("hooks.json", "hooks"):  # 公式の置き場所でも、古い Copilot と Claude Code の両方が読んでしまう
+            self.assertFalse((PLUGIN / name).exists())
+        self.assertEqual(list(json.loads(read(PLUGIN / "com.github.copilot" / "hooks" / "hooks.json"))["hooks"]), ["sessionStart", "subagentStart"])
         folder = PLUGIN / "com.github.copilot" / "extensions" / "llm-wiki-settings"
         self.assertEqual([c["id"] for c in json.loads(read(folder / "extension.json"))["canvases"]], [folder.name])
 

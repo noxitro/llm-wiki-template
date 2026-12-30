@@ -491,7 +491,7 @@ def status(session: Session) -> str:
 
 def _old_guides(session: Session) -> list[str]:
     old = setup.old_guides(session.person)
-    return [f"- PC 全体で使うための案内が、前の版のまま({'、'.join(old)})。人に 1 行で伝える。設定の画面の「案内を新しくする」で新しくなる(画面を出せない所では、頼まれたら `wiki_admin.py settings --everywhere on --yes`)"] if old else []
+    return [f"- 前の版が置いた、PC 全体で使うための案内のファイルが残っている({'、'.join(old)})。人に 1 行で伝える。今の版では要らず、設定の画面の「案内のファイルを消す」で消える(画面を出せない所では、頼まれたら `wiki_admin.py settings --everywhere on --yes`)"] if old else []
 
 
 CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記録を付けたとき", "self": "書いたときとは別の作業で、確かめた記録を付けたとき(書いた本人でもよい)"}

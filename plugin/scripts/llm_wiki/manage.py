@@ -337,7 +337,7 @@ def remove(person: dict, url: str, erase: bool = False, seen: str = "", yes: boo
             changed = [new["path"] for old, new in zip(before["folders"], after["folders"]) if {**old, "path": ""} != {**new, "path": ""}]
             told += [*([f"いつもの wiki が、{after['wikis'][0]} に替わる"] if after["wikis"] and before["wikis"][0] == mine else []),
                      *([f"この wiki を使うことにしていたフォルダを、「使わない」にする: {'、'.join(changed)}"] if changed else []),
-                     *(["使う wiki が無くなるので、「AI が自分から使う所」を元に戻し、PC 全体で使うための案内も消す"] if before["everywhere"] and not after["everywhere"] else []), *kept]
+                     *(["使う wiki が無くなるので、「AI が自分から使う所」を、「設定を置いたプロジェクトだけ」に戻す"] if before["everywhere"] and not after["everywhere"] else []), *kept]
         stuck = repo.erase(copy=not unsure) if yes and repo.dir.exists() and goes else []
         if yes and mine and repo.state().get("url"):
             repo.update_state(left=True)  # 足し直すまで、別の URL で足すときに比べる(left_urls)

@@ -251,7 +251,7 @@ test('書き方を、プロジェクトに任せられる', async ($, on) => {
   }
 })
 
-test('前の版の案内は、ボタンで新しくする', async ($, on) => {
+test('前の版が置いた案内のファイルは、ボタンで消す', async ($, on) => {
   const answers: Record<string, unknown> = { look: { ...NOW, everywhere: true, old_guides: ['/home/me/.claude/rules/llm-wiki.md'] } }
   const ran = python(on, [], '', answers)
   await $.command.run({ command: 'wiki-settings', args: '' })
@@ -259,9 +259,48 @@ test('前の版の案内は、ボタンで新しくする', async ($, on) => {
   await ui.press({ key: 'guides' })
   expect(ran.at(-1)?.set).toEqual({ everywhere: true })
   expect(ran.at(-1)?.argv.includes('--yes')).toBe(true)
-  expect(await ui.find({ type: 'Text', text: /案内を新しくしました/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /案内のファイルを消しました/ })).toBeDefined()
   expect(await ui.find({ key: 'guides' })).toBeUndefined()
   await ui.unmount()
+})
+
+/** session_guide.py の代わり。渡す文が空なら、何も出さない。only があれば、その名前の Python だけがある。 */
+function guided(on: Parameters<Parameters<typeof test>[1]>[1], text: string, only = '') {
+  const ran: { argv: readonly string[]; stdin: unknown }[] = []
+  on('prompt.context', (_, e) => ({ blocks: e.blocks, instructionFiles: e.instructionFiles }))  // Claude Code の代わり。受け取ったまま返す
+  on('session.cwd', () => ({ value: '/work/here' }))
+  on('process.run', (_, e) => {
+    ran.push({ argv: e.argv, stdin: e.init?.stdin })
+    if (only && e.argv[0] !== only) throw new Error('ENOENT')
+    return { value: { exitCode: 0, stdout: text && JSON.stringify({ additionalContext: text }), stderr: '' } }
+  })
+  return ran
+}
+const FILE = { path: '/work/here/CLAUDE.md', kind: 'project', content: '前からある指示' } as const
+
+test('会話の初めに、AI への案内を、指示のファイルと並べて渡す', async ($, on) => {
+  const ran = guided(on, '# LLM Wiki', 'python3')
+  const { instructionFiles } = await $.prompt.context({ blocks: [], instructionFiles: [FILE] })
+  expect(instructionFiles?.map(file => file.content)).toEqual(['前からある指示', '# LLM Wiki'])
+  expect(ran.map(one => one.argv[0])).toEqual(['python', 'python3'])
+  expect(ran.at(-1)?.argv.slice(1).join(' ')).toMatch(/scripts\/session_guide\.py claude$/)
+  expect(JSON.parse(String(ran.at(-1)?.stdin))).toEqual({ cwd: '/work/here' })
+})
+
+test('渡す案内が無ければ、何も足さず、ほかの Python も試さない', async ($, on) => {
+  const ran = guided(on, '')
+  expect((await $.prompt.context({ blocks: [], instructionFiles: [FILE] })).instructionFiles?.length ?? 1).toBe(1)
+  expect(ran.length).toBe(1)
+})
+
+test('Python が無くても、会話は始まる', async ($, on) => {
+  guided(on, '# LLM Wiki', 'どれも無い')
+  expect((await $.prompt.context({ blocks: [{ name: 'x', text: 'y' }], instructionFiles: [FILE] })).blocks.map(block => block.name)).toEqual(['x'])
+})
+
+test('ほかの mod が指示の文を書き換えていたら、別の欄で渡す', async ($, on) => {
+  guided(on, '# LLM Wiki')
+  expect((await $.prompt.context({ blocks: [{ name: 'claudeMd', text: '書き換えた文' }] })).blocks.map(block => block.name)).toEqual(['claudeMd', 'llmWiki'])
 })
 
 test('履歴が書き直されていたら、ブラウザで開いた画面へ案内するだけ', async ($, on) => {
