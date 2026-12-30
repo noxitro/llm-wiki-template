@@ -991,6 +991,7 @@ def _ask_review(session: Session, draft: Draft, outcome: Outcome, same: bool, wh
     lines = [
         *([why, ""] if why else []),
         f"点検は通った。{'文章を書いた・変えた・まとめた' if outcome.rewritten or outcome.retired else '確かめた記録で、ページが確定になる'}ので、別の AI の審査が要る。",
+        *(f"- 審査を頼む前に確かめる。{n}" for n in outcome.answered),
         f"1. `wiki-review` のサブエージェントに、次の文だけを渡して頼む: 「`{_entry()} packet {draft.id}{session.picked}` を読んで審査する」",
         f"2. 合格なら、返ってきた合い言葉と審査役の名前で `save --id {draft.id} --review <合い言葉> --reviewer <ハーネス>/<モデル>` を動かす(下書きは渡さない)。",
         f"3. 不合格なら、指摘された区切りだけを直して `save --id {draft.id}` で渡し直す。{_next_mark()}",
