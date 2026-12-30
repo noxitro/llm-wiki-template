@@ -35,7 +35,7 @@ def reach(url: str, timeout: float = 30) -> tuple[bool, str]:
     done = run_git(["ls-remote", "--", url, "HEAD", "refs/heads/*"], env=ssh_env(url), timeout=timeout, check=False)
     if done.code:
         ssh_env.cache_clear()  # 動き続けるサーバーでも、その人が git の設定を直せば、次は通るように
-        raise Unreachable(f"{url} につながらない。URL が合っているかと、読む権限があるかを確かめる。GitHub なら、端末で `gh auth login` と `gh auth setup-git` を動かす。設定はまだ書いていない\n\ngit の返事: {' '.join(done.error().split())[-300:]}")
+        raise Unreachable(f"{url} につながらない。URL が合っているかと、読む権限があるかを確かめる。GitHub なら、端末で `gh auth login` と `gh auth setup-git` を動かす。設定はまだ書いていない\n\ngit の返事: {' '.join((done.error() or done.why()).split())[-300:]}")
     return all(ln.endswith(f"\trefs/heads/{RULES_BRANCH}") for ln in done.text().splitlines()), head_tip(done.text())  # 決まりだけがあっても、ページはまだ無い
 
 
