@@ -13,8 +13,8 @@ from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, U
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import UNREVIEWED, Outbox, base_of, names_of
-from .repo import RULES_BRANCH, Tree, Unreadable, is_page, wiki_key
+from .publish import UNREVIEWED, Outbox, base_of, catch_up, names_of, offline
+from .repo import HALTED, RULES_BRANCH, Busy, Tree, Unreadable, is_page, wiki_key
 from .save import ONLY_ASKED, left_behind
 from .search import alike, disagreeing, pointed_out, used_tags
 from .session import Session
@@ -25,7 +25,7 @@ UNREADABLE = f"{NOT_READ}。つながるときに、もう一度読む"
 def with_heading(session: Session, text: str, listed: bool = False) -> str:
     """listed は、ページの題名や説明を、囲みを付けずに並べているとき。"""
     # 続きを読むまでの間に変わりうるので、本文には混ぜない(output.emit)。ほかの知らせが多くても、省かれないように、先に置く
-    session.notes[:0] = session.unread()
+    session.notes[:0] = [*([f"注意: {HALTED}"] if session.repo.rewritten() else []), *session.unread()]
     head = "\n".join(p for p in (session.heading(), LIST_NOTE if listed else "") if p)
     return f"{head}\n\n{text}" if head else text
 
@@ -440,12 +440,40 @@ def maintain(session: Session, top: int | None = None) -> str:
 # 状態と決まり
 # ---------------------------------------------------------------------------
 
+def _behind(session: Session) -> str:
+    """前に取り込めなかったなら、もう一度だけ試す。それでも取り込めていなければ、その理由。つながらなかった直後は、待たせないように休む。"""
+    repo = session.repo
+    if not repo.state().get("unsynced"):
+        return ""
+    if not offline(repo):
+        with suppress(Busy), repo.lock(timeout=3):
+            problem = catch_up(repo, session.config, session.now)
+            return f"最新を取り込めない: {one_line(problem.splitlines()[-1])}" if problem else ""
+    return "前に取り込んだとき、できなかった。少したってから、もう一度見る"
+
+
+def _can_write(session: Session) -> str:
+    repo = session.repo
+    if not (session.registered and session.user):
+        return "いいえ(この人は登録していない)"
+    if not repo.rewritten() and not repo.exists():
+        return "確かめられていない(まだ取り込んでいない)"
+    behind = "" if repo.rewritten() else _behind(session)
+    if repo.rewritten():
+        return f"いいえ({HALTED})"
+    if behind:
+        return f"確かめられていない({behind})"
+    if said := repo.unwritable():
+        return f"いいえ(書く権限が無いか、GitHub にログインしていない。git の返事: {one_line(said)})"
+    return "はい" if repo.writable() or not repo.tip() else "確かめられていない(送る方から、はっきりした返事が無い)"
+
+
 def status(session: Session) -> str:
     waiting = Outbox(session.repo).load()
     lines = [
         f"wiki: {wiki_key(session.url)}", f"scope: {session.scope or '(決めていない。common だけを使う)'}", f"使う人: {session.user or '(未設定)'}",
-        f"書けるか: {'はい' if session.registered and session.user else 'いいえ(この人は登録していない)'}",
-        f"新しいページの書き方: {setup.WRITE_NAMES[session.write]}",
+        f"書けるか: {_can_write(session)}",
+        f"新しいページの書き方: {setup.WRITE_NAMES[session.write]}({session.write_from})",
         f"出すとき: {'頼んだとき(submit)' if session.manual else '書き終わるたび'}",
         f"自分から使う所: {'PC 全体' if session.person.get('everywhere') else '設定を置いたプロジェクトだけ'}" + (f"(このフォルダの設定: {session.rule['path']}{' では使わない' if session.rule.get('off') else ''})" if session.rule else ""),
         f"まだ出していない書き込み: {len(waiting)} 件" + ("(登録していないので、出さずに残してある。要らなければ `discard <番号>` で消す)" if waiting and not session.registered else ""),
@@ -456,7 +484,7 @@ def status(session: Session) -> str:
 
 def _old_guides(session: Session) -> list[str]:
     old = setup.old_guides(session.person)
-    return [f"- PC 全体で使うための案内が、前の版のまま({'、'.join(old)})。人に 1 行で伝え、頼まれたら `wiki-manage` スキルで置き直す(`wiki_admin.py settings --everywhere on --yes`)"] if old else []
+    return [f"- PC 全体で使うための案内が、前の版のまま({'、'.join(old)})。人に 1 行で伝える。設定の画面の「案内を新しくする」で新しくなる(画面を出せない所では、頼まれたら `wiki_admin.py settings --everywhere on --yes`)"] if old else []
 
 
 CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記録を付けたとき", "self": "書いたときとは別の作業で、確かめた記録を付けたとき(書いた本人でもよい)"}
@@ -479,6 +507,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     session.require_writable()
     if name == "ingest" and session.write == "ask" and not asked:
         raise WikiError(ONLY_ASKED, state="off")
+    session.require_permission()
     config = session.config
     with session.index() as index:
         metas = index.all()

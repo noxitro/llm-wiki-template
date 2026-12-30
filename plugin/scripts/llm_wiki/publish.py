@@ -20,7 +20,7 @@ from .apply import TEXT_OPS, Applier, Outcome, load, text_mark
 from .check import ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, errors
 from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
 from .frontmatter import Doc, YamlError, strings_of
-from .repo import Busy, Repo, Tree, Unreadable, file_lock, is_page
+from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
 RETRY_SECONDS = 120
@@ -357,8 +357,11 @@ def _already_in(repo: Repo, queue: list[dict]) -> set[str]:
     if not tried or not tip:
         return set()
     form = "--format=%(trailers:key=Wiki-Change,valueonly)"
-    text = "".join(repo.log(form, "-n", "2000", f"{since}..{tip}" if since else tip) for since in {c.get("since") or "" for c in tried})
-    return set(text.split()) or set(repo.log(form, "-n", "500", tip).split())
+    found: set[str] = set()
+    for since in {c.get("since") or "" for c in tried}:
+        # since は、書き直されて捨てられた履歴のものかもしれない。無ければ、サーバーから取り寄せずに、最近の分を見る
+        found |= set(repo.log(form, "-n", "2000", f"{since}..{tip}" if since else tip, env={"GIT_NO_LAZY_FETCH": "1"}).split()) or set(repo.log(form, "-n", "500", tip).split())
+    return found
 
 
 def publish(repo: Repo, config: dict, now: datetime, own: dict | None = None, held: bool = False) -> Result:
@@ -702,6 +705,15 @@ def offline(repo: Repo) -> bool:
     return _resting(repo) and bool(repo.state().get("unsynced"))
 
 
+def catch_up(repo: Repo, config: dict, now: datetime, shared: bool = True) -> str | None:
+    """最新を 1 回だけ取り込み、読む位置も合わせる(ロックの中で呼ぶ)。取り込めなければ理由。shared は Repo.sync と同じ。"""
+    problem = repo.sync(shared)
+    if problem and shared:
+        repo.update_state(retry_after=time.time() + RETRY_SECONDS)
+    refresh_view(repo, config, now)
+    return problem
+
+
 def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = False) -> list[str]:
     """探す・読む前に、最新を取り込み、出せていなかった分を出す。待たせないよう、だめなら手元の分で続ける。
 
@@ -709,7 +721,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
     latest なら、少し前に取り込んだばかりでも、もう一度取り込む。できなければ、いつも知らせる。
     """
     repo.ensure_clone()
-    rest = ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest else []
+    rest = ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest and not repo.rewritten() else []
     if offline(repo):
         return rest
     # つながるのに出せなかった直後は、出すのだけを休む。取り込みまで休むと、古い中身で答えたり、同じ話題のページを重ねて書いたりする
@@ -729,11 +741,8 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
                 if result.synced and result.pending and not result.stuck:
                     notes.append(Unsent(f"まだ出せていない書き込みがある: {result.pending}"))
             else:
-                problem = repo.sync()
-                if problem:  # 取り込めたときも、出すのを休んでいる間なら、その残りは変えない
-                    repo.update_state(retry_after=time.time() + RETRY_SECONDS)
-                refresh_view(repo, config, now)
-            if problem:
+                problem = catch_up(repo, config, now)  # 取り込めたときも、出すのを休んでいる間なら、その残りは変えない
+            if problem and problem != REWRITTEN:  # 書き直されていることは、答えの先頭に、いつも出る(report.with_heading)
                 notes.append(f"最新を取り込めないので、手元にある分で答える: {problem.splitlines()[-1]}")
     except Busy:
         notes += ["この PC で、ほかの AI が書いているので、最新を取り込まずに、手元にある分を読んだ"] if latest else []

@@ -8,7 +8,7 @@ from typing import Iterable
 from . import custom, pages, setup
 from .common import COMMON, FORMAT, HOME_PAGE, NOT_READ, WikiError, load_config, now, some_of
 from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, offline, read_view, refresh, release, wiki_format
-from .repo import Repo, Tree, Unreadable, is_page, wiki_key
+from .repo import HALTED, Repo, Tree, Unreadable, is_page, wiki_key
 from .search import Index
 
 # 1 ページを読むときに、ほかのページの中身を待つ秒数
@@ -37,8 +37,8 @@ class Session:
             self.project = {}
         if chosen and wiki_key(chosen) != wiki_key(str(self.project.get("wiki") or "")):
             self.project = {}
-        # 新しいページの書き方: フォルダ、プロジェクト、人の既定の順
-        self.write = next((w for w in (self.rule.get("write"), self.project.get("write"), self.person.get("write")) if w), "auto")
+        # 新しいページの書き方と、それを決めた所。本人の設定(フォルダ、いつもの書き方の順)が先で、本人が決めていなければ、プロジェクトに従う
+        self.write, self.write_from = next(((w, where) for w, where in ((self.rule.get("write"), "このフォルダの設定"), (self.person.get("write"), "本人の設定"), (self.project.get("write"), "プロジェクトの設定")) if w), ("auto", "だれも決めていない"))
         # どれも無ければ、登録した wiki の先頭(既定)
         url = chosen or self.project.get("wiki") or next(iter(self.person.get("wikis") or []), "")
         if not url:
@@ -184,12 +184,22 @@ class Session:
         if not self.registered or not self.user:
             raise WikiError(f"この人は、まだ {wiki_key(self.url)} に書く設定をしていない。人に頼まれて書いているなら、wiki-manage スキルを案内する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
         missing = self._missing()
+        if self.repo.rewritten():
+            raise WikiError(HALTED, state="rewritten")
         if missing:
             raise WikiError(missing, state="git_error" if missing == NOT_FETCHED else "not_set_up")
         if self._outdated():
             raise WikiError(OUTDATED, state="outdated")
         if self.unsure:
             raise WikiError(self.unsure, state="git_error")
+
+    def require_permission(self) -> None:
+        """書く権限が無いなら、下書きと審査に手間をかける前に止まる。分からないとき(つながらなかった直後など)は、止めない。"""
+        if self.repo.state().get("unsynced"):  # 出せなかったので休んでいるだけのときは、確かめる(その理由が、権限かもしれない)
+            return
+        said = self.repo.unwritable()
+        if said:
+            raise WikiError(f"{wiki_key(self.url)} に書く権限が無いか、GitHub にログインしていない。人に 1 行で伝えて、元の作業を続ける。書けるようになったら、もう一度行う\n\ngit の返事: {said}", state="stopped")
 
     def writable_scopes(self) -> list[str]:
         return [COMMON, *([self.scope] if self.scope and self.scope != COMMON and self.scope not in self.shut else [])]

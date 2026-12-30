@@ -11,6 +11,7 @@ from .repo import wiki_key
 
 # 選べるもの: [値, 名前, 説明]。どの画面でも同じ言葉を使う
 CHOICES = {
+    "mine": [["", "決めない", "プロジェクトに任せる。プロジェクトも決めていなければ、自動"]],  # 本人の書き方では、これと write から選ぶ
     "write": [["auto", "自動", "条件を満たす知見を、AI が書く。中身に迷った所だけを聞く"], ["propose", "提案", "新しいページは、選択肢で聞いてから書く。今あるページの直しは、迷った所だけを聞く"], ["ask", "頼んだときだけ", "頼まれるまで書かない。探して読むのは、いつもどおり"]],
     "everywhere": [["off", "設定を置いたプロジェクトだけ", "ほかのフォルダでは、頼んだときだけ使う"], ["on", "PC 全体", "どのフォルダの作業でも、AI が自分から探して書く"]],
     "confirm_by": custom.CONDITIONS,
@@ -24,7 +25,7 @@ def show(person: dict | None = None) -> dict:
         raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に、設定の画面か setup-user で、使う wiki を決める", state="not_set_up")
     now = setup.settings_of(person)
     return {**now, "folders": setup.folders_shown(now), "names": {u: "/".join(wiki_key(u).split("/")[-2:]) for u in now["wikis"]}, "mark": setup.settings_mark(person), "choices": CHOICES, "home": str(Path.home()),
-            "guides": [str(p) for p in setup.person_guides()]}
+            "guides": [str(p) for p in setup.person_guides()], "old_guides": setup.old_guides(person)}
 
 
 def change(wanted: object, mark: str = "", yes: bool = True) -> dict:
@@ -73,7 +74,7 @@ def _change(now: dict, wanted: object, mark: str, yes: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 # 人が押したときだけ動かすもの。コマンドから動かすときは、`--yes` が要る
-ACTS = ("register", "init", "scope", "confirm", "policy", "icon")
+ACTS = ("register", "init", "scope", "confirm", "policy", "icon", "history")
 FIELDS = {"wiki": "URL", "user": "GitHub のユーザー名", "name": "scope の名前", "description": "scope の説明", "confirm_by": "確定の条件"}
 
 
@@ -95,8 +96,11 @@ def _icon() -> dict:
         return {"icon": False, "icons": []}
 
 
-def handle(asked: dict) -> dict:
-    """設定の画面から頼まれたこと 1 つ。do が無ければ、設定を変える(set)か、見せる。"""
+def handle(asked: dict, by_hand: bool = False) -> dict:
+    """設定の画面から頼まれたこと 1 つ。do が無ければ、設定を変える(set)か、見せる。
+
+    by_hand は、人がブラウザ(か、同じ画面を出す canvas)で押したか。AI も動かせるコマンドから来たものは、False。
+    """
     do, person = asked.get("do"), None
     if do is None:
         return {**look(), **change(asked["set"], str(asked.get("mark") or ""), yes=asked.get("yes") is True)} if "set" in asked else look()
@@ -117,10 +121,17 @@ def handle(asked: dict) -> dict:
     person = setup.load_person()
     if do == "project":
         return manage.project(asked.get("folder"), person, asked if asked.get("wiki") else None, yes=asked.get("yes") is True)
-    if do not in ("wiki", "init", "scope", "confirm", "policy"):
+    if do == "remove":  # yes でなければ、外すとどうなるかを答えるだけ
+        done = manage.remove(person, text("wiki"), asked.get("erase") is True, text("seen"), asked.get("yes") is True, by_hand)
+        return {**look(), **done} if asked.get("yes") is True else done
+    if do not in ("wiki", "init", "scope", "confirm", "policy", "history"):
         raise WikiError("頼まれたことが分からない", state="errors")
     repo, notes, done = manage.known(person, asked.get("wiki")), [], ""
-    if do == "init":
+    if do == "history":
+        if not by_hand:
+            raise WikiError("書き直された履歴に合わせるのは、人が、ブラウザで開いた設定の画面で、何が無くなるかを見て行う。コマンドからはできない", state="errors")
+        done = manage.follow(repo, text("mark"))
+    elif do == "init":
         confirm_by = text("confirm_by")
         if confirm_by not in CONFIRM_BY:  # つなぎに行く前に
             raise WikiError("確定の条件を選んでください", state="errors")

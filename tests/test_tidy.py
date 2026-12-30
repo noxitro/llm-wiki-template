@@ -852,6 +852,24 @@ class LeftQuestionTest(Case):
         doc = self.world.doc("render/a")
         self.assertEqual((bool(doc.get(X_SEEN)), bool(doc.get(X_SEEN_BY_PERSON)), doc.get(X_UNUSED)), (True, True, None))
 
+    def test_a_question_in_passing_is_not_a_look(self) -> None:
+        """ふだんの作業で close を聞けずに question を残し、答えが出ても、見直したことにはならない。"""
+        self.put(common__a=sound("甲の話", "甲。"))
+        for pc in (self.a, self.b):
+            pc.now = "2027-08-01T00:00:00Z"
+        said = r"(?m)^\d+\. common/a(?:\n   .*)*期限が切れた"
+        wrote = r"(?m)^\d+\. common/a(?:\n   .*)*審査を通らずに入った"
+        for reason in (said, wrote):
+            self.assertRegex(self.a.wiki("maintain"), reason)
+        asked = self.a.save(section("close", "common/a", base=self.a.base("common/a"), why="もう使わない"))
+        self.assertState(self.a.save(f"===== {MARK} remove close common/a", section("question", "common/a", base=self.a.base("common/a"), text="残すか"), draft=asked.id), "published")
+        self.assertTrue(self.world.doc("common/a").get(X_QUESTION))
+        self.assertState(self.b.save(section("seen", "common/a", base=self.b.base("common/a"))), "published")
+        doc = self.world.doc("common/a")
+        self.assertEqual((doc.get(X_QUESTION), doc.get(X_SEEN)), (None, None))
+        for reason in (said, wrote):
+            self.assertRegex(self.a.wiki("maintain"), reason)
+
     def test_leaving_a_question_is_not_having_looked(self) -> None:
         self.put(common__a=sound("甲の話", "甲。"))
         self.world.seed({OTHER: PROOF % f"token = {KEY}"})

@@ -497,13 +497,14 @@ class Applier:
         self._write(path, doc)
 
     def _question(self, op: dict) -> None:
-        """見直しで決められなかったことを、人に聞くまで、ページに残す。"""
+        """決められなかったことを、人に聞くまで、ページに残す。"""
         doc = self._open(op)
         there = pages.question_of(doc)
         if there and there != op["question"]:
             self.outcome.notes.append(f"{short(op['path'])}: 読んだ後に、別の質問が付いていたので、上書きしていない")
             return
-        self._look(op["path"], doc)
+        if (self.change.get("draft") or {}).get("maintain"):  # ふだんの作業では、ページの全部は見ていない
+            self._look(op["path"], doc)
         doc.set(X_QUESTION, {"text": op["text"], "at": format_time(self.saved_at), X_USER: self.change["user"]})
         self._write(op["path"], doc)
 

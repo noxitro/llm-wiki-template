@@ -134,6 +134,10 @@ select:hover, textarea:hover, input:is([type="search"], [type="text"]):hover { b
 .settings .calm:hover { background: var(--sunk); border-color: var(--frame); }
 .settings .band code { background: none; color: inherit; font-weight: 600; }
 .settings .says { white-space: pre-line; overflow-wrap: anywhere; }
+.settings .band ul, .settings .band p + p { margin-block-start: .25rem; }
+.settings .points { padding-inline-start: 1.25rem; list-style: disc; }
+.settings .leaving > .says { flex: 1; min-inline-size: 0; }
+.settings .choose { display: flex; flex-wrap: wrap; gap: .5rem; flex-basis: 100%; }
 .settings .band .small { background: transparent; color: inherit; border-color: currentColor; }
 .folders { margin-block-start: .75rem; border-block-start: 1px solid var(--line); }
 .folders > li { display: grid; gap: .4rem; padding-block: .85rem; border-block-end: 1px solid var(--line); }

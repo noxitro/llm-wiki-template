@@ -11,7 +11,9 @@ const NOW = {
   wikis: ['https://github.com/example/notes', 'https://github.com/example/second'],
   names: { 'https://github.com/example/notes': 'example/notes', 'https://github.com/example/second': 'example/second' },
   folders: [{ path: '/work/tool', wiki: '', write: '', off: null, used: true }],
+  old_guides: [] as string[],
   choices: {
+    mine: [['', '決めない', 'プロジェクトに任せる']],
     write: [['auto', '自動', '聞かずに書く'], ['propose', '提案', '聞いてから書く']],
     everywhere: [['off', 'プロジェクトだけ', ''], ['on', 'PC 全体', '']],
     submit: [['auto', '書き終わるたび', ''], ['manual', '頼んだとき', '']],
@@ -91,8 +93,8 @@ test('ためた分が公開されるときは、先に確かめる', async ($, o
 })
 
 const URL = 'https://github.com/example/notes'
-const STATE = { wiki: URL, started: true, scopes: ['common', 'tool', 'old'], shut: ['old'], rules: { confirm_by: 'other', min_verifications: 1, policies: {}, marks: { 'wiki.config.json': 'c1' }, problems: [] }, waiting: false, problem: '' }
-const HERE = { folder: '/work/here', exists: false, problem: '', notes: [], changed: [], foreign: false, wiki: '', scope: '', write: '' }
+const STATE = { wiki: URL, started: true, scopes: ['common', 'tool', 'old'], shut: ['old'], rules: { confirm_by: 'other', min_verifications: 1, policies: {}, marks: { 'wiki.config.json': 'c1' }, problems: [] }, waiting: false, problem: '', rewritten: null, public: '' }
+const HERE = { folder: '/work/here', exists: false, problem: '', notes: [], changed: [], exposed: '', foreign: false, wiki: '', scope: '', write: '' }
 
 test('まだ設定していなければ、URL を聞いて、つなぐ', async ($, on) => {
   const answers: Record<string, unknown> = { look: { ready: false, problem: '', choices: NOW.choices }, register: 'つながらない', wiki: { ...STATE, started: false, rules: null }, project: HERE, init: STATE }
@@ -234,5 +236,61 @@ test('プロジェクトの設定は、書くファイルを見せてから書�
   expect(await ui.find({ type: 'Text', text: /新しく作る/ })).toBeDefined()
   await ui.press({ key: 'write files' })
   expect(ran.at(-1)?.argv.includes('--yes')).toBe(true)
+  await ui.unmount()
+})
+
+test('書き方を、プロジェクトに任せられる', async ($, on) => {
+  const ran = python(on)
+  for (const surface of SURFACES) {
+    await $.command.run({ command: 'wiki-settings', args: '' })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    if (surface === 'mobile') await ui.press({ key: 'write -' })
+    else await ui.select({ key: 'write', value: '-' })
+    expect(ran.at(-1)?.set).toEqual({ write: '' })
+    await ui.unmount()
+  }
+})
+
+test('前の版の案内は、ボタンで新しくする', async ($, on) => {
+  const answers: Record<string, unknown> = { look: { ...NOW, everywhere: true, old_guides: ['/home/me/.claude/rules/llm-wiki.md'] } }
+  const ran = python(on, [], '', answers)
+  await $.command.run({ command: 'wiki-settings', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'guides' })
+  expect(ran.at(-1)?.set).toEqual({ everywhere: true })
+  expect(ran.at(-1)?.argv.includes('--yes')).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /案内を新しくしました/ })).toBeDefined()
+  expect(await ui.find({ key: 'guides' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('履歴が書き直されていたら、ブラウザで開いた画面へ案内するだけ', async ($, on) => {
+  const rewritten = { mark: 'n1', empty: false, lost: 3, gone: ['common/a'], gone_count: 1, changed: [], changed_count: 0, waiting: 0 }
+  const ran = python(on, [], '', { look: { ...NOW, wikis: [URL] }, wiki: { ...STATE, rewritten }, project: HERE })
+  await $.command.run({ command: 'wiki-settings', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'check' })
+  expect(await ui.find({ type: 'Text', text: /履歴が、書き直されています/ })).toBeDefined()
+  expect(await ui.find({ key: `confirm ${URL}` })).toBeUndefined()
+  await ui.press({ key: `history ${URL}` })
+  expect(ran.at(-1)?.argv.slice(-1)).toEqual(['settings'])
+  expect(ran.some(one => (one.set as { do?: string } | null)?.do === 'history')).toBe(false)
+  await ui.unmount()
+})
+
+test('だれにでも読めるときの注意と、プロジェクトの案内の違いを出す', async ($, on) => {
+  const answers: Record<string, unknown> = { look: { ...NOW, wikis: [URL] }, wiki: { ...STATE, public: 'ログインしなくても読めます。' }, project: { ...HERE, exists: true, wiki: URL, changed: ['.claude/rules/llm-wiki.md: 上書きする'] } }
+  python(on, [], '', answers)
+  await $.command.run({ command: 'wiki-settings', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'check' })
+  expect(await ui.find({ type: 'Text', text: /^ログインしなくても読めます。$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /今の版で書くものと違います/ })).toBeDefined()
+  expect(await ui.find({ key: 'write files' })).toBeDefined()
+  answers.project = { ...HERE, wiki: URL, changed: ['.llm-wiki.json: 新しく作る'], exposed: 'このプロジェクトは、だれでも読めます。' }
+  await ui.select({ key: 'project scope', value: 'tool' })
+  await ui.press({ key: 'preview' })
+  expect(await ui.find({ type: 'Text', text: /このプロジェクトは、だれでも読めます。/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /今の版で書くものと違います/ })).toBeUndefined()
   await ui.unmount()
 })

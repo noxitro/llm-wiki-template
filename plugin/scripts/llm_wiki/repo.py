@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -18,6 +19,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import zlib
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -31,12 +34,22 @@ os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 MAIN = "refs/llm-wiki/main"
 VIEW = "refs/llm-wiki/view"
+# 取り寄せたばかりで、前に取り込んだ所の続きかを、まだ確かめていない先端
+NEXT = "refs/llm-wiki/next"
 # その wiki だけの決まり(custom.py)を置く、ページとはつながらないブランチと、手元の印
 RULES_BRANCH = "rules"
 RULES = "refs/llm-wiki/rules"
 MIN_GIT = (2, 31)
 # 手元に無い中身を、取りに行かせずに「無い」と答えさせられる版
 NO_LAZY_FETCH = (2, 45)
+# リモートが空で作り直されているときに、新しい先端の番号の代わりに覚える印
+EMPTIED = "empty"
+# 書けると分かった後、もう確かめない間
+WRITABLE_SECONDS = 86400
+# 送る方だけが返事をしなかった後、確かめるのを休む間(下書きを何回かに分けて渡しても、そのたびに待たないように)
+UNANSWERED_SECONDS = 600
+# ログインせずに読めるかを確かめるのに、待つ秒数
+OPEN_SECONDS = 5
 # 短い待ちに間に合わなかった後、もう待たない間
 LATE_SECONDS = 120
 # 木の中の、フォルダの種別の番号
@@ -52,6 +65,8 @@ _GIT_SETTINGS = ("protocol.ext.allow=never", "core.quotepath=off", "i18n.commitE
 _WINDOW_RE = re.compile(r"(?:^|[\\/])git-(?:gui--)?askpass(?:\.exe)?$", re.IGNORECASE)
 # 頼んだ番号のものが、手元の写しの中で壊れている(その番号のものがあるので、取り寄せても置けない・途中で切れている)
 _BROKEN_RE = re.compile("cannot read existing object|unable to stream")
+# 書く権限が無いか、ログインしていないと、はっきり分かる返事
+_DENIED_RE = re.compile(r"Permission to \S+ denied|Permission denied \(|marked as read only|[Ww]rite access to \S+ not granted|repository was archived|returned error: 40[13]\b|Authentication failed|could not read (?:Username|Password)")
 
 
 class GitError(WikiError):
@@ -215,6 +230,35 @@ def wiki_key(url: str) -> str:
     if text.endswith(".git"):
         text = text[:-4]
     return text.lower()
+
+
+def _https(url: str) -> str:
+    """同じリポジトリを、ログインせずに開くときの URL。分からなければ空。"""
+    if "://" in url:
+        parts, port = _split(url)
+        if parts.scheme in ("http", "https"):
+            return parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl().rstrip("/")  # 名前や鍵が入っていると、そこまでが相手の名前だと思われる
+        return f"https://{parts.hostname}/{parts.path.strip('/')}" if parts.scheme == "ssh" and parts.hostname else ""
+    m = _SCP_RE.match(url)
+    return f"https://{m[1]}/{m[2].strip('/')}" if m and not re.match(r"^[A-Za-z]:", url) else ""
+
+
+def open_to_all(url: str) -> bool | None:
+    """ログインしなくても読めるリポジトリか。確かめられなければ None。
+
+    git は、その人のログインの情報を使ってしまうので、使わない。結果は後から変わるので、覚えておかない。
+    """
+    place = _https(url)
+    if not place:
+        return None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{place}/info/refs?service=git-upload-pack", headers={"User-Agent": "git/llm-wiki"}), timeout=OPEN_SECONDS) as answer:
+            return True if answer.status == 200 and answer.headers.get_content_type() == "application/x-git-upload-pack-advertisement" else None  # ログインの画面が返ることもある
+    except urllib.error.HTTPError as e:
+        e.close()
+        return False if e.code in (401, 404) else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -481,11 +525,17 @@ class Repo:
             if not self.exists():
                 self._clone()
 
-    def _clone(self) -> None:
-        """写しを作る。今の写しがあれば、新しい方ができてから入れ替える(途中で通信が切れても、今の写しで読める)。"""
+    def _clone(self, agreed: str | None = None) -> None:
+        """写しを作る。今の写しがあれば、新しい方ができてから入れ替える(途中で通信が切れても、今の写しで読める)。
+
+        前に取り込んだ所の続きでなければ、入れ替えずに止まる(rewritten)。agreed は、人が見て認めた新しい先端(空で作り直されたなら空)。それと同じときだけ、続きでなくても入れ替える。
+        """
         check_git_version()
         # 相手が返事をしないと、写しを作るのは何分も待つ。先に、短く確かめる
-        listed = run_git(["ls-remote", "--", self.url, "HEAD", f"refs/heads/{RULES_BRANCH}"], cwd=self.dir, env=ssh_env(self.url), timeout=30).text()
+        listed = run_git(["ls-remote", "--", self.url, "HEAD", "refs/heads/*"], cwd=self.dir, env=ssh_env(self.url), timeout=30).text()
+        last = self.last()
+        if agreed is None and self.rewritten() and self.rewritten() == (head_tip(listed) or EMPTIED):  # 前に比べたものと同じ。もう一度、全部を取り寄せない
+            raise WikiError(REWRITTEN, state="rewritten")
         for left in self.dir.glob("clone-*"):
             shutil.rmtree(left, onerror=_force_remove)
         tmp = Path(tempfile.mkdtemp(prefix="clone-", dir=self.dir))
@@ -496,6 +546,10 @@ class Repo:
             if branch == RULES_BRANCH:
                 raise WikiError(RULES_IS_DEFAULT, state="git_error")
             tip = run_git([f"--git-dir={fresh}", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd=tmp, check=False).text()
+            if not tip and last and _others(listed):
+                raise WikiError(NO_DEFAULT, state="git_error")
+            if tip != agreed if agreed is not None else last and not (tip and _continues(fresh, last, tip)):
+                raise WikiError(self._halt(tip), state="rewritten")
             if tip:
                 run_git([f"--git-dir={fresh}", "update-ref", MAIN, tip], cwd=tmp)
             if self.git_dir.exists():
@@ -508,7 +562,7 @@ class Repo:
                 raise
             self._torn = None
             # 先端が無くても、空とは決めない(既定ブランチの指す先が無いだけのことがある)。空かどうかは、sync が確かめる
-            self.update_state(branch=branch, fetched=time.time(), empty=False, view="", url=self.url)
+            self.update_state(branch=branch, fetched=time.time(), empty=False, view="", url=self.url, main=tip, rewritten="")
             if self._sync_rules(_rules_tip(listed)):
                 self.update_state(fetched=0)  # 次のコマンドが、間を空けずに、もう一度取り寄せる
         finally:
@@ -547,6 +601,34 @@ class Repo:
     def tip(self) -> str | None:
         """既定ブランチの、手元で分かっている先端。まだ何も無いリポジトリなら None。"""
         return self._at(MAIN) or None
+
+    def last(self) -> str:
+        """最後に取り込んだか、出した先端。写しの外に覚えておくので、写しが壊れても、作り直しても、新しい先端と比べられる。"""
+        return self.state().get("main") or (self.tip() if self.exists() else "") or ""
+
+    def rewritten(self) -> str:
+        """main の履歴が書き直されていて、取り込まずに止まっているなら、リモートで見た新しい先端(空で作り直されていれば EMPTIED)。ふだんは空。"""
+        return self.state().get("rewritten") or ""
+
+    def _halt(self, there: str) -> str:
+        """前に取り込んだ所の続きでない先端(there。空なら、リモートが空)を見た。取り込まずに、人が確かめるのを待つ。"""
+        self.update_state(rewritten=there or EMPTIED)
+        return REWRITTEN
+
+    def follow(self, shown: str) -> str | None:
+        """人が見て認めた新しい履歴(shown は、見せた時の rewritten)に合わせる(ロックの中で呼ぶ)。できなければ理由。
+
+        印を動かすだけにせず、写しを作り直す(消したくて書き直したものを、この PC の写しにも残さない)。
+        """
+        problem = self._sync()
+        if problem == REWRITTEN and self.rewritten() == shown:
+            problem = self._remake("" if shown == EMPTIED else shown)
+            for left in self.dir.glob("search-*") if not problem else ():  # 前の文章が入っている索引。次に探すときに作り直す
+                with suppress(OSError):
+                    left.unlink()
+        if problem == REWRITTEN:
+            raise WikiError("見せた後に、リモートの履歴がまた変わった。何も変えていない。もう一度、中身を見て決めてもらう", state="conflict")
+        return problem
 
     def unsure(self) -> bool:
         """先端が読めなくても、wiki がまだ空だとは言えない。最後の取り込みに失敗しているか、手元の写しが壊れている。"""
@@ -608,28 +690,38 @@ class Repo:
             return e.stderr
         text = listed.text()
         branch = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", text, re.MULTILINE)
-        tip = re.search(r"^([0-9a-f]{40,64})\s+HEAD$", text, re.MULTILINE)
+        tip = head_tip(text)
         if branch and branch.group(1) == RULES_BRANCH:  # 決まりを、ページだと思って読まない。ページを、決まりのブランチに書かない
             return RULES_IS_DEFAULT
-        if branch and branch.group(1) != self.state().get("branch"):
-            self.update_state(branch=branch.group(1))
-        if tip and tip.group(1) != self.tip():
-            problem = self._fetch()
-            if problem:
-                return problem
-        elif not tip and re.search(rf"\trefs/heads/(?!{RULES_BRANCH}$)", text, re.MULTILINE):
-            return "リモートの既定ブランチが、無いブランチを指している(ほかのブランチはある)。人に、リポジトリの既定ブランチの設定を直してもらう"
-        elif not tip and (self.tip() or self.git("rev-parse", "--git-dir", check=False).code):
-            # 空で作り直してある。手元の先端を今の main と思い続けると、捨てたはずの履歴を、次に書くときに全部 push してしまう。
-            # 先端が無くて写しの HEAD が壊れていても、git は相手に聞けるので、ここまで来る。直さないと、最初の中身を書けない
-            problem = self._remake()
-            if problem:
-                return problem
-        problem = self._sync_rules(_rules_tip(text))
+        rules_problem = self._sync_rules(_rules_tip(text))  # 先に合わせる。ページの方が止まっていても、決まりは新しくなる
+        problem = self._sync_main(tip, _others(text))
         if problem:
             return problem
+        seen = {"rewritten": "", "main": self.state().get("main") or self.tip() or "", **({"branch": branch.group(1)} if branch else {})}  # 名前は、取り込めた後に替える。止まっている間に、つながりの無いブランチへ出さない
+        if any((self.state().get(k) or "") != v for k, v in seen.items()):
+            self.update_state(**seen)
+        if rules_problem:
+            return rules_problem
         self.update_state(fetched=time.time(), empty=not tip, unsynced=False)
         return None
+
+    def _has(self, commit: str) -> bool:
+        """そのコミットが、手元にあるか。取り寄せない。"""
+        return not self.git("cat-file", "-e", commit + "^{commit}", env={"GIT_NO_LAZY_FETCH": "1"}, check=False).code
+
+    def _sync_main(self, tip: str, others: bool) -> str | None:
+        """ページのブランチを、リモートの先端(tip。無ければ空)に進める。others は、ほかのブランチがあるか。前に取り込んだ所の続きでなければ、進めずに理由を返す。"""
+        if not tip and others:
+            return NO_DEFAULT
+        if self.rewritten() and self.rewritten() == (tip or EMPTIED) and (not tip or self._has(tip)):  # 前に比べたものと同じ。手元に無ければ、何が無くなるかを見せられるように、取り寄せ直す
+            return REWRITTEN
+        last = self.last()
+        if tip:
+            return self._fetch(last) if tip != self.tip() or tip != last else None
+        if last:
+            return self._halt("")
+        # 先端が無くて写しの HEAD が壊れていても、git は相手に聞けるので、ここまで来る。直さないと、最初の中身を書けない
+        return self._remake() if self.git("rev-parse", "--git-dir", check=False).code else None
 
     def _sync_rules(self, there: str) -> str | None:
         """決まりのブランチを、リモートの先端(there。無ければ空)に合わせる(ロックの中で呼ぶ)。できなければ理由。
@@ -679,10 +771,10 @@ class Repo:
         """電源断などで、写しの設定か印(ref)の一覧が壊れている。つながっていても git が相手に聞けず、待っていても直らない。"""
         return self.git("config", "--get", "remote.origin.url", check=False).text() != self.url or bool(self.git("for-each-ref", "--format=%(refname)", check=False).code)
 
-    def _remake(self) -> str | None:
-        """手元の写しを、リモートから作り直す(ロックの中で呼ぶ)。未公開の分は outbox にあるので、無くならない。できなければ理由。"""
+    def _remake(self, agreed: str | None = None) -> str | None:
+        """手元の写しを、リモートから作り直す(ロックの中で呼ぶ)。未公開の分は outbox にあるので、無くならない。できなければ理由。agreed は _clone と同じ。"""
         try:
-            self._clone()
+            self._clone(agreed)
         except (OSError, WikiError) as e:
             return str(e) or type(e).__name__
         ssh_env.cache_clear()  # 壊れた設定からは、その人が決めた ssh を読めていない
@@ -690,20 +782,91 @@ class Repo:
         self.update_state(fetched=0, unsynced=False)
         return None
 
-    def _fetch(self) -> str | None:
-        # 既定ブランチの名前が変わっても、履歴が書き直されても追いつけるように、名前でなく HEAD を + 付きで取る
-        args = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", f"+HEAD:{MAIN}")
+    def _fetch(self, last: str) -> str | None:
+        """新しい先端を取り寄せ、前に取り込んだ所(last)の続きなら、そこへ進む。"""
+        # 既定ブランチの名前が変わっても追いつけるように、名前でなく HEAD を取る。先に別の印に取り、比べてから進める
+        args = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", f"+HEAD:{NEXT}")
         try:
             done = self.git(*args, timeout=120, check=False)
             if not done.code:
-                return None
+                new = self._at(NEXT)
+                try:
+                    if not _continues(self.git_dir, last, new):
+                        return self._halt(new)
+                    self._set_ref(MAIN, new)
+                    self.update_state(main=new)
+                    return None
+                except GitError:  # 手元の履歴が壊れていて、比べられないか、進められない。作り直した写しで比べる
+                    return self._remake()
             if self.git("ls-remote", "origin", "HEAD", timeout=30, check=False).code:
                 return _tail(done.error()) or "取り込めなかった"
         except GitError as e:
             return e.stderr
         # つながるのに取り込めないのは、手元の写しが壊れているとき
         problem = self._remake()
-        return problem and (_tail(done.error()) or problem)
+        return problem and (problem if problem == REWRITTEN else _tail(done.error()) or problem)
+
+    def unwritable(self) -> str:
+        """書く権限が無いか、ログインしていないと、はっきり分かったときだけ、その返事。書けるか、分からなければ空。
+
+        公開済みの先端を、送るまねだけする。一度書けると分かれば、しばらくは確かめない。
+        """
+        tip = self.tip()
+        if not tip or self.writable() or self._lately("unanswered", UNANSWERED_SECONDS):
+            return ""
+        try:
+            done = self._send(["--dry-run", f"{tip}:refs/heads/{self.branch}"], timeout=30)
+        except GitError:  # 時間切れ。続くコマンドを、同じだけ待たせない
+            with suppress(Busy), self.lock(timeout=1):
+                self.update_state(unanswered=self._stamp())
+            return ""
+        said = done.error()
+        if done.code not in (0, 1):  # 1 は、相手には届いて、先端が進んでいただけなど
+            if _DENIED_RE.search(said) and self.reachable():
+                return _tail(said)
+            with suppress(Busy), self.lock(timeout=1):  # ssh は、返事の無い相手を、時間切れより前にあきらめることがある
+                self.update_state(unanswered=self._stamp())
+            return ""
+        with suppress(Busy), self.lock(timeout=1):  # 順番が来なければ、覚えない(次に、もう一度確かめるだけ)
+            self.update_state(writable=self._stamp(), unanswered=None)
+        return ""
+
+    def writable(self) -> bool:
+        """少し前に、書けると分かっているか。"""
+        return self._lately("writable", WRITABLE_SECONDS)
+
+    def _stamp(self) -> dict:
+        return {"url": self.url, "at": time.time()}
+
+    def _lately(self, name: str, seconds: float) -> bool:
+        """state.json に覚えた印(_stamp)が、この URL のもので、まだ古くないか。"""
+        known = self.state().get(name)
+        return isinstance(known, dict) and known.get("url") == self.url and 0 <= time.time() - known.get("at", 0) < seconds
+
+    def _send(self, args: list[str], timeout: float) -> Done:
+        # PC の push 前の検査(フック)には、作業フォルダがある前提で書かれたものがある。検査が動くように、空のフォルダを渡す
+        desk = self.dir / "worktree"
+        desk.mkdir(exist_ok=True)
+        # 差分だけを送る形(thin)にすると、元になる前の中身を、送る前に取り寄せる。消したい根拠まで、この PC に届く
+        *options, what = args
+        return run_git([f"--git-dir={self.git_dir}", f"--work-tree={desk}", "push", "--porcelain", "--no-thin", *options, "origin", what],
+                       cwd=desk, env=ssh_env(self.url, self.git_dir), timeout=timeout, check=False)
+
+    def erase(self, copy: bool = True) -> list[str]:
+        """この PC に置いた、この wiki の分(写し・出していない書き込み・下書き)を消す(ロックの中で呼ぶ)。消せなかったものの名前を返す。
+
+        copy でなければ、写しと、最後に取り込んだ所の番号は残す(次に取り込むときに、履歴が書き直されていないかを比べられる)。
+        ロックのファイルは残す。消すと、待っている別のセッションと、別々のロックを握ることになる。
+        """
+        locks = ("lock", "drafts.lock", *(() if copy else (self.git_dir.name, self.state_file.name)))
+        for path in [p for p in self.dir.iterdir() if p.name not in locks]:
+            if path.is_dir():
+                shutil.rmtree(path, onerror=_force_remove)
+            else:
+                with suppress(OSError):
+                    path.unlink()
+        self._torn = None
+        return sorted(p.name for p in self.dir.iterdir() if p.name not in locks)
 
     def reachable(self) -> bool:
         """今、相手につながるか。"""
@@ -820,9 +983,9 @@ class Repo:
             return False
         return True
 
-    def log(self, *args: str, check: bool = False) -> str:
+    def log(self, *args: str, check: bool = False, env: dict[str, str] | None = None) -> str:
         """履歴。.mailmap とその人の設定(log.follow)は使わない。どちらも、まだ取り寄せていない中身が要る。"""
-        return self.git("-c", "log.follow=false", "log", "--no-color", "--no-mailmap", *args, timeout=120, check=check).stdout.decode("utf-8", "replace")
+        return self.git("-c", "log.follow=false", "log", "--no-color", "--no-mailmap", *args, env=env, timeout=120, check=check).stdout.decode("utf-8", "replace")
 
     def had(self, commit: str | None, path: str, oid: str) -> bool:
         """そのファイルの中身が、この番号だったことがあるか。履歴だけで分かるので、中身を取り寄せられなくてもよい。"""
@@ -925,21 +1088,22 @@ class Repo:
             self._remake()
         if off:
             return "! [rejected] 手元の先端が、当てた後に進んだ"
-        # PC の push 前の検査(フック)には、作業フォルダがある前提で書かれたものがある。検査が動くように、空のフォルダを渡す
-        desk = self.dir / "worktree"
-        desk.mkdir(exist_ok=True)
         # 当てた先端のままのブランチにだけ出す。取り込んだ後に既定ブランチの名前が変わっていたとき、前の名前のブランチを新しく作ってしまわないように
         lease = f"--force-with-lease=refs/heads/{branch}:{tip or ''}"
         try:
-            # 差分だけを送る形(thin)にすると、元になる前の中身を、送る前に取り寄せる。消したい根拠まで、この PC に届く
-            done = run_git([f"--git-dir={self.git_dir}", f"--work-tree={desk}", "push", "--porcelain", "--no-thin", lease, "origin", f"{commit}:refs/heads/{branch}"],
-                           cwd=desk, env=ssh_env(self.url, self.git_dir), timeout=120, check=False)
+            done = self._send([lease, f"{commit}:refs/heads/{branch}"], timeout=120)
         except GitError as e:
+            self.update_state(unanswered=self._stamp())
             return e.stderr or "終わらなかった"
         if not done.code:
             self._set_ref(RULES if rules else MAIN, commit)
-            self.update_state(**({"rules": commit} if rules else {"fetched": time.time(), "empty": False}))
+            self.update_state(**({"rules": commit} if rules else {"fetched": time.time(), "empty": False, "main": commit, "writable": self._stamp()}), unanswered=None)
             return None
+        if _DENIED_RE.search(done.error()):
+            if not rules:
+                self.update_state(writable=None)
+        elif done.code != 1:  # 相手に届かずに終わった(断られたときは 1)
+            self.update_state(unanswered=self._stamp())
         lines = [ln.strip() for ln in (done.stdout + b"\n" + done.stderr).decode("utf-8", "replace").splitlines()]
         # 断られた印の行(`! <番号>:refs/heads/main [remote rejected] (…)`)は、サーバーの説明がどれだけ長くても残す。番号は毎回違うので、同じ理由をまとめられるように外す
         marks = [re.sub(r"^!\s+\S+:refs/heads/\S+\s+", "! ", ln) for ln in lines if ln.startswith("!")]
@@ -948,6 +1112,41 @@ class Repo:
 
 
 RULES_IS_DEFAULT = f"リモートの既定ブランチが、決まりを置く `{RULES_BRANCH}` になっている。人に、リポジトリの設定で、ページのブランチ(main など)を既定にしてもらう"
+
+
+NO_DEFAULT = "リモートの既定ブランチが、無いブランチを指している(ほかのブランチはある)。人に、リポジトリの既定ブランチの設定を直してもらう"
+REWRITTEN = "main の履歴が書き直されている(前に取り込んだ所が、今の main に無い)ので、取り込まずに止めてある。設定の画面で確かめる"
+# AI に出すときは、することも付ける
+HALTED = f"wiki の {REWRITTEN}。読めるのは、この PC にある前の分だけで、書くのも止めてある。人に 1 行で伝える: わざと書き直したのかを、管理する人に確かめ、確かめたら、人がブラウザで開いた設定の画面で合わせる(AI は合わせられない)"
+
+
+def _continues(git_dir: Path, old: str, new: str) -> bool:
+    """new が、old の続きか。old が手元に無くても答える。履歴が壊れていて分からなければ GitError。"""
+    if not old:
+        return True
+    env = {"GIT_NO_LAZY_FETCH": "1"}  # 渡さないと、捨てられた前のコミットを、サーバーから取り寄せることがある
+    if not run_git([f"--git-dir={git_dir}", "merge-base", "--is-ancestor", old, new], cwd=git_dir, env=env, check=False).code:
+        return True
+    return old in run_git([f"--git-dir={git_dir}", "rev-list", new], cwd=git_dir, env=env).text().split()
+
+
+def head_of(url: str) -> str:
+    """リモートの既定ブランチの先端。無いか、すぐに答えなければ空。"""
+    try:
+        return head_tip(run_git(["ls-remote", "--", url, "HEAD"], env=ssh_env(url), timeout=10, check=False).text())
+    except GitError:
+        return ""
+
+
+def head_tip(listed: str) -> str:
+    """`ls-remote` の出力から、既定ブランチの先端。無ければ空。"""
+    found = re.search(r"^([0-9a-f]{40,64})\s+HEAD$", listed, re.MULTILINE)
+    return found.group(1) if found else ""
+
+
+def _others(listed: str) -> bool:
+    """`ls-remote` の出力に、決まりのほかのブランチがあるか。"""
+    return bool(re.search(rf"\trefs/heads/(?!{RULES_BRANCH}$)", listed, re.MULTILINE))
 
 
 def _rules_tip(listed: str) -> str:

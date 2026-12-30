@@ -516,6 +516,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     session.require_writable()
     if session.write == "ask" and not (asked or maintain or draft_id):
         raise WikiError(ONLY_ASKED, state="off")
+    session.require_permission()
     if (pick is not None or answered) and not draft_id:
         raise WikiError("--pick と --answered は、`save --id <番号>` と一緒に使う", state="errors")
     if answered and later is not None:

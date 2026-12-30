@@ -562,6 +562,19 @@ class ShelfTest(_Seen):
         self.assertIs(wiki.library, library)
         self.assertEqual(wiki.library.now, parse_time("2026-12-20T00:00:00Z"))
 
+    def test_a_copy_taken_away_while_it_waited(self) -> None:
+        """取り込む順番を待つ間に、wiki を外して写しを消した。登録の無い wiki の写しを、作り直さない。"""
+        wiki, file = wikis.Wiki(places()[0]), setup.person_file()
+        wiki._read()
+        mine, repo = file.read_text(encoding="utf-8"), wiki.library.repo
+        self.addCleanup(repo.ensure_clone)
+        self.addCleanup(file.write_text, mine, encoding="utf-8")
+        file.write_text(json.dumps({**json.loads(mine), "wikis": []}), encoding="utf-8")
+        shutil.rmtree(repo.git_dir, onerror=repo_module._force_remove)
+        waits = wiki._fetch()
+        self.assertFalse(repo.exists())
+        self.assertEqual((waits, wiki.problem), (wikis.REFUSED, wikis.LEFT))
+
     def test_failed_fetch_stays_here(self) -> None:
         """取り込めないのが、このサーバーの環境のせいでも、AI の側の取り込みと公開は止めない。AI の側の失敗も、ここへは持ち込まない。"""
         wiki = wikis.Wiki(places()[0])
@@ -677,6 +690,13 @@ class OutageTest(_Seen):
                 self.assertEqual((self.wiki.state()["step"], self.wiki.state()["version"]), ("ready", before.version))
             self.wiki._read()
         self.assertTrue(before.repo.exists())
+
+    def test_a_wiki_taken_off_is_not_copied_again(self) -> None:
+        before = self.wiki.library
+        shutil.rmtree(before.repo.dir, onerror=repo_module._force_remove)
+        with mock.patch.object(wikis, "places", return_value=[]), mock.patch.object(Repo, "_clone", side_effect=AssertionError("写しを作り直した")), self.assertRaisesRegex(WikiError, "登録を外して"):
+            self.wiki._read()
+        self.wiki._read()  # もう一度足せば、読める
 
     def test_bad_moment_is_not_remembered(self) -> None:
         """先端を読めない一瞬に作った答えを、覚えない。"""
