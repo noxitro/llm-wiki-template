@@ -521,6 +521,7 @@ class Builder:
 UNSURE_MAX = 500
 CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。"
 LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
+HAND_BACK = "裏で書いている `wiki-write` なら、聞かずに、この返事の全部を、頼んだ側に返して終わる。人の答えが届いたら、下のとおりに続ける。"
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
 GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使う AI に、書きかけがあると知らせる)。"
 
@@ -746,6 +747,7 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
         titles = {op["path"]: text_of((load(session.open(), op["path"]) or Doc({})).get("title")) for op in closing}
         only = "" if unsure or any(s.kind not in ("close", "evidence") for s in draft.sections) else f"(ほかに無ければ、`discard {draft.id}`)"
         return Reply("ask", [
+            HAND_BACK, "",
             f"「使わない」にするページは、人に選んでもらう。{CHOOSE}",
             "質問: 「次のページを「使わない」にしてよいですか?」選択肢は「使わない」と「そのまま残す」。題名と理由を添える(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える):",
             *(f"- {short(op['path'])}: {one_line(titles[op['path']])} — {op['why']}" for op in closing), "", *doubt,
@@ -754,11 +756,13 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
             f"- 人が答えられないなら(選択肢を出すツールが無い、質問を閉じられた): `remove close <パス>` と、人に聞くことを 1 行で書いた `question <パス>` を、`save --id {draft.id}` で渡す(ページに残り、次に読んだ人に聞く){'。ほかの迷った所は、`--later` で残す' if unsure and not draft.data['maintain'] else ''}", how, *_written(draft)], draft)
     if not new:
         return Reply("ask", [
+            HAND_BACK, "",
             f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}", "", *doubt,
             f"- 答えをもらったら: 答えに合わせて直した区切りを、`save --id {draft.id} --answered` で渡す(直す所が無ければ、何も渡さずに動かす)",
             f"- 要らないと言われたら: `discard {draft.id}`", cannot, how, *_written(draft)], draft)
     one = len(new) == 1
     return Reply("ask", [
+        HAND_BACK, "",
         f"この新しいページは、人に選んでもらってから書く。{CHOOSE}",
         f"質問: 「{'この知見' if one else 'これらの知見'}を wiki に新しく書きますか?」" + ("選択肢は「書く」と「書かない」。題名と説明を添える:" if one else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢の数に上限があれば、質問を分ける):"),
         *(f"- {short(op['path'])}: {op['fields']['title']} — {op['fields']['description']}" for op in new), "", *doubt,

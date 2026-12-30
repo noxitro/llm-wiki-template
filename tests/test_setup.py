@@ -444,19 +444,19 @@ class NoPermissionTest(WikiTest):
     def test_stops_before_the_draft(self) -> None:
         a, said = self.world.pc("alice"), "ERROR: Permission to acme/team-wiki.git denied to alice."
         with mock.patch.object(Repo, "unwritable", return_value=said) as asked:
-            for got in (a.wiki("guide", "ingest"), a.wiki("guide", "maintain"), a.save(evidence(), page())):
+            for got in (a.wiki("guide", "delegate"), a.wiki("guide", "ingest"), a.wiki("guide", "maintain"), a.save(evidence(), page())):
                 self.assertIn("書く権限が無いか、GitHub にログインしていない", self.assertState(got, "stopped"))
                 self.assertIn(said, got)
-            self.assertEqual(asked.call_count, 3)
+            self.assertEqual(asked.call_count, 4)
             self.assertNotIn("書く権限が無い", a.wiki("search", "x"))
-            self.assertEqual(asked.call_count, 3, "読むだけなら確かめない")
+            self.assertEqual(asked.call_count, 4, "読むだけなら確かめない")
             a.repo.update_state(retry_after=time.time() + 60)
             self.assertState(a.wiki("guide", "ingest"), "stopped")  # 出せずに休んでいる理由が、権限のこともある
-            self.assertEqual(asked.call_count, 4)
+            self.assertEqual(asked.call_count, 5)
             with mock.patch.object(Repo, "sync", return_value="通信できない"):
                 a.repo.update_state(unsynced=True)
                 self.assertNotIn("書く権限が無い", a.wiki("guide", "ingest"))
-            self.assertEqual(asked.call_count, 4, "つながらなかった直後は、確かめない")
+            self.assertEqual(asked.call_count, 5, "つながらなかった直後は、確かめない")
         self.assertEqual(list((a.repo.dir / "drafts").glob("*.json")), [])
 
     def test_a_person_who_only_asks_is_not_told_every_time(self) -> None:
@@ -464,7 +464,7 @@ class NoPermissionTest(WikiTest):
         a = self.world.pc("alice")
         a.screen(set={"write": "ask"})
         with mock.patch.object(Repo, "unwritable", return_value="ERROR: Permission to a/b denied to alice.") as asked:
-            for got in (a.wiki("guide", "ingest"), a.save(evidence(), page())):
+            for got in (a.wiki("guide", "delegate"), a.wiki("guide", "ingest"), a.save(evidence(), page())):
                 self.assertState(got, "off")
             asked.assert_not_called()
             for got in (a.wiki("guide", "ingest", "--asked"), a.save(evidence(), page(), args=("--asked",))):

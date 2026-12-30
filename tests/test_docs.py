@@ -21,8 +21,8 @@ from llm_wiki.output import FENCE_NOTE
 
 SKILLS = sorted((PLUGIN / "skills").glob("*/SKILL.md"))
 RULES = sorted((PLUGIN / "rules").glob("*.md"))
-AGENT = PLUGIN / "com.github.copilot" / "agents" / "wiki-review.agent.md"
-TEXTS = [*SKILLS, *RULES, AGENT, ROOT / "README.md", ROOT / "AGENTS.md", *sorted((PLUGIN / "page-repo").rglob("*.md"))]
+AGENTS = {p.name.removesuffix(".agent.md"): p for p in sorted((PLUGIN / "com.github.copilot" / "agents").glob("*"))}
+TEXTS = [*SKILLS, *RULES, *AGENTS.values(), ROOT / "README.md", ROOT / "AGENTS.md", *sorted((PLUGIN / "page-repo").rglob("*.md"))]
 
 
 def read(path) -> str:
@@ -76,6 +76,25 @@ class SkillTest(unittest.TestCase):
                               "**基本**": 3, "PowerShell なら": 3, "`state: review` が返ったら": 3, "結果が後から届く": 3}.items():
             found = [ln for path in SKILLS for ln in read(path).splitlines() if ln.startswith(start)]
             self.assertEqual((len(found), len(set(found))), (skills, 1), start)
+
+
+class AgentTest(unittest.TestCase):
+    def test_each_can_do_its_own_work_only(self) -> None:
+        tools = {name: set(Doc.parse(read(path)).get("tools")) for name, path in AGENTS.items()}
+        self.assertEqual(tools, {"wiki-review": {"Bash", "PowerShell", "Read"},  # 審査する側は、書くことも、ほかの AI に頼むこともできない
+                                 "wiki-write": {"Bash", "PowerShell", "Read", "Write", "Edit", "Agent", "Skill"}})  # スキルを呼べないと、許可を取れない
+        for name, path in AGENTS.items():
+            head = Doc.parse(read(path))
+            self.assertEqual(head.get("name"), name)
+            self.assertLessEqual(len(head.get("description")), 1024)
+            self.assertLessEqual(set(re.findall(r"`(--[a-z]+)`", read(path))), {o for options in commands(wiki).values() for o in options}, name)
+
+    def test_whoever_we_call_exists(self) -> None:
+        ingest, replies = PLUGIN / "skills" / "wiki-ingest" / "SKILL.md", PLUGIN / "scripts" / "llm_wiki" / "save.py"
+        for path in (ingest, replies, *RULES, *AGENTS.values()):
+            self.assertLessEqual(set(re.findall(r"`(wiki-[a-z]+)`", read(path))), {*AGENTS, *(p.parent.name for p in SKILLS)}, path)
+        for path in (ingest, replies, PLUGIN / "rules" / "delegate.md"):
+            self.assertIn("`wiki-write`", read(path))
 
 
 class RuleTest(unittest.TestCase):
@@ -231,8 +250,9 @@ class PackageTest(unittest.TestCase):
         claude, copilot = (json.loads(read(PLUGIN / p)) for p in (".claude-plugin/plugin.json", "plugin.json"))
         self.assertEqual({k: claude[k] for k in copilot if k != "$schema"}, {k: v for k, v in copilot.items() if k != "$schema"})
         self.assertIn("agent-plugins.org", copilot["$schema"])  # 無いと、Copilot が com.github.copilot を読まない
-        for path in (claude["agents"], claude["hooks"], claude["types"]):
+        for path in (claude["hooks"], claude["types"]):
             self.assertTrue((PLUGIN / path).is_file(), path)
+        self.assertEqual({(PLUGIN / path).resolve() for path in claude["agents"]}, {path.resolve() for path in AGENTS.values()})  # Copilot は、フォルダの中を全部読む
         self.assertEqual(json.loads(read(PLUGIN / claude["hooks"]))["hooks"], {})  # 古い Copilot が、フックのファイルとして読む
         folder = PLUGIN / "com.github.copilot" / "extensions" / "llm-wiki-settings"
         declared = json.loads(read(folder / "extension.json"))
@@ -255,7 +275,7 @@ class PackageTest(unittest.TestCase):
         # 許していない `python …/wiki.py` が、手順と審査役の文に残らないこと
         old, new = re.search(r"sed -i 's\|(.+?)\|(.+?)\|g' llm-wiki/plugin/skills/\*/SKILL\.md llm-wiki/plugin/com\.github\.copilot/agents/\*\.md", text).groups()
         self.assertEqual(new, "llm-wiki")
-        for path in (PLUGIN / "skills" / "wiki-lint" / "SKILL.md", AGENT):
+        for path in (PLUGIN / "skills" / "wiki-lint" / "SKILL.md", AGENTS["wiki-review"]):
             body = read(path).split("---", 2)[2]
             self.assertIn(old, body)
             self.assertNotIn("CLAUDE_PLUGIN_ROOT", body.replace(old, new), path)

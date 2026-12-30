@@ -1,11 +1,11 @@
 {
   "name": "llm-wiki",
-  "version": "1.14.1",
+  "version": "1.16.0",
   "description": "作業の前に探し、確かめた知見を書く。機械の点検と別の AI の審査を通ると、wiki に公開される",
   "author": { "name": "noxitro" },
   "repository": "https://github.com/noxitro/llm-wiki-template",
   "license": "MIT",
-  "agents": "./com.github.copilot/agents/wiki-review.agent.md",
+  "agents": ["./com.github.copilot/agents/wiki-review.agent.md", "./com.github.copilot/agents/wiki-write.agent.md"],
   "hooks": "./mod/hooks.json",
   "types": "./types/index.d.ts"
 }
