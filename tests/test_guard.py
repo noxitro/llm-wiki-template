@@ -122,6 +122,17 @@ class UnattendedTest(GuardCase):
         self.assertIn("--pick", self.assertState(self.a.wiki("save", "--id", reply.id, stdin=""), "ask"))
         self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin="")), "published")
 
+    def test_only_looked_at_by_another_work(self) -> None:
+        """予定した実行が開いて見ただけの下書きに、書いた作業の人は答えられる。見た側は、付け忘れても答えられない。"""
+        self.a.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": "alice", "email": "alice@users.noreply.github.com", "submit": "auto", "wikis": [self.world.url], "write": "propose"}), encoding="utf-8")
+        self.a.work = "one"
+        reply = self.assertState(self.a.save(evidence(), page()), "ask")
+        self.a.work = "two"
+        self.a.wiki("save", "--id", reply.id, "--unattended", stdin="")
+        self.assertIn("人が見ていない実行では", self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin=""), "errors"))
+        self.a.work = "one"
+        self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin="")), "published")
+
     def test_a_person_with_ci_set(self) -> None:
         self.a.write(evidence(), page())
         self.a.env = {"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}

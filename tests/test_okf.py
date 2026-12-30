@@ -332,6 +332,8 @@ class CommandTest(WikiTest):
                 ("> [乙][b]\n>\n> [b]: b.md", "> [乙][b]\n>\n> [b]: ../build/b.md"),
                 ("[乙][b]\n\n[b]:\n  b.md \"題\"", "[乙][b]\n\n[b]:\n  ../build/b.md \"題\""),
                 ("<!-- 前:\n\n[b]: old.md\n-->\n[乙][b]\n\n[b]: <b.md>", "<!-- 前:\n\n[b]: old.md\n-->\n[乙][b]\n\n[b]: ../build/b.md"),
+                ("> [補足]: b は先に止める。\n\n- 出力\n      [info]: b started\n\n> [注意]:\n> b を止める。", "> [補足]: b は先に止める。\n\n- 出力\n      [info]: b started\n\n> [注意]:\n> b を止める。"),
+                ("[b]: b.md 'x'\n\n[c]:\n```\nb.md\n```\nb.md", "[b]: ../build/b.md 'x'\n\n[c]:\n```\nb.md\n```\nb.md"),
                 ("[乙][b]\n\n```\n[b]: b.md\n```\n\n[b]: b.md", "[乙][b]\n\n```\n[b]: b.md\n```\n\n[b]: ../build/b.md"))):
             with self.subTest(body=body):
                 self.assertEqual(pages.rewrite_links(body, "wiki/common/link/a.md", {"wiki/common/build/b.md"}.__contains__, old_source="wiki/common/build/a.md"), expected)
@@ -343,6 +345,14 @@ class CommandTest(WikiTest):
                 self.assertState(self.a.save(page(name, base=self.a.base(name), body=None, tags="linker")), "published")
                 self.assertEqual([self.world.doc(name).get(k) for k in ("status", "stale_after")], ["stable", "来年"])
         self.assertState(self.a.save(section("move", "common/build/b", to="common/link/b", base=self.a.base("common/build/b")), maintain=True), "published")
+
+    def test_a_bad_limit_is_moved_while_reopening(self) -> None:
+        self.seed(common__build__a=self.ours("甲", stale_after="来年"))
+        asked = self.assertState(self.a.save(section("close", "common/build/a", base=self.a.base("common/build/a"), why="もう使わない")), "ask")
+        self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "published")
+        base = self.a.base("common/build/a")
+        self.assertState(self.a.save(section("reopen", "common/build/a", base=base), section("move", "common/build/a", to="common/link/a", base=base)), "published")
+        self.assertEqual([self.world.doc("common/link/a").get(k) for k in ("status", "stale_after")], ["stable", "来年"])
 
     def test_moving_keeps_unused_lines(self) -> None:
         self.seed(common__build__a=self.ours("甲", "**要点**: [乙][b]。[^log-11111111]\n\n[b]: b.md\n[c]: b.md\n[//]: # (控え)\n[d]: disk/full"), common__build__b=self.ours("乙"))

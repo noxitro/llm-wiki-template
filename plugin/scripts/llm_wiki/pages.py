@@ -23,9 +23,10 @@ REFERENCE_LINK_RE = re.compile(r"\[(?!\^)[^\]\[]+\]\[(?!\^)[^\]\[]*\]|^ {0,3}\[(
 _DEFINITION_RE = re.compile(r"^ {0,3}\[(?!\^)((?:[^\[\]\\]|\\.){1,999})\]:[ \t]*(<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*$")
 _REFERENCE_RE = re.compile(r"(?<!\\)(!?)\[(?!\^)((?:[^\[\]\\]|\\.|\[[^\[\]]*\]){1,1000})\](?:\[(?!\^)((?:[^\[\]\\]|\\.){0,999})\]|(?!\[(?!\^)|\())")
 _BREAK_RE = re.compile(r"^ {0,3}(?:#{1,6}(?:\s|$)|\[\^[^\]]+\]:|(?:[-*_][ \t]*){3,}$|=+[ \t]*$|<!--.*-->|-->)")  # この次の行からは、新しい段落になる
-# 定義の行の、行き先より前と、行き先。引用の中と、行き先を次の行に書いたものも含む(ページを移すとき、行き先だけを直すのに使う)
-_DESTINATION_RE = re.compile(r"^([ \t>]*\[(?!\^)(?:[^\[\]\\]|\\.){1,999}\]:[ \t]*)(<[^<>]*>|[^\s<]\S*)?")
-_NEXT_LINE_RE = re.compile(r"^([ \t>]*)(<[^<>]*>|[^\s<>]\S*)")
+# 定義の行の、行き先より前と、行き先。引用の中と、行き先を次の行に書いたものも含む(ページを移すとき、行き先だけを直すのに使う)。後ろに続いてよいのは題名だけで、ほかの語が続けば、定義に見えるだけの文
+_ONLY_TITLE = r"(?=(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*$)"
+_DESTINATION_RE = re.compile(r"^([ \t>]*\[(?!\^)(?:[^\[\]\\]|\\.){1,999}\]:[ \t]*)(?:(<[^<>]*>|[^\s<]\S*)" + _ONLY_TITLE + "|$)")
+_NEXT_LINE_RE = re.compile(r"^([ \t>]*)(<[^<>]*>|[^\s<>]\S*)" + _ONLY_TITLE)
 _CHECKBOX_RE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[[xX]\](?=\s)")
 WIKILINK_RE = re.compile(r"\[\[[^\]\[]+\]\]")
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
@@ -340,6 +341,8 @@ def rewrite_links(text: str, source: str, exists: Callable[[str], bool], old_sou
             waiting = bool(m and not m[2])
             if m and m[2] and (path := resolve(old_source, m[2])) and (exists(path) or exists(path + ".md")):
                 line = m[1] + one(m[2]) + line[m.end(2):]
+        else:
+            waiting = False
         out.append(line)
     return "\n".join(out)
 

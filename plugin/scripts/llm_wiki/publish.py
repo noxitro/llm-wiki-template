@@ -255,7 +255,8 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
             # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、移す操作では直せないもの(LEFT_BY_MOVE)だけ。
             # 「使わない」をやめたときは、やめた後の形で前と比べる(「使わない」ページには、点検しない所がある)
             old, new = load(before, home, soft=True), load(after, path)
-            was = pages.reopened(old, config).render() if old and new and pages.closed(old) and not pages.closed(new) else before.read(home) or ""
+            back = pages.reopened(old, config) if old and new and pages.closed(old) and not pages.closed(new) else None
+            was, limit = back.render() if back else before.read(home) or "", (back or old or Doc({})).get("stale_after")
             forms = [was]
             if old and old.fields:  # 書き戻すときに、根拠の場所の書き方をそろえる。それだけの違いで、前からの誤りを、新しい誤りとみなさない
                 forms.append(pages.root_sources(Doc.parse(was), home).render())
@@ -263,7 +264,7 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
             if old is not None and not strings_of(old.get("tags")):  # 前からタグの無いページは、何をするときも、それだけでは止めない
                 known.add(NO_TAGS)
             # 知らない status のページでは、status を直して初めて点検に出る
-            if path not in outcome.rewritten and old and new and old.get("stale_after") is not None and old.get("stale_after") == new.get("stale_after"):
+            if path not in outcome.rewritten and new and limit is not None and limit == new.get("stale_after"):
                 known.add(BAD_LIMIT)
             found = [f for f in found if f.message not in known]
         if found:
