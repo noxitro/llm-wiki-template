@@ -163,11 +163,9 @@ def _settings(args: argparse.Namespace) -> str:
     lines = [f"新しいページの書き方: {setup.WRITE_NAMES[new['write']]}", f"出すとき: {'頼んだとき' if new['submit'] == 'manual' else '書き終わるたび'}",
              f"自分から使う所: {'PC 全体' if new['everywhere'] else '設定を置いたプロジェクトだけ'}", f"既定の wiki: {next(iter(new['wikis']), 'まだ無い')}", *(f"ほかの wiki: {u}" for u in new["wikis"][1:]),
              *(f"フォルダ {r['path']}: " + ("使わない" if not r["used"] else "、".join(filter(None, [r["wiki"] or (f"{r['above']['wiki']}(上のフォルダの設定)" if r["above"].get("wiki") else "wiki はいつもの決まり"), setup.WRITE_NAMES[r["write"]] if r["write"] else ""]))) for r in new["folders"])]
-    if new["old_guides"] and not wanted:
-        lines.append(f"前の版が置いた、PC 全体で使うための案内のファイルが残っている: {'、'.join(new['old_guides'])}(今の版では要らない。`settings --everywhere on` で消える)")
     if not wanted:
         return "\n".join(lines)
-    return "\n".join([*lines, "", "変わる所:", *(f"- {c}" for c in [*new["changed"], *new["told"], *new["kept"]] or ["(変わらない)"]), "", ("変えた。" + ("AI への案内は、次に始めるセッションから効く。" if "everywhere" in wanted else "")) if args.yes else DRY])
+    return "\n".join([*lines, "", "変わる所:", *(f"- {c}" for c in [*new["changed"], *new["told"]] or ["(変わらない)"]), "", ("変えた。" + ("AI への案内は、次に始めるセッションから効く。" if "everywhere" in wanted else "")) if args.yes else DRY])
 
 
 def _remove(args: argparse.Namespace, person: dict) -> str:
@@ -252,7 +250,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
                  f"残す名前: {after['user']} <{after['email']}>", f"出すとき: {'頼んだとき' if after['submit'] == 'manual' else '書き終わるたび'}"]
         lines.append(f"新しいページの書き方: {setup.WRITE_NAMES[after.get('write') or '']}")
         if problem:
-            lines.append(f"自分から使う所: {'PC 全体(AI への案内が残っているので、そのまま使う)' if after.get('everywhere') else '設定を置いたプロジェクトだけ'}")
+            lines.append("自分から使う所: 設定を置いたプロジェクトだけ(PC 全体にしていたなら、後でもう一度選ぶ)")
         if before and wiki_key(before[0]) != wiki_key(first):
             lines.append(f"注意: プロジェクトの設定が無い所で使う wiki が、{before[0]} から {first} に替わる")
         if before and url and wiki_key(url) not in map(wiki_key, before):

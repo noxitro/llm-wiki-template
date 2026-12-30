@@ -80,7 +80,7 @@ async function change($: EngineInterface, set: WikiChange, sure = false, done = 
     }
     const after = await send(true)
     await update($, shown, () => after)
-    await update($, said, () => [done, ...(after.kept ?? []).map(line => `${line}。`)].join(''))
+    await update($, said, () => done)
   } catch (error) {
     await load($)
     await update($, said, () => String((error as Error).message))
@@ -111,7 +111,7 @@ async function check($: EngineInterface, wikis: string[]): Promise<void> {
   await update($, states, () => found)
   const folder = await $.session.cwd()
   const here = folder ? await ask<WikiProject>($, { do: 'project', folder }).catch(() => null) : null
-  await update($, project, () => here && (here.foreign ? { ...here, was: here.wiki, wiki: '', scope: '' } : { ...here, old: true, wiki: here.wiki || wikis[0] || '' }))
+  await update($, project, () => here && (here.foreign ? { ...here, was: here.wiki, wiki: '', scope: '' } : { ...here, wiki: here.wiki || wikis[0] || '' }))
 }
 
 const CONFIRM = 'ページが確定になる条件'
@@ -170,7 +170,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // `~/.claude/rules/` に置いたファイルと同じ所に、同じ重さで入れる。会話を続けたときも、要約した後も、Claude Code が 1 つだけにそろえる
+  // 人の CLAUDE.md と同じ所に、同じ重さで入れる。会話を続けたときも、要約した後も、Claude Code が 1 つだけにそろえる
   on('prompt.context', async ($, e, next) => {
     const content = await guide($)
     if (!content) return next(e)
@@ -340,10 +340,6 @@ export const register: Register = on => {
         </Box>}
         {choice('write', '新しいページの書き方', now.write, write => ({ write }), [...now.choices.mine, ...now.choices.write])}
         {choice('everywhere', 'AI が自分から使う所', now.everywhere ? 'on' : 'off', value => ({ everywhere: value === 'on' }))}
-        {now.old_guides.length > 0 && <Box flexDirection="column">
-          <Text color="warning">前の版が置いた、AI への案内のファイルが残っています。今の版では要りません(案内は、プラグインが渡します)。</Text>
-          <Box><Button key="guides" onPress={() => change($, { everywhere: true }, false, '案内のファイルを消しました。次に始めるセッションからは、プラグインが案内を渡します。')}>案内のファイルを消す</Button></Box>
-        </Box>}
         {choice('submit', 'いつ公開するか', now.submit, submit => ({ submit }))}
         {now.wikis.length > 1 && Pick('default', 'いつもの wiki', wikis, now.wikis[0] ?? '', url => change($, { wikis: [url, ...now.wikis.filter(u => u !== url)] }))}
         <Text bold>使う wiki と、このプロジェクトの設定</Text>
@@ -357,7 +353,6 @@ export const register: Register = on => {
           {mine?.started && Pick('project write', '新しいページの書き方', [{ value: '-', label: '決めない' }, ...named(now.choices.write)], plan.write || '-', write => set({ write: write === '-' ? '' : write }))}
           {mine?.started && <Text dimColor>書き方は、自分で決めていない人にだけ、使われます。</Text>}
           {plan.exposed !== '' && <Text color="warning">{plan.exposed}</Text>}
-          {plan.old && plan.changed.length > 0 && <Text color="warning">前の版が置いた案内のファイルが残っているか、設定が、今の版で書くものと違います。</Text>}
           {plan.changed.map(line => <Text>{line}</Text>)}
           {mine?.started && <Box>{plan.changed.length ? <Button key="write files" onPress={() => place($, true)}>このとおりに書く</Button> : <Button key="preview" onPress={() => place($, false)}>書くファイルを見る</Button>}</Box>}
         </Box>}

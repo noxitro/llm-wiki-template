@@ -486,12 +486,7 @@ def status(session: Session) -> str:
         f"まだ出していない書き込み: {len(waiting)} 件" + ("(登録していないので、出さずに残してある。要らなければ `discard <番号>` で消す)" if waiting and not session.registered else ""),
         *(f"- {(c.get('draft') or {}).get('id') or c['id']}: {names_of(c)}" for c in waiting),
     ]
-    return "\n".join([*lines, *_old_guides(session), "", *left_behind(session, 0)]).rstrip()
-
-
-def _old_guides(session: Session) -> list[str]:
-    old = setup.old_guides(session.person)
-    return [f"- 前の版が置いた、PC 全体で使うための案内のファイルが残っている({'、'.join(old)})。人に 1 行で伝える。今の版では要らず、設定の画面の「案内のファイルを消す」で消える(画面を出せない所では、頼まれたら `wiki_admin.py settings --everywhere on --yes`)"] if old else []
+    return "\n".join([*lines, "", *left_behind(session, 0)]).rstrip()
 
 
 CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記録を付けたとき", "self": "書いたときとは別の作業で、確かめた記録を付けたとき(書いた本人でもよい)"}
@@ -533,7 +528,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     many = f"。{config['min_verifications']} 人分の記録が要る(同じ人は 1 人と数える)" if config["min_verifications"] > 1 else ""
     live = [
         "# 今の wiki", "",
-        *([f"- 書き方: {ASKED if asked else WRITES[session.write]}", *_old_guides(session)] if name == "ingest" else []),
+        *([f"- 書き方: {ASKED if asked else WRITES[session.write]}"] if name == "ingest" else []),
         *(["- 動かし方: 自動(人が見ていない)。`verify` は、一度確定したページの期限を延ばすだけで、下書きは確定にしない"] if name == "maintain" and unattended() else []),
         f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",

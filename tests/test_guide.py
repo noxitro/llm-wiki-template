@@ -9,19 +9,24 @@ import sys
 import unittest
 from pathlib import Path
 
-from helpers import PLUGIN, WikiTest, swapped
+from helpers import PLUGIN, WikiTest, World, swapped
 from llm_wiki import setup
 
 SCRIPT = PLUGIN / "scripts" / "session_guide.py"
 HOOKS = PLUGIN / "com.github.copilot" / "hooks" / "hooks.json"
 
 
+def plain(world: World) -> Path:
+    """設定の無いフォルダ。`.git` で、上へ探すのを止める(一時フォルダがホームの中にあると、その PC の人の設定を見つけてしまう)。"""
+    folder = world.dir / "plain"
+    (folder / ".git").mkdir(parents=True)
+    return folder
+
+
 class GuideTest(WikiTest):
     def setUp(self) -> None:
         super().setUp()
-        self.pc = self.world.pc("alice")
-        self.plain = self.world.dir / "plain"
-        self.plain.mkdir()
+        self.pc, self.plain = self.world.pc("alice"), plain(self.world)
 
     def person(self, **more: object) -> None:
         file = self.pc.home / ".llm-wiki.json"
@@ -69,21 +74,6 @@ class GuideTest(WikiTest):
         self.pc.home.joinpath(".llm-wiki.json").write_text("{", encoding="utf-8")
         self.assertEqual(self.told(self.plain), "")
 
-    def test_silent_while_an_old_file_is_there(self) -> None:
-        self.person(everywhere=True)
-        for name, tools in ((".claude/rules/llm-wiki.md", ("claude",)), (".copilot/instructions/llm-wiki.instructions.md", ("copilot",))):
-            file = self.pc.home / name
-            file.parent.mkdir(parents=True)
-            file.write_text("前の版の文", encoding="utf-8")
-            self.assertEqual([t for t in ("claude", "copilot") if not self.told(self.plain, t)], list(tools))
-            file.unlink()
-        for name, tools in ((setup.CLAUDE_GUIDE, ["claude", "copilot"]), (setup.COPILOT_GUIDE, ["copilot"])):  # Copilot は、プロジェクトの .claude/rules/ も読む
-            file = self.pc.project / name
-            file.parent.mkdir(parents=True)
-            file.write_text("前の版の文", encoding="utf-8")
-            self.assertEqual([t for t in ("claude", "copilot") if not self.told(self.pc.project, t)], tools)
-            file.unlink()
-
     def test_the_same_text_every_time(self) -> None:
         """変わると、続きから始めた会話のキャッシュが効かなくなる。"""
         self.assertEqual(self.told(self.pc.project), self.told(self.pc.project))
@@ -100,7 +90,7 @@ class HookTest(WikiTest):
         got = self.run_script(sys.executable, str(SCRIPT), "claude", stdin={"cwd": str(pc.project)})
         self.assertTrue(got.stdout.isascii())
         self.assertIn("# LLM Wiki", json.loads(got.stdout)["additionalContext"])
-        for stdin in ({"cwd": str(self.world.dir)}, {"cwd": "relative"}, {"cwd": 5}, {}, [], b"", b"\xff"):
+        for stdin in ({"cwd": str(plain(self.world))}, {"cwd": "relative"}, {"cwd": 5}, {}, [], b"", b"\xff"):
             with self.subTest(stdin=stdin):
                 got = self.run_script(sys.executable, str(SCRIPT), "claude", stdin=stdin, CLAUDE_PROJECT_DIR="", COPILOT_PROJECT_DIR="")
                 self.assertEqual((got.returncode, got.stdout), (0, b""))
@@ -113,12 +103,12 @@ class HookTest(WikiTest):
         shells = [(name, [found, *args, hook[name]]) for name, args, programs in (("bash", ("-c",), ("bash",)), ("powershell", ("-NoProfile", "-Command"), ("pwsh", "powershell"))) if (found := next(filter(None, map(shutil.which, programs)), None))
                   and not (os.name == "nt" and name == "bash")]  # Windows の Copilot は、powershell の方を使う
         self.assertTrue(shells)
-        pc = self.world.pc("alice")
+        pc, nowhere = self.world.pc("alice"), plain(self.world)
         for name, command in shells:
             with self.subTest(shell=name):
                 got = self.run_script(*command, stdin={"cwd": str(pc.project), "source": "new"})
                 self.assertIn("`wiki-query`", json.loads(got.stdout)["additionalContext"])
-                got = self.run_script(*command, stdin={"cwd": str(self.world.dir), "source": "new"})
+                got = self.run_script(*command, stdin={"cwd": str(nowhere), "source": "new"})
                 self.assertEqual((got.returncode, got.stdout.strip()), (0, b""))
                 got = self.run_script(*command, stdin={"cwd": str(pc.project)}, PLUGIN_ROOT=str(self.world.dir))  # 案内を作れなくても、失敗にしない
                 self.assertEqual((got.returncode, got.stdout.strip()), (0, b""))

@@ -741,6 +741,7 @@ class SetupTest(WikiTest):
                     self.assertIn("setup-user", a.wiki(*args))
                 told = a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url)
                 self.assertIn(".llm-wiki.json.bak に残して、作り直す", told)
+                self.assertIn("自分から使う所: 設定を置いたプロジェクトだけ", told)
                 self.assertEqual(file.read_text(encoding="utf-8"), bad)
                 a.admin("setup-user", "--user", "alice", "--email", NOREPLY, "--wiki", self.world.url, "--yes")
                 self.assertEqual(setup_of(a)["wikis"], [self.world.url])
@@ -765,17 +766,14 @@ class SetupTest(WikiTest):
     def test_setting_up_a_project_again_keeps_or_tells(self) -> None:
         a = self.world.pc("alice")
         a.admin("setup-project", "--scope", "render", "--yes")
-        file, guide = a.project / ".llm-wiki.json", a.project / setup.CLAUDE_GUIDE
+        file = a.project / ".llm-wiki.json"
         file.write_text(json.dumps({"note": "x", "scope": "render", "wiki": self.world.url}), encoding="utf-8")
         self.assertIn("(変わらない)", a.admin("setup-project", "--scope", "render"))
-        guide.parent.mkdir(parents=True)
-        guide.write_text("# LLM Wiki\n\n1.14 までの版が置いた案内\n", encoding="utf-8")
         told = a.admin("setup-project", "--scope", "net")
         self.assertIn(f"書く場所: {a.project.resolve()}", told)
-        self.assertIn(f"{setup.CLAUDE_GUIDE}: 消す", told)
         self.assertIn("ほかの項目は残す", told)
         a.admin("setup-project", "--scope", "net", "--yes")
-        self.assertEqual((json.loads(file.read_text(encoding="utf-8")), guide.exists()), ({"note": "x", "scope": "net", "wiki": self.world.url}, False))
+        self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {"note": "x", "scope": "net", "wiki": self.world.url})
 
     def test_setting_up_in_a_subfolder_is_pointed_out(self) -> None:
         a = self.world.pc("alice")

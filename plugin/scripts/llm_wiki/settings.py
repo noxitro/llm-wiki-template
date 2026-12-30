@@ -24,8 +24,7 @@ def show(person: dict | None = None) -> dict:
     if not person.get("user"):
         raise WikiError("この PC では、まだ wiki を使う設定をしていない。先に、設定の画面か setup-user で、使う wiki を決める", state="not_set_up")
     now = setup.settings_of(person)
-    return {**now, "folders": setup.folders_shown(now), "names": {u: "/".join(wiki_key(u).split("/")[-2:]) for u in now["wikis"]}, "mark": setup.settings_mark(person), "choices": CHOICES, "home": str(Path.home()),
-            "old_guides": setup.old_guides(person)}
+    return {**now, "folders": setup.folders_shown(now), "names": {u: "/".join(wiki_key(u).split("/")[-2:]) for u in now["wikis"]}, "mark": setup.settings_mark(person), "choices": CHOICES, "home": str(Path.home())}
 
 
 def change(wanted: object, mark: str = "", yes: bool = True) -> dict:
@@ -61,12 +60,12 @@ def _change(now: dict, wanted: object, mark: str, yes: bool) -> dict:
         wanted["folders"] = [*rules[:at], *new, *rules[at + 1:]]
         if new and old and "off" not in rule and now["folders"][at]["used"] and setup.folder_rule({"folders": wanted["folders"]}, Path(new[0]["path"])).get("off"):
             new[0]["off"] = False  # 「使わない」フォルダの下で、wiki や書き方をいつものに戻しても、使い続ける
-    after, changed, kept = setup.save_settings(wanted, mark, dry_run=True)
+    after, changed = setup.save_settings(wanted, mark, dry_run=True)
     save = (lambda: setup.save_settings(wanted, mark)) if yes else None
     told = switched(after["wikis"], [], after["submit"] == "manual", save) if after["submit"] != now["submit"] else []
     if save and after["submit"] == now["submit"]:
         save()
-    return {**show(), **after, "folders": setup.folders_shown(after), "changed": changed, "told": told, "kept": kept}
+    return {**show(), **after, "folders": setup.folders_shown(after), "changed": changed, "told": told}
 
 
 # ---------------------------------------------------------------------------
