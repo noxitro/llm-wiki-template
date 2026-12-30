@@ -1,4 +1,5 @@
 // Claude Code の pane に、設定の画面を出す。中身は、ブラウザの画面(plugin/browse/settings.html)と同じコマンドで読み書きする。
+// セッションの初めに、AI への短い案内も渡す(Copilot では、com.github.copilot/hooks/hooks.json が同じことをする)。
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -26,6 +27,20 @@ async function admin($: EngineInterface, args: string[], stdin = ''): Promise<st
     }
   }
   throw new Error(last)
+}
+
+/** AI への短い案内。渡すかどうかも、中身も、session_guide.py が決める。渡さないときと、動かせないときは空。 */
+async function guide($: EngineInterface): Promise<string> {
+  const cwd = await $.session.cwd()
+  for (const python of ['python', 'python3']) {
+    try {
+      const { exitCode, stdout } = await $.process.run([python, `${$.plugin.root}/scripts/session_guide.py`, 'claude'], { stdin: JSON.stringify({ cwd }), timeoutMs: 10_000, env: { PYTHONUTF8: '1' } })
+      if (exitCode === 0) return stdout.trim() ? String(JSON.parse(stdout).additionalContext ?? '') : ''
+    } catch {
+      // この名前の Python が無いか、返事が遅い。次を試す
+    }
+  }
+  return ''
 }
 
 async function call<T = WikiSettings>($: EngineInterface, args: string[], stdin?: string): Promise<T> {
@@ -65,7 +80,7 @@ async function change($: EngineInterface, set: WikiChange, sure = false, done = 
     }
     const after = await send(true)
     await update($, shown, () => after)
-    await update($, said, () => [done, ...(after.kept ?? []).map(line => `${line}。`)].join(''))
+    await update($, said, () => done)
   } catch (error) {
     await load($)
     await update($, said, () => String((error as Error).message))
@@ -96,7 +111,7 @@ async function check($: EngineInterface, wikis: string[]): Promise<void> {
   await update($, states, () => found)
   const folder = await $.session.cwd()
   const here = folder ? await ask<WikiProject>($, { do: 'project', folder }).catch(() => null) : null
-  await update($, project, () => here && (here.foreign ? { ...here, was: here.wiki, wiki: '', scope: '' } : { ...here, old: true, wiki: here.wiki || wikis[0] || '' }))
+  await update($, project, () => here && (here.foreign ? { ...here, was: here.wiki, wiki: '', scope: '' } : { ...here, wiki: here.wiki || wikis[0] || '' }))
 }
 
 const CONFIRM = 'ページが確定になる条件'
@@ -153,6 +168,15 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: NAME, description: 'LLM Wiki を使い始める・ブラウザで開く・設定(wiki・書き方・使う所・プロジェクト)を変える' })
     return next(e)
+  })
+
+  // 人の CLAUDE.md と同じ所に、同じ重さで入れる。会話を続けたときも、要約した後も、Claude Code が 1 つだけにそろえる
+  on('prompt.context', async ($, e, next) => {
+    const content = await guide($)
+    if (!content) return next(e)
+    if (e.instructionFiles) return next({ ...e, instructionFiles: [...e.instructionFiles, { path: `${$.plugin.root}/scripts/session_guide.py`, kind: 'user', content }] })
+    const below = await next(e)  // ほかの mod が文を書き換えていて、ファイルとしては足せない
+    return { ...below, blocks: [...below.blocks, { name: 'llmWiki', text: content }] }
   })
 
   on('command.run', { command: NAME }, async $ => {
@@ -316,10 +340,6 @@ export const register: Register = on => {
         </Box>}
         {choice('write', '新しいページの書き方', now.write, write => ({ write }), [...now.choices.mine, ...now.choices.write])}
         {choice('everywhere', 'AI が自分から使う所', now.everywhere ? 'on' : 'off', value => ({ everywhere: value === 'on' }))}
-        {now.old_guides.length > 0 && <Box flexDirection="column">
-          <Text color="warning">AI への案内が、前の版のままです。</Text>
-          <Box><Button key="guides" onPress={() => change($, { everywhere: true }, false, '案内を新しくしました。次に始めるセッションから効きます。')}>案内を新しくする</Button></Box>
-        </Box>}
         {choice('submit', 'いつ公開するか', now.submit, submit => ({ submit }))}
         {now.wikis.length > 1 && Pick('default', 'いつもの wiki', wikis, now.wikis[0] ?? '', url => change($, { wikis: [url, ...now.wikis.filter(u => u !== url)] }))}
         <Text bold>使う wiki と、このプロジェクトの設定</Text>
@@ -333,7 +353,6 @@ export const register: Register = on => {
           {mine?.started && Pick('project write', '新しいページの書き方', [{ value: '-', label: '決めない' }, ...named(now.choices.write)], plan.write || '-', write => set({ write: write === '-' ? '' : write }))}
           {mine?.started && <Text dimColor>書き方は、自分で決めていない人にだけ、使われます。</Text>}
           {plan.exposed !== '' && <Text color="warning">{plan.exposed}</Text>}
-          {plan.old && plan.changed.length > 0 && <Text color="warning">AI への案内か設定が、今の版で書くものと違います。前の版で作ったか、だれかが手で直したものです。書くと、今の版の文になります。</Text>}
           {plan.changed.map(line => <Text>{line}</Text>)}
           {mine?.started && <Box>{plan.changed.length ? <Button key="write files" onPress={() => place($, true)}>このとおりに書く</Button> : <Button key="preview" onPress={() => place($, false)}>書くファイルを見る</Button>}</Box>}
         </Box>}
