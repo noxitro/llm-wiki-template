@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from unittest import mock
 
 from helpers import MARK, NOW, WikiTest, evidence, git, page, section, swapped
-from llm_wiki import check, pages, search, settings
+from llm_wiki import check, pages, report, search, settings
 from llm_wiki.browse import find, views
 from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library
@@ -229,6 +229,16 @@ class CloseTest(Case):
         self.assertIn("違う理由", again)
         self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "published")
         self.assertEqual([self.world.doc(p).get(X_CLOSED)["why"] for p in (FOO, BAR)], ["違う理由", WHY])
+
+    def test_each_page_is_chosen(self) -> None:
+        """2 ページ以上なら、ページごとに選べる。選ばれなかったページは、そのまま残る。"""
+        self.a.write(evidence("two"), page(BAR, title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        asked = self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY), section("close", BAR, base=self.a.base(BAR), why="別の理由")), "ask")
+        for text in ("どれを「使わない」にしますか?」いくつでも選べる形にし、題名を選択肢に、理由をその説明にする", f"- {FOO}: foo のリンクが止まる — {WHY}\n- {BAR}: 影がちらつく — 別の理由\n", f"どれも選ばれず、ほかに無ければ、`discard {asked.id}`"):
+            self.assertIn(text, asked)
+        self.assertNotIn("にしてよいですか", asked)
+        self.assertState(self.a.save(f"===== {MARK} remove close {BAR}", draft=asked.id, args=("--answered",)), "published")
+        self.assertEqual([self.world.doc(p).get("status") for p in (FOO, BAR)], ["deprecated", "draft"])
 
     def test_a_no_leaves_the_rest_going(self) -> None:
         asked = self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY), maintain=True)
@@ -503,6 +513,10 @@ class QuestionTest(Case):
         reader = self.world.pc("rin")
         reader.home.joinpath(".llm-wiki.json").write_text(json.dumps({"wikis": [self.world.url]}), encoding="utf-8")
         self.assertFalse(told(reader))
+
+    def test_how_to_ask_comes_with_it(self) -> None:
+        for told in (self.b.wiki("show", "common/a"), self.b.wiki("maintain")):
+            self.assertIn(report.HOW_TO_ASK, told)
 
     def test_only_one_page_at_a_time(self) -> None:
         self.put(common__b=sound("乙の話", "乙。", x_llm_wiki_question=f'{{ text: "残すか", at: "{NOW}", x-llm-wiki-user: "mio" }}'))

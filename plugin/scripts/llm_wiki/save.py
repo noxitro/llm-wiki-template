@@ -707,6 +707,20 @@ def _doubt(draft: Draft) -> list[str]:
     return [f"まだ人に聞いていない、迷った所: {draft.data['unsure'] or '(書いていない。下書きを読んで決める)'}"] if "unsure" in draft.data else []
 
 
+def _each(about: str) -> str:
+    """2 ページ以上を、ページごとに選んでもらう聞き方。about は、題名に添えるもの。"""
+    return f"いくつでも選べる形にし、題名を選択肢に、{about}をその説明にする(選択肢に説明を付けられないツールなら、質問の文の下に、題名と{about}を並べる。選択肢の数に上限があれば、質問を分ける)"
+
+
+def _titles(session: Session, draft: Draft) -> list[str]:
+    """この下書きで書く・変えるページと、その題名。題名も変えるなら、新しい方。"""
+    found: dict[str, str] = {}
+    for s in draft.sections:
+        if s.kind != "evidence":
+            found[s.name] = s.head.get("title") or found.get(s.name) or text_of((load(session.open(), s.name) or Doc({})).get("title"))
+    return [f"- {short(path)}" + (f": {one_line(title)}" if title else "") for path, title in found.items()]
+
+
 def _asked(op: dict) -> list[str]:
     """「使わない」にしてよいかを聞いた、ページと、そのときの文章と、理由。"""
     return [op["path"], op["read"], op["why"]]
@@ -744,22 +758,28 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
         draft.data["closing"] = [_asked(op) for op in closing]
         draft.store(DOUBT)
         titles = {op["path"]: text_of((load(session.open(), op["path"]) or Doc({})).get("title")) for op in closing}
-        only = "" if unsure or any(s.kind not in ("close", "evidence") for s in draft.sections) else f"(ほかに無ければ、`discard {draft.id}`)"
+        only = "" if unsure or any(s.kind not in ("close", "evidence") for s in draft.sections) else f"ほかに無ければ、`discard {draft.id}`"
+        if len(closing) == 1:
+            question = "「下記のページを「使わない」にしてよいですか?」その下に、行を分けて、題名と理由を書く。選択肢は「使わない」と「そのまま残す」(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える)"
+            yes, no, only = "「使わない」が選ばれたら", "「そのまま残す」なら", only and f"({only})"
+        else:
+            question = f"「下記のページのうち、どれを「使わない」にしますか?」{_each('理由')}。選んだページは検索・似たページ・見直しに出なくなること(本文と記録は残り、また使える)と、選ばないページはそのまま残ることも、質問の文に入れる"
+            yes, no, only = "全部が選ばれたら", "選ばれなかったページがあれば、その全部について", only and f"(どれも選ばれず、{only})"
         return Reply("ask", [
             f"「使わない」にするページは、人に選んでもらう。{CHOOSE}",
-            "質問の文: 「下記のページを「使わない」にしてよいですか?」その下に、行を分けて、題名と理由を書く。選択肢は「使わない」と「そのまま残す」(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える):",
+            f"質問の文: {question}:",
             *(f"- {short(op['path'])}: {one_line(titles[op['path']])} — {op['why']}" for op in closing), "", *doubt,
-            f"- 「使わない」が選ばれたら: `save --id {draft.id} --answered`(迷った所の答えで直す区切りがあれば、一緒に渡す)",
-            f"- 「そのまま残す」なら: `remove close <パス>` を、`save --id {draft.id} --answered` で渡す{only}",
+            f"- {yes}: `save --id {draft.id} --answered`(迷った所の答えで直す区切りがあれば、一緒に渡す)",
+            f"- {no}: `remove close <パス>` を、`save --id {draft.id} --answered` で渡す{only}",
             f"- 人が答えられないなら(選択肢を出すツールが無い、質問を閉じられた): `remove close <パス>` と、人に聞くことを 1 行で書いた `question <パス>` を、`save --id {draft.id}` で渡す(ページに残り、次に読んだ人に聞く){'。ほかの迷った所は、`--later` で残す' if unsure and not draft.data['maintain'] else ''}", how, *_written(draft)], draft)
     if not new:
         return Reply("ask", [
-            f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}", "", *doubt,
+            f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}迷った所に関わるページは、パスでなく題名で、質問の文に書く:", *_titles(session, draft), "", *doubt,
             f"- 答えをもらったら: 答えに合わせて直した区切りを、`save --id {draft.id} --answered` で渡す(直す所が無ければ、何も渡さずに動かす)",
             f"- 要らないと言われたら: `discard {draft.id}`", cannot, how, *_written(draft)], draft)
     return Reply("ask", [
         f"この新しいページは、人に選んでもらってから書く。{CHOOSE}",
-        "質問の文: 「下記の知見を wiki に新しく書きますか?」" + ("その下に、行を分けて、題名と説明を書く。選択肢は「書く」と「書かない」。" if len(new) == 1 else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢に説明を付けられないツールなら、質問の文の下に、題名と説明を並べる。選択肢の数に上限があれば、質問を分ける)。"),
+        "質問の文: 「下記の知見を wiki に新しく書きますか?」" + ("その下に、行を分けて、題名と説明を書く。選択肢は「書く」と「書かない」。" if len(new) == 1 else f"{_each('説明')}。"),
         "題名と説明は、次の文のまま出す。言い換えたり縮めたりせず、「〜を書く」のような中身の予告にも替えない:",
         *(f"- {short(op['path'])}: {op['fields']['title']} — {op['fields']['description']}" for op in new), "", *doubt,
         "- 中身に迷う所があれば(決まりの「迷ったとき」)、別の質問として一緒に聞く。答えで変わる所は、下の `--pick` のコマンドに、直した区切りを付けて渡す(パスが変わるなら、新しいパスを選ぶ)",
