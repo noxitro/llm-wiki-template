@@ -31,7 +31,7 @@ allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(pytho
 
 例の `k3f9a1c2` は見本。`guide` か前の `save` が出した合い言葉に、終わりの印も含めて、全部を置き換える(見本のままでは受け取らない)。
 
-**基本**: `guide` か前の `save` が「置くファイル」を出していれば(Claude Code)、ファイルを書くツールで、そこに下書きを置いて渡す。`~/.llm-wiki/` の中で、直接書いてよいのは、このファイルだけ。受け取られると消えるので、続きと直しは、次に出たファイルに置く。
+**基本**: `guide` か `save` が「置くファイル」を出していれば(Claude Code)、ファイルを書くツールで、そこに下書きを置いて渡す。続きと直しは、`guide` ではなく、前の `save` の返事に出たファイルに置く。`~/.llm-wiki/` の中で、直接書いてよいのは、このファイルだけ。受け取られると消える。
 
 ```bash
 python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" save --by <ハーネス>/<モデル> --file "<置くファイル>"

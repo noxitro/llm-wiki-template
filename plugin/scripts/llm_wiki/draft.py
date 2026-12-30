@@ -20,6 +20,7 @@ YAML ではなく、1 行に 1 項目の生の文字で書く(引用符もエス
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import secrets
@@ -85,13 +86,23 @@ def place_for(name: str) -> str:
     return (box / f"wiki-{name}.txt").as_posix()
 
 
-def not_passed(draft_id: str) -> str:
-    """この下書きの続きか直しが、置いたままで、まだ渡されていなければ、そのファイル。中身を空にしたものは、要らなくなったものとして消す。"""
-    file = home() / INBOX / f"wiki-{draft_id}.txt"
-    with suppress(OSError):
-        if file.read_bytes().strip():
-            return file.as_posix()
-        clear(file)
+def seal(text: str) -> str:
+    """渡された下書きの、中身の印。"""
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def not_passed(data: dict) -> str:
+    """この下書き(data)の続きか直しが、置いたままで、まだ渡されていなければ、そのファイル。受け取った後に消せなかったものと、要らなくなって空にしたものは、消す。"""
+    file = home() / INBOX / f"wiki-{data['id']}.txt"
+    try:
+        text = decode(file.read_bytes())
+    except (FileNotFoundError, NotADirectoryError):
+        return ""
+    except (OSError, WikiError):  # 直しが入っているかもしれないので、無いことにしない
+        return file.as_posix()
+    if text.strip() and seal(text) != data.get("passed"):
+        return file.as_posix()
+    clear(file)
     return ""
 
 

@@ -512,6 +512,8 @@ const char* const keys[] = {"a", "b"};
         self.assertEqual(len(places := re.findall(r"置くファイル: `([^`]+)`", reply)), 1, reply)
         path, mark = Path(places[0]), re.search(r"合い言葉: `?([0-9a-f]{8})", reply).group(1)
         self.assertEqual((path.parent, path.exists()), (self.box, False))
+        if number := getattr(reply, "id", ""):  # 続きと直しは、渡し忘れに気付ける名前にする
+            self.assertEqual(path.name, f"wiki-{number}.txt")
         path.write_text("\n".join([f"===== {MARK} draft あ", *sections, f"===== {MARK} {end}"]).replace(MARK, mark), encoding="utf-8")
         return path
 
@@ -535,15 +537,23 @@ const char* const keys[] = {"a", "b"};
         reply = self.assertState(self.pass_on(self.put(reply, page(body=None)), "--id", reply.id), "review")
         self.assertRegex(reply, "置くファイル.*`--file`")  # 審査で落ちたときの分
         self.assertEqual(self.left(), [])
+        self.assertNotIn("新しく渡された区切りは無い", reply)
+        self.assertIn("新しく渡された区切りは無い", self.a.save_again(reply.id))  # ほかの所に置いて、渡し忘れたとき
 
     def test_a_fix_that_was_only_placed_stops_the_command(self) -> None:
         """`--file` を付け忘れたまま進むと、直す前の文章が公開される。"""
         reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page())), "review")
         path = self.put(reply, page(body="**要点**: やめた直し。[^log]"))
         self.assertIn(path.as_posix(), self.assertState(self.a.save_again(reply.id), "errors"))
-        path.write_text("\n", encoding="utf-8")  # 要らなくなった
+        (other := self.box / "wiki-00000000.txt").write_text("", encoding="utf-8")
+        self.assertIn(path.as_posix(), self.assertState(self.pass_on(other, "--id", reply.id), "errors"))
+        other.unlink()
+        path.write_bytes(b"\xef\xbb\xbf\r\n")  # 要らなくなった
         reply = self.assertState(self.a.save_again(reply.id), "review")
         self.assertEqual(self.left(), [])
+        path.mkdir()  # 在るのに、読めないもの
+        self.assertIn(path.as_posix(), self.assertState(self.a.save_again(reply.id), "errors"))
+        path.rmdir()
         path = self.put(reply, page(body="**要点**: 直した文。[^log]"))
         self.assertRegex(self.assertState(self.a.approve(reply), "errors"), "`--review` の代わりに `--file`")  # 直す前の文章に、合格が出た
         self.assertState(self.a.approve(self.pass_on(path, "--id", reply.id)), "published")
@@ -557,6 +567,20 @@ const char* const keys[] = {"a", "b"};
         path = self.put(reply, f"===== {MARK} remove close common/build/foo")
         self.assertIn(path.as_posix(), self.assertState(self.a.wiki("save", "--id", reply.id, "--answered"), "errors"))
         self.assertEqual((self.world.doc("common/build/foo").get("status"), self.left()), ("draft", [path.name]))
+
+    def test_a_received_file_that_stayed_is_not_taken_for_a_new_fix(self) -> None:
+        """受け取った後に、PC の側で失敗したか、ほかのプログラムが開いていて、消せなかった。"""
+        reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page())), "review")
+        for name, broken in {"失敗した": mock.patch.object(save, "_try", side_effect=OSError(12, "Cannot allocate memory")), "消せない": mock.patch.object(draft, "remove_file", side_effect=PermissionError(13, "使用中"))}.items():
+            with self.subTest(name=name):
+                path = self.put(reply, page(body=f"**要点**: {name}ときの直し。[^log]"))
+                with broken:
+                    self.pass_on(path, "--id", reply.id)
+                self.assertEqual(self.left(), [path.name])
+                reply = self.assertState(self.a.save_again(reply.id), "review")
+                self.assertEqual(self.left(), [])
+        self.assertState(self.a.approve(reply), "published")
+        self.assertIn("消せないときの直し", self.world.read("common/build/foo"))
 
     def test_code_stays_as_it_was_when_an_old_page_is_mended(self) -> None:
         """見直しで、読んだ本文の文章だけを直して渡す。"""
@@ -590,6 +614,9 @@ const char* const keys[] = {"a", "b"};
         path = self.put(self.a.guide("ingest"), page(body="**要点**: 別の文。[^log]"), end="")
         self.assertIn("置いたファイルの中で", self.assertState(self.pass_on(path, "--id", reply.id), "errors"))
         self.assertEqual(self.left(), [path.name])
+        placed = path.rename(path.with_name(f"wiki-{reply.id}.txt"))
+        self.assertIn(placed.name, self.assertState(self.a.wiki("save", "--id", reply.id, "--review", "0" * 8, "--reviewer", BY), "errors"))
+        self.assertEqual(len(self.a.outbox()), 1)  # 渡し忘れを断るだけなら、公開待ちから外さない
 
     def test_giving_up_leaves_the_unreadable_file(self) -> None:
         """受け取っていない直しは、置いたファイルにしか無い。"""
@@ -627,10 +654,11 @@ const char* const keys[] = {"a", "b"};
 
     def test_what_was_never_passed_goes_away(self) -> None:
         old, fresh = self.put(self.a.guide("ingest"), evidence()), self.put(self.a.guide("ingest"), evidence())
+        half = old.with_name(f"{old.name}.tmp.1.2")  # 書いている途中で止まったもの
         others = [self.box / name for name in ("paper.pdf", "wiki-20261231.md", "wiki-notes.txt")]  # 人が、ほかの所から移した、日付の古いもの
-        for path in others:
+        for path in (half, *others):
             path.write_text("x", encoding="utf-8")
-        for path in (old, *others):
+        for path in (old, half, *others):
             os.utime(path, (time.time() - draft.LEFT_SECONDS - 60,) * 2)
         self.a.guide("ingest")
         self.assertEqual(self.left(), sorted(p.name for p in (fresh, *others)))

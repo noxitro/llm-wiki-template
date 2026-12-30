@@ -18,7 +18,7 @@ from .apply import TEXT_FIELDS, TEXT_OPS, Outcome, canonical, load, merge_rule, 
 from .check import ERROR, QUESTION_MAX, WHY_MAX, Finding, Refusal, check_local, check_text, repeats_folder, scope_problem, tag_key
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, plugin_version, read_json,
                      resource_of, scope_of, short, some_of, unattended, work_mark, write_json)
-from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, not_passed, parse, place_for
+from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, not_passed, parse, place_for, seal
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
@@ -545,15 +545,19 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         if (pick is not None or answered) and _nobody(data, declared):
             raise WikiError(f"人が見ていない実行では、--pick と --answered は使えない(答える人がいない)。{_leave_it(draft_id, bool(maintain or data.get('maintain')))}{_way_back(draft_id, declared)}"
                             + ("。いま渡した区切りは受け取っていないので、もう一度、一緒に渡す" if given else ""), state="errors")
+
+    def only_passed(data: dict) -> None:
+        """直しを置いただけで、渡し忘れていれば断る。進めると、直す前の文章や、人の答えと違うものが公開される。"""
+        if given or not (left := not_passed(data)):
+            return
+        way = "`--review` の代わりに `--file` を付けて動かし、もう一度審査を受ける" if review else "同じコマンドに `--file` を足して動かす"
+        raise WikiError(f"この下書きの直しが、置いたままで、まだ渡されていない: `{left}`。渡すなら、{way}。要らなくなったなら、ファイルの中身を空にして、同じコマンドを動かす", state="errors")
     if answered and later is not None:
         raise WikiError("--answered と --later は、一緒に使えない", state="errors")
     if later is not None and maintain:
         raise WikiError(NOT_IN_REVIEW, state="errors")
     if not draft_id and (not ACTOR_RE.match(by or "")):
         raise WikiError("--by に、書いている AI を <ハーネス>/<モデル> の形で書く(例: claude-code/claude-opus-5-6)", state="errors")
-    if draft_id and not given and not in_file and (left := not_passed(draft_id)):  # 進めると、直す前の文章や、人の答えと違うものが公開される
-        way = "`--review` の代わりに `--file` を付けて動かし、もう一度審査を受ける" if review else "同じコマンドに `--file` を足して動かす"
-        raise WikiError(f"この下書きの直しが、置いたままで、まだ渡されていない: `{left}`。渡すなら、{way}。要らなくなったなら、ファイルの中身を空にして、同じコマンドを動かす", state="errors")
     parsed = parse(text or "") if given or not draft_id else None
     unread = ["", *(f"- {p}" for p in parsed.problems)] if parsed else []
     if parsed and parsed.problems and draft_id and Outbox(session.repo).of_draft(draft_id):  # 読めないものと引き換えに、下書きへ戻さない
@@ -565,8 +569,10 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         raise WikiError(NOT_IN_REVIEW, state="errors")
     if waiting:
         only_people(waiting["draft"])
+        only_passed(waiting["draft"])
     draft = Draft.load(session, draft_id, take_back=given or bool(review)) if draft_id else Draft.new(session, by, maintain)
     only_people(draft.data)
+    only_passed(draft.data)
     draft.alone, draft.way_back = _nobody(draft.data, declared), _way_back(draft.id, declared)
     if by and ACTOR_RE.match(by):
         draft.data["by"] = by
@@ -579,8 +585,9 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         if parsed.problems:
             # 読めなかった下書きは入れない。前に受け取った分は残っている
             flags = [*([" ".join(["--pick", *map(short, chosen)])] if pick is not None else []), *(["--answered"] if answered else []), *([f'--later "{one_line(later)}"'.replace(' ""', "")] if later is not None else [])]
-            how = IN_PLACE if in_file else f"渡し方: `{' '.join([f'save --id {draft.id}', *flags])}`。{_next_mark(draft.id)}" if draft_id else _next_mark()
-            draft.reading = part > 1  # 理由の続きを読むだけ
+            how = IN_PLACE if in_file else f"渡し方: `{' '.join([f'save --id {draft.id}', *flags])}`。{_next_mark(draft.id)}" if draft_id else _next_mark("")
+            draft.data["tries"] += part == 1  # 理由の続きを読むだけの分は、数えない
+            draft.reading = True  # 受け取っていないので、下書きは前のまま(戻った理由も残る)
             return _again(draft, "errors", ["下書きを読めなかった。直して、もう一度渡す。", *unread], how, keep=bool(draft_id), unread=True)
         decided = answered and "unsure" in draft.data and not _undecided(session, draft)  # 答えに合わせてページを分けたり移したりした分は、書くかを聞き直さない
         clashed = draft.data.setdefault("clashed", {})
@@ -595,6 +602,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
                 clashed.pop(name, None)
         draft.data["sections"] = [s.as_dict() for s in merge(draft.sections, parsed)]
         more = draft.data["more"] = parsed.more
+        draft.data["passed"] = seal(text or "")  # この後で失敗して、置いたファイルが残っても、渡し済みだと分かる
         draft.sign(True, pick is not None or answered, declared)
         draft.note_hands(parsed.sections)
         _tell_dropped(session, parsed.sections)
@@ -816,7 +824,10 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         record = draft.data["review"]
         same = _same(record, change, trial, outcome)
         if not review or not same or record.get("token") != review:
-            return _ask_review(session, draft, outcome, same, "" if not review else "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。")
+            why = "" if given else "新しく渡された区切りは無い。直した分があるなら、審査を頼む前に渡す。"
+            if review:
+                why = "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。"
+            return _ask_review(session, draft, outcome, same, why)
         if not ACTOR_RE.match(reviewer):
             raise WikiError("--reviewer に、審査した AI を <ハーネス>/<モデル> の形で書く", state="errors")
         change.update(reviewer=reviewer, judged=record["judged"])  # 公開の直前に当て直した結果と比べる(publish.judged)
@@ -851,7 +862,8 @@ def _try(session: Session, view: Tree, change: dict) -> tuple[Tree, Outcome, dic
     return trial, outcome, problems
 
 
-def _next_mark(draft_id: str = "") -> str:
+def _next_mark(draft_id: str) -> str:
+    """draft_id は、続きか直しを渡してもらう下書き。まだ無ければ空。"""
     mark = new_mark()
     place = place_for(draft_id or mark)
     return f"次に渡す下書きの合い言葉: {mark}" + (f"、置くファイル: `{place}`(`--file` を足して渡す)" if place else "")
@@ -994,7 +1006,7 @@ def _entry() -> str:
 
 
 def _ask_review(session: Session, draft: Draft, outcome: Outcome, same: bool, why: str = "") -> Reply:
-    """same は、前の審査役に見せたのと同じ中身か。why は、審査を頼み直す理由。"""
+    """same は、前の審査役に見せたのと同じ中身か。why は、頼む前に伝えること(頼み直す理由など)。"""
     if not same and draft.data["packets"] >= session.config["max_reviews"]:  # 頼んでも、審査役が止められるだけ
         draft.store("stopped")
         return Reply("stopped", [_no_more(session, draft), "", "受け取ってある区切り(新しい下書きには、根拠も全部渡す):", *_written(draft)[2:]], draft)
