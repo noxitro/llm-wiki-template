@@ -113,6 +113,15 @@ class UnattendedTest(GuardCase):
         self.a.work, self.a.env = "two", {"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
         self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin="")), "published")
 
+    def test_the_same_work_is_opened_by_a_person(self) -> None:
+        """`-p` の続きを人が開いたら、答えられる。続くのは、AI の申告だけ。"""
+        self.a.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": "alice", "email": "alice@users.noreply.github.com", "submit": "auto", "wikis": [self.world.url], "write": "propose"}), encoding="utf-8")
+        self.a.work, self.a.env = "one", ALONE
+        reply = self.assertState(self.a.save(evidence(), page()), "ask")
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "1"}
+        self.assertIn("--pick", self.assertState(self.a.wiki("save", "--id", reply.id, stdin=""), "ask"))
+        self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin="")), "published")
+
     def test_a_person_with_ci_set(self) -> None:
         self.a.write(evidence(), page())
         self.a.env = {"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}

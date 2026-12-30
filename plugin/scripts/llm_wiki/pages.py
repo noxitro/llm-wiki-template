@@ -23,6 +23,9 @@ REFERENCE_LINK_RE = re.compile(r"\[(?!\^)[^\]\[]+\]\[(?!\^)[^\]\[]*\]|^ {0,3}\[(
 _DEFINITION_RE = re.compile(r"^ {0,3}\[(?!\^)((?:[^\[\]\\]|\\.){1,999})\]:[ \t]*(<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*$")
 _REFERENCE_RE = re.compile(r"(?<!\\)(!?)\[(?!\^)((?:[^\[\]\\]|\\.|\[[^\[\]]*\]){1,1000})\](?:\[(?!\^)((?:[^\[\]\\]|\\.){0,999})\]|(?!\[(?!\^)|\())")
 _BREAK_RE = re.compile(r"^ {0,3}(?:#{1,6}(?:\s|$)|\[\^[^\]]+\]:|(?:[-*_][ \t]*){3,}$|=+[ \t]*$|<!--.*-->|-->)")  # この次の行からは、新しい段落になる
+# 定義の行の、行き先より前と、行き先。引用の中と、行き先を次の行に書いたものも含む(ページを移すとき、行き先だけを直すのに使う)
+_DESTINATION_RE = re.compile(r"^([ \t>]*\[(?!\^)(?:[^\[\]\\]|\\.){1,999}\]:[ \t]*)(<[^<>]*>|[^\s<]\S*)?")
+_NEXT_LINE_RE = re.compile(r"^([ \t>]*)(<[^<>]*>|[^\s<>]\S*)")
 _CHECKBOX_RE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[[xX]\](?=\s)")
 WIKILINK_RE = re.compile(r"\[\[[^\]\[]+\]\]")
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
@@ -259,23 +262,17 @@ def root_sources(doc: Doc, source: str) -> Doc:
     return doc
 
 
-def inline_references(text: str, keep: bool = False) -> str:
-    """参照形のリンクを、その場に行き先を書く形に直した本文。行の数は変わらない。
-
-    keep: 使われていない定義の行を残す(ファイルに書くとき。定義に見えるだけの文を、黙って消さない)。
-    """
+def inline_references(text: str) -> str:
+    """参照形のリンクを、その場に行き先を書く形に直した本文。行の数は変わらない。読むときにだけ使う(行をまたぐ参照などは直らないので、ファイルには書かない)。"""
     if "]:" not in text:
         return text
-    lines, targets = mark_code(text), {}
+    lines, targets = _mark_comments(mark_code(text)), {}
     out: list[str] = []
-    defined: dict[int, str] = {}
-    used: set[str] = set()
     inside = False  # 段落の途中か。定義は、段落に割り込めない
     for in_code, line in lines:
         m = None if in_code or inside or len(line) > MAX_LINE else _DEFINITION_RE.match(line)
         inside = not (m or in_code or not line.strip() or _BREAK_RE.match(line))
         if m:
-            defined[len(out)] = _label(m[1])
             target = m[2] if m[2].startswith("<") or not re.search(r"[()]", m[2]) else f"<{m[2]}>"
             targets.setdefault(_label(m[1]), target)
         out.append("" if m else line)
@@ -287,14 +284,19 @@ def inline_references(text: str, keep: bool = False) -> str:
         start = box.end() if (box := _CHECKBOX_RE.match(out[i])) else 0
         for m in reversed(list(_REFERENCE_RE.finditer(mask_code(out[i]), start))):
             shown = out[i][m.start(2):m.end(2)]
-            if target := targets.get(name := _label(m[3] or shown)):
-                used.add(name)
+            if target := targets.get(_label(m[3] or shown)):
                 out[i] = f"{out[i][:m.start()]}{m[1]}[{shown}]({target}){out[i][m.end():]}"
-    if keep:
-        for i, name in defined.items():
-            if name not in used:
-                out[i] = lines[i][1]
     return "\n".join(out)
+
+
+def _mark_comments(lines: list[tuple[bool, str]]) -> list[tuple[bool, str]]:
+    """行の頭から始まる HTML のコメントの行も、コードと同じ印にする(前の版の文章を囲んで残してあることがある)。"""
+    out, inside = [], False
+    for in_code, line in lines:
+        inside = inside or not in_code and bool(re.match(r" {0,3}<!--", line))
+        out.append((in_code or inside, line))
+        inside = inside and "-->" not in line
+    return out
 
 
 def _label(name: str) -> str:
@@ -328,14 +330,16 @@ def rewrite_links(text: str, source: str, exists: Callable[[str], bool], old_sou
         raw = target.strip("<>")
         return relative_link(source, path) + raw[len(re.split(r"[#?]", raw, maxsplit=1)[0]):]
 
-    out = []
+    out, waiting = [], False  # waiting: 前の行が `[名前]:` だけで、この行が行き先
     for in_code, line in mark_code(text):
         if not in_code and len(line) <= MAX_LINE:
             for m in reversed(list(LINK_RE.finditer(mask_code(line)))):
                 if "\0" not in m.group(3):
                     line = line[:m.start(3)] + one(line[m.start(3):m.end(3)]) + line[m.end(3):]
-            if old_source and (m := _DEFINITION_RE.match(line)) and (path := resolve(old_source, m[2])) and (exists(path) or exists(path + ".md")):
-                line = line[:m.start(2)] + one(m[2]) + line[m.end(2):]
+            m = (_NEXT_LINE_RE if waiting else _DESTINATION_RE).match(line) if old_source else None
+            waiting = bool(m and not m[2])
+            if m and m[2] and (path := resolve(old_source, m[2])) and (exists(path) or exists(path + ".md")):
+                line = m[1] + one(m[2]) + line[m.end(2):]
         out.append(line)
     return "\n".join(out)
 

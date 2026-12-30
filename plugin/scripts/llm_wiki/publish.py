@@ -232,7 +232,7 @@ def refused_hint(change: dict) -> str:
 # ---------------------------------------------------------------------------
 
 # 時計のずれた PC が書いた日時と、ほかの道具や人が書いた項目・リンク
-LEFT_BY_MOVE = (IN_FUTURE, BAD_STATUS, BAD_LIMIT, BAD_SOURCE, BAD_REFERENCE)
+LEFT_BY_MOVE = (IN_FUTURE, BAD_STATUS, BAD_SOURCE, BAD_REFERENCE)
 
 
 def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: datetime, sources: dict[str, str]) -> dict[str, list]:
@@ -257,13 +257,14 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
             old, new = load(before, home, soft=True), load(after, path)
             was = pages.reopened(old, config).render() if old and new and pages.closed(old) and not pages.closed(new) else before.read(home) or ""
             forms = [was]
-            if old and old.fields:  # 書き戻すときに、根拠の場所と、参照形のリンクの書き方をそろえる。それだけの違いで、前からの誤りを、新しい誤りとみなさない
-                same = pages.root_sources(Doc.parse(was), home)
-                same.body = pages.inline_references(same.body, keep=True) if home != path else same.body
-                forms.append(same.render())
+            if old and old.fields:  # 書き戻すときに、根拠の場所の書き方をそろえる。それだけの違いで、前からの誤りを、新しい誤りとみなさない
+                forms.append(pages.root_sources(Doc.parse(was), home).render())
             known = {f.message for form in forms for f in errors(check_page(home, form, before.__contains__, config, now)) if home == path or any(m in f.message for m in LEFT_BY_MOVE)} if path not in outcome.rewritten else set()
             if old is not None and not strings_of(old.get("tags")):  # 前からタグの無いページは、何をするときも、それだけでは止めない
                 known.add(NO_TAGS)
+            # 知らない status のページでは、status を直して初めて点検に出る
+            if path not in outcome.rewritten and old and new and old.get("stale_after") is not None and old.get("stale_after") == new.get("stale_after"):
+                known.add(BAD_LIMIT)
             found = [f for f in found if f.message not in known]
         if found:
             out[path] = found

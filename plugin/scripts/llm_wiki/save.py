@@ -110,6 +110,7 @@ class Draft:
         mark = work_mark()
         still = self.unattended and not answered and (not given or self.data.get("session") == mark)
         self.data["unattended"] = declared or still or (given or answered) and unattended()
+        self.data["declared"] = declared or bool(still and self.data.get("declared"))
         if given:
             self.data["session"] = mark
 
@@ -642,7 +643,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
 
 def _nobody(data: dict, declared: bool) -> bool:
     """いま動かしているのが、人のいない実行か。申告(declared)は、同じ作業の中では、付け忘れても続く。"""
-    return declared or unattended() or bool(data.get("unattended") and work_mark() and data.get("session") == work_mark())
+    return declared or unattended() or bool(data.get("declared") and work_mark() and data.get("session") == work_mark())
 
 
 def _leave_it(draft_id: str, maintain: bool) -> str:

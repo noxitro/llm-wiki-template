@@ -133,8 +133,8 @@ class ReferenceTest(unittest.TestCase):
             with self.subTest(mark=mark):
                 self.assertEqual(pages.inline_references(f"{mark}済 [x]\n\n[x]: b.md").split("\n")[0], f"{mark}済 [x](b.md)")
 
-    def test_unused_lines_are_kept_in_a_file(self) -> None:
-        self.assertEqual(pages.inline_references("[a]\n\n[a]: b.md\n[c]: d.md", keep=True), "[a](b.md)\n\n\n[c]: d.md")
+    def test_a_comment_is_not_read(self) -> None:
+        self.assertTrue(pages.inline_references("<!-- 前:\n\n[b]: old.md\n[b]\n-->\n[乙][b]\n\n[b]: b.md").startswith("<!-- 前:\n\n[b]: old.md\n[b]\n-->\n[乙](b.md)"))
 
     def test_long_lines_do_not_slow_down(self) -> None:
         for unit in ("[", "[a]", "[a][", "\\[", "[[a]", "]["):
@@ -324,11 +324,31 @@ class CommandTest(WikiTest):
         self.assertState(self.a.save(section("move", "common/build/p1", to="common/link/p1", base=self.a.base("common/build/p1")), maintain=True), "published")
         self.assertIn("/common/build/data.csv", [s["resource"] for s in self.world.doc("common/link/p1").get("sources")])
 
+    def test_moving_only_changes_where_links_go(self) -> None:
+        """参照形のリンクは、書き方を変えず、行き先だけを直す。"""
+        for n, (body, expected) in enumerate((
+                ("See the [build\nguide][b] first.\n\n[b]: b.md", "See the [build\nguide][b] first.\n\n[b]: ../build/b.md"),
+                ("[詳しくは][`Foo`] と [`Foo`]。\n\n[`Foo`]: b.md", "[詳しくは][`Foo`] と [`Foo`]。\n\n[`Foo`]: ../build/b.md"),
+                ("> [乙][b]\n>\n> [b]: b.md", "> [乙][b]\n>\n> [b]: ../build/b.md"),
+                ("[乙][b]\n\n[b]:\n  b.md \"題\"", "[乙][b]\n\n[b]:\n  ../build/b.md \"題\""),
+                ("<!-- 前:\n\n[b]: old.md\n-->\n[乙][b]\n\n[b]: <b.md>", "<!-- 前:\n\n[b]: old.md\n-->\n[乙][b]\n\n[b]: ../build/b.md"),
+                ("[乙][b]\n\n```\n[b]: b.md\n```\n\n[b]: b.md", "[乙][b]\n\n```\n[b]: b.md\n```\n\n[b]: ../build/b.md"))):
+            with self.subTest(body=body):
+                self.assertEqual(pages.rewrite_links(body, "wiki/common/link/a.md", {"wiki/common/build/b.md"}.__contains__, old_source="wiki/common/build/a.md"), expected)
+
+    def test_an_unknown_status_with_a_bad_limit(self) -> None:
+        self.seed(common__a=self.ours("甲", status="experimental", stale_after="来年"), common__build__b=self.ours("乙", status="", stale_after="来年"))
+        for name in ("common/a", "common/build/b"):
+            with self.subTest(name=name):
+                self.assertState(self.a.save(page(name, base=self.a.base(name), body=None, tags="linker")), "published")
+                self.assertEqual([self.world.doc(name).get(k) for k in ("status", "stale_after")], ["stable", "来年"])
+        self.assertState(self.a.save(section("move", "common/build/b", to="common/link/b", base=self.a.base("common/build/b")), maintain=True), "published")
+
     def test_moving_keeps_unused_lines(self) -> None:
         self.seed(common__build__a=self.ours("甲", "**要点**: [乙][b]。[^log-11111111]\n\n[b]: b.md\n[c]: b.md\n[//]: # (控え)\n[d]: disk/full"), common__build__b=self.ours("乙"))
         self.assertState(self.a.save(section("move", "common/build/a", to="common/link/a", base=self.a.base("common/build/a")), maintain=True), "published")
         text = self.world.read("common/link/a")
-        for line in ("[乙](../build/b.md)", "\n[c]: ../build/b.md\n", "\n[//]: # (控え)\n", "\n[d]: disk/full\n"):
+        for line in ("[乙][b]", "\n[b]: ../build/b.md\n", "\n[c]: ../build/b.md\n", "\n[//]: # (控え)\n", "\n[d]: disk/full\n"):
             self.assertIn(line, text)
 
     def test_relative_sources_are_written_from_the_root(self) -> None:
@@ -355,7 +375,7 @@ class CommandTest(WikiTest):
         self.seed(common__build__a=theirs("甲", "**要点**: [乙][b]。[^log-11111111]\n\n[b]: b.md", tags="[msvc]", **{"x-llm-wiki-created": '"2026-12-01"', "x-llm-wiki-confidence": '"◎"'}),
                   common__build__b=theirs("乙", "**要点**: 話。[^log-11111111]", tags="[msvc]", **{"x-llm-wiki-created": '"2026-12-01"', "x-llm-wiki-confidence": '"◎"'}))
         self.assertState(self.a.save(section("move", "common/build/a", to="common/link/a", base=self.a.base("common/build/a")), maintain=True), "published")
-        self.assertIn("[乙](../build/b.md)", self.world.read("common/link/a"))
+        self.assertIn("[乙][b]。[^log-11111111]\n\n[b]: ../build/b.md\n", self.world.read("common/link/a"))
 
 
 if __name__ == "__main__":

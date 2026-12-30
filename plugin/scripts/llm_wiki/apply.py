@@ -481,7 +481,7 @@ class Applier:
             raise Conflict("exists", target)
         if scope_of(target) != scope_of(path):
             self._welcome(target)
-        moved = Doc(doc.fields, pages.rewrite_links(pages.inline_references(doc.body, keep=True), target, self.tree.__contains__, old_source=path), doc.raw)
+        moved = Doc(doc.fields, pages.rewrite_links(doc.body, target, self.tree.__contains__, old_source=path), doc.raw)
         pages.settle(moved, self.config)  # 確定の条件が後から変わっていると、書いてある状態が、今の決まりに合わない
         self._write(target, moved)
         self._guide(path, doc, target, text_of(doc.get("title")))
