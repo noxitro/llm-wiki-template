@@ -235,7 +235,13 @@ class PackageTest(unittest.TestCase):
             self.assertTrue((PLUGIN / path).is_file(), path)
         self.assertEqual(json.loads(read(PLUGIN / claude["hooks"]))["hooks"], {})  # 古い Copilot が、フックのファイルとして読む
         folder = PLUGIN / "com.github.copilot" / "extensions" / "llm-wiki-settings"
-        self.assertEqual([c["id"] for c in json.loads(read(folder / "extension.json"))["canvases"]], [folder.name])
+        declared = json.loads(read(folder / "extension.json"))
+        self.assertEqual([c["id"] for c in declared["canvases"]], [folder.name])
+        # コマンドは、Claude Code と同じ名前と説明にする。同じ名前のスキルがあると、コマンドの方が出なくなる
+        pane = read(PLUGIN / "mod" / "settings.tsx")
+        [name], [description] = re.findall(r"^const NAME = '([^']+)'", pane, re.MULTILINE), re.findall(r"name: NAME, description: '([^']+)'", pane)
+        self.assertEqual(declared["commands"], [{"name": name, "description": description}])
+        self.assertNotIn(name, [p.parent.name for p in SKILLS])
 
     def test_the_sample_workflow_uses_real_commands(self) -> None:
         text = read(ROOT / "examples" / "wiki-maintain.yml")

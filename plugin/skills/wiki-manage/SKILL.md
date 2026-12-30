@@ -14,7 +14,7 @@ LLM Wiki の設定の画面を開く。使い始めるときも、設定を変�
 
 1. プロジェクトのフォルダで `<wiki> settings` を 1 回だけ動かす。いつものブラウザに画面が開く。canvas で開くよう頼まれたか、ブラウザを開けず、`llm-wiki-settings` の canvas があれば、代わりにそれを開く。
 2. 画面のどこを使うかを、1 行で伝えて終わる。聞き取りや、代わりの入力はしない。返事に URL が出たら、人にそのまま見せる(開けるのは 1 回だけなので、自分では開かない)。
-3. Claude Code の人には、次からは `/wiki-settings` と打てば、AI を使わずに開けることも伝える。
+3. 次からは `/wiki-settings` と打てば、AI を使わずに開けることも伝える(Copilot CLI では、先に `/settings experimental on` を 1 回打っておく)。
 
 プロジェクトで使えるようにした後の 3 つのファイル(`.llm-wiki.json`・`.claude/rules/llm-wiki.md`・`.github/instructions/llm-wiki.instructions.md`)のコミットは、人に頼まれてから行う。
 
