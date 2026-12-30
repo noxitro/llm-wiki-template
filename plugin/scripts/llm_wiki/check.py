@@ -24,6 +24,8 @@ AS_CODE = "コードや記号のことなら、バッククォート(`)で囲む
 IN_FUTURE = "未来の日時"
 BAD_STATUS = f"status は {' / '.join(STATUSES)} のどれか"
 BAD_LIMIT = "stale_after を日時として読めない"
+BAD_SOURCE = "sources の resource は `/raw/<年>/<月>/<日>/<名前>.md` の形で書く"
+BAD_REFERENCE = "[表示][名前] の形のリンクがある"
 NO_TAGS = "タグが無い(1 個以上付ける。置くフォルダと同じ名前は、数に入らない)"
 
 
@@ -524,7 +526,7 @@ def _check_sources(where: str, doc: Doc, exists: Callable[[str], bool]) -> list[
             out.append(Finding(ERROR, where, f"sources の id {sid} が重なっている"))
         seen.add(sid)
         if not pages.EVIDENCE_RESOURCE_RE.match(resource):
-            out.append(Finding(ERROR, where, f"sources の resource は `/raw/<年>/<月>/<日>/<名前>.md` の形で書く: {resource or '(無い)'}"))
+            out.append(Finding(ERROR, where, f"{BAD_SOURCE}: {resource or '(無い)'}"))
         elif not exists(path_of_resource(resource)):
             out.append(Finding(ERROR, where, f"根拠のファイルが無い: {resource}"))
     for resource in strings_of(doc.get(X_UNUSED)):

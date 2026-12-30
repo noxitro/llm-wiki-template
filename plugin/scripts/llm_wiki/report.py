@@ -289,8 +289,8 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
         misplaced = check_page_path(path, config)
         if misplaced and path in unreadable:  # 名前のために page も、中身のために move も retire もできない
             return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-manage スキルの purge)"
-        if message == BAD_LIMIT:  # 下書きには書けない項目。確かめた記録から決め直す
-            return check(path, "確かめ直して verify")
+        if message == BAD_LIMIT and path in metas and metas[path]["status"] == "stable":  # 下書きには書けない項目。確かめた記録から決め直す。seen では消えない
+            return check(path, "確かめ直して verify").replace(OWN, "書いた本人なので verify はできない。ほかの人が確かめるまで残る(文章が違っていれば page で直す)")
         return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
 
     def alike_to(path: str) -> str:

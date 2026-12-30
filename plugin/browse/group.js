@@ -52,7 +52,7 @@ export async function group({ verb, name, signal }) {
       part('状態', [inside.length ? stateBar(inside, query) : null, care ? h('p', null, h('a', { href: to('list', { q: `${query} ${term('has', site.signs.care)}` }) }, `見直しが要る ${number(care)} ページ`)) : null, old ? h('p', null, h('a', { href: to('list', { q: `${query} ${term('state', site.states.deprecated)}` }) }, `廃止と「使わない」の ${number(old)} ページ`)) : null]),
       popular.length ? part('よくリンクされるページ', h('ul', { class: 'plain' }, popular.map(r => shortRow(r, h('span', { class: 'soft' }, ` ${number(r.backlinks)} か所から`))))) : null,
       verb === 'type' ? null : several('種類', tally(inside, r => r.type).map(([v, n]) => [v, n, typeName(v)]), v => inList('type', v)),
-      several('タグ', tagged(inside).filter(([v]) => verb === 'tag' || verb === 'folder' ? v !== word : true), v => inList('tag', v)),
+      several('タグ', tagged(inside).filter(([v]) => verb === 'tag' || verb === 'folder' ? v !== tagName(word) : true), v => inList('tag', v)),
       verb === 'scope' || verb === 'folder' ? null : !wiki.many ? several('話題', tally(inside, r => r.folder === r.scope ? '' : r.folder).map(([v, n]) => [v, n, topic(v)]), v => inList('path', `${v}/`)) : several('scope', tally(inside, r => r.scope), v => inList('scope', v)),
       several('書いた人', tally(inside, r => r.user), v => inList('user', v)),
       ties(inside, verb === 'scope' ? r => r.scope : r => r.folder, verb === 'scope' ? 'リンクでつながる scope' : 'リンクでつながる話題', verb === 'scope' ? 'scope' : 'folder'),
@@ -80,7 +80,7 @@ function ties(inside, of, title, verb) {
   const there = new Map();
   for (const r of inside) {
     for (const [way, others] of [['out', r.out], ['in', r.in]]) for (const o of others) {
-      if (mine.has(o) || own.has(of(o))) continue;
+      if (mine.has(o) || own.has(of(o)) || !of(o)) continue;
       const found = there.get(of(o)) ?? { out: 0, in: 0 };
       found[way] += 1;
       there.set(of(o), found);

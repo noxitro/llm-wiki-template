@@ -76,7 +76,7 @@ def _source(library: Library, resource: str) -> dict:
     if not resource.startswith("/"):
         return {"path": "", "missing": False, "outside": resource}
     there = library.has(path)
-    return {"path": short(path), "missing": not there, **({"page": True} if path in library.pages else {"file": resource[1:]} if there and not is_evidence(path) else {})}
+    return {"path": short(path), "missing": not there, **({"page": True} if path in library.pages else {"file": resource[1:]} if there and not (is_evidence(path) and path.endswith(".md")) else {})}
 
 
 def trust(library: Library, found: Page) -> dict:

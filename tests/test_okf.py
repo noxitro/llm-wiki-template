@@ -119,7 +119,7 @@ class ReferenceTest(unittest.TestCase):
         for text in ("ログ:\n[warn]: disk/full\n\n[warn] が出る", "- 甲\n[a]: b.md\n\n[a]"):
             with self.subTest(text=text):
                 self.assertEqual(pages.inline_references(text), text)
-        for before in ("# 題\n", "---\n", "```\nx\n```\n", "[z]: z.md\n", "[^n]: 注\n"):
+        for before in ("# 題\n", "---\n", "```\nx\n```\n", "<!-- links -->\n", "<!--\nlinks\n-->\n", "題\n===\n", "[z]: z.md\n", "[^n]: 注\n"):
             with self.subTest(before=before):
                 self.assertTrue(pages.inline_references(f"{before}[a]: b.md\n\n[a]").endswith("[a](b.md)"))
 
@@ -164,7 +164,8 @@ class ScreenTest(_Seen):
         "wiki/common/notes.md": "---\ntitle: 控え\n---\n控え。\n",
         "wiki/common/build/new_one.md": theirs("新しい方", "[説明][r] と [前の方](old.md)。\n\n[r]: ../README.md", tags="[msvc]"),
         "wiki/common/build/old.md": theirs("前の方", status="deprecated", superseded_by="new_one.md"),
-        "wiki/common/shader/far.md": theirs("離れた所", "[参照][b]。\n\n[b]: ../build/new_one.md", tags="[build]", sources=f'[{{ resource: "../../{RAW.removeprefix("wiki/")}", title: "出力" }}, {{ id: u, resource: "https://example.com/a.md" }}, {{ id: p, resource: "../build/new_one.md" }}, {{ id: s, resource: "all queries" }}, {{ id: f, resource: "../README.md" }}, {{ id: c, resource: "./data.csv" }}, {{ id: g, resource: "./gone.csv" }}]'),
+        "wiki/common/shader/far.md": theirs("離れた所", "[参照][b]。\n\n[b]: ../build/new_one.md", tags="[build]", sources=f'[{{ resource: "../../{RAW.removeprefix("wiki/")}", title: "出力" }}, {{ id: u, resource: "https://example.com/a.md" }}, {{ id: p, resource: "../build/new_one.md" }}, {{ id: s, resource: "all queries" }}, {{ id: f, resource: "../README.md" }}, {{ id: c, resource: "./data.csv" }}, {{ id: g, resource: "./gone.csv" }}, {{ id: t, resource: "/raw/2026/12/01/out.txt" }}]'),
+        "wiki/raw/2026/12/01/out.txt": "x\n",
         "wiki/common/shader/data.csv": "a,b\n",
         "wiki/top.md": theirs("ルートのページ", tags="[Build]"),
         "wiki/common/shader/unread.md": theirs("読めない期限", stale_after="next year"),
@@ -194,6 +195,7 @@ class ScreenTest(_Seen):
         got = {s["id"]: s for s in views.page(self.library, "common/shader/far")["sources"]}
         self.assertEqual((got["(1)"]["path"], got["(1)"]["missing"]), (RAW[5:-3], False))
         self.assertEqual((got["f"]["file"], got["c"]["file"], got["g"]["missing"]), ("common/README.md", "common/shader/data.csv", True))
+        self.assertEqual(got["t"]["file"], "raw/2026/12/01/out.txt")
         self.assertEqual((got["u"]["outside"], got["s"]["outside"], got["p"]["page"]), ("https://example.com/a.md", "all queries", True))
 
     def test_a_folder_is_one_of_the_tags(self) -> None:
@@ -285,6 +287,49 @@ class CommandTest(WikiTest):
             with self.subTest(name=name):
                 self.assertState(self.a.save(section("move", f"common/build/{name}", to=f"common/link/{name}", base=self.a.base(f"common/build/{name}")), maintain=True), "published")
                 self.assertEqual(self.world.doc(f"common/link/{name}").get(key), value)
+
+    def test_a_limit_beside_an_unknown_status_is_kept(self) -> None:
+        """知らない status のページでは、早められた期限も残し、status を直したときに使う。"""
+        self.seed(**{f"common__build__{n}": self.ours(t, status="experimental", stale_after="2026-12-23") for n, t in (("a", "甲"), ("b", "乙"), ("c", "丙"))})
+        asked = self.assertState(self.a.save(section("close", "common/build/a", base=self.a.base("common/build/a"), why="もう使わない")), "ask")
+        self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "published")
+        self.assertState(self.a.save(section("reopen", "common/build/a", base=self.a.base("common/build/a"))), "published")
+        self.assertState(self.a.save(section("move", "common/build/b", to="common/link/b", base=self.a.base("common/build/b")), maintain=True), "published")
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+        self.assertState(self.a.save(page("common/build/c", base=self.a.base("common/build/c"), body=None, tags="linker"), maintain=True), "published")
+        self.a.env, self.a.now = {}, "2026-12-25T10:00:00Z"
+        for name in ("common/build/a", "common/link/b", "common/build/c"):
+            with self.subTest(name=name):
+                self.assertEqual([self.world.doc(name).get(k) for k in ("status", "stale_after")], ["experimental", "2026-12-23"])
+                self.assertState(self.a.save(page(name, base=self.a.base(name), body=None, tags="cmake")), "published")
+                self.assertEqual([self.world.doc(name).get(k) for k in ("status", "stale_after")], ["stable", "2026-12-23"])
+
+    def test_a_draft_with_a_bad_limit_is_fixed_by_page(self) -> None:
+        self.seed(common__a=self.ours("甲", status="draft", verified="", stale_after="来年"))
+        self.assertRegex(self.a.wiki("maintain"), r"stale_after を日時として読めない\n   すること: page で直す")
+        self.assertState(self.a.save(page("common/a", base=self.a.base("common/a"), body=None, tags="linker")), "published")
+        self.assertIsNone(self.world.doc("common/a").get("stale_after"))
+
+    def test_relative_sources_that_are_not_evidence(self) -> None:
+        """前からあった、直せない根拠では、文章を変えない操作を止めない。"""
+        for n, (at, t) in enumerate((("../link/b.md", "甲"), ("./data.csv", "乙"), ("../../raw/2026/12/01/gone-1.md", "丙"))):
+            name = f"common/build/p{n}"
+            self.seed(**{f"common__build__p{n}": self.ours(t, "**要点**: 話。[^log-11111111] 続き。[^more]", sources=f'[{{ id: "log-11111111", resource: "/{RAW.removeprefix("wiki/")}", title: "出力" }}, {{ id: "more", resource: "{at}", title: "ほか" }}]')})
+            with self.subTest(at=at):
+                self.a.now = "2027-07-25T10:00:00Z"
+                self.assertState(self.a.save(page(name, base=self.a.base(name), body=None, tags="linker")), "published")
+                self.assertState(self.a.save(section("question", name, base=self.a.base(name), text="残す?")), "published")
+                self.assertState(self.a.verify(name, f"again{n}"), "published")
+                self.assertEqual(len(self.world.doc(name).get("verified")), 2)
+        self.assertState(self.a.save(section("move", "common/build/p1", to="common/link/p1", base=self.a.base("common/build/p1")), maintain=True), "published")
+        self.assertIn("/common/build/data.csv", [s["resource"] for s in self.world.doc("common/link/p1").get("sources")])
+
+    def test_moving_keeps_unused_lines(self) -> None:
+        self.seed(common__build__a=self.ours("甲", "**要点**: [乙][b]。[^log-11111111]\n\n[b]: b.md\n[c]: b.md\n[//]: # (控え)\n[d]: disk/full"), common__build__b=self.ours("乙"))
+        self.assertState(self.a.save(section("move", "common/build/a", to="common/link/a", base=self.a.base("common/build/a")), maintain=True), "published")
+        text = self.world.read("common/link/a")
+        for line in ("[乙](../build/b.md)", "\n[c]: ../build/b.md\n", "\n[//]: # (控え)\n", "\n[d]: disk/full\n"):
+            self.assertIn(line, text)
 
     def test_relative_sources_are_written_from_the_root(self) -> None:
         near = f'[{{ id: "log-11111111", resource: "../../{RAW.removeprefix("wiki/")}", title: "出力" }}]'

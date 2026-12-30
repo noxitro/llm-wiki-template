@@ -43,7 +43,7 @@ class GuardCase(WikiTest):
 class UnattendedTest(GuardCase):
     def test_how_it_is_told(self) -> None:
         for env, expected in (({}, False), ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, True), ({"CLAUDE_CODE_SESSION_ATTENDED": "1"}, False), ({"CLAUDE_CODE_SESSION_ATTENDED": ""}, False),
-                              ({"CI": "true"}, True), ({"CI": "1"}, True), ({"CI": "false"}, False), ({"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}, True)):
+                              ({"CI": "true"}, True), ({"CI": "1"}, True), ({"CI": "false"}, False), ({"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}, False)):
             with self.subTest(env=env), swapped(**{"CI": None, "CLAUDE_CODE_SESSION_ATTENDED": None, **env}):
                 self.assertIs(unattended(), expected)
 
@@ -102,14 +102,31 @@ class UnattendedTest(GuardCase):
     def test_the_flag_is_remembered(self) -> None:
         """同じ作業の中では、--unattended を付け忘れても、人の代わりに答えられない。CI という環境変数だけで、人がいる作業を止めない。"""
         self.a.home.joinpath(".llm-wiki.json").write_text(json.dumps({"user": "alice", "email": "alice@users.noreply.github.com", "submit": "auto", "wikis": [self.world.url], "write": "propose"}), encoding="utf-8")
-        self.a.work = "one"
+        self.a.work, self.a.env = "one", {"CLAUDE_CODE_SESSION_ATTENDED": "1"}
         reply = self.assertState(self.a.save(evidence(), page(), args=("--unattended",)), "ask")
         self.assertNotIn("--pick", reply)
         self.assertIn("--later", reply)
         told = self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin=page() + "\nend"), "errors")
         self.assertIn("いま渡した区切りは受け取っていない", told)
+        for text in (told, self.a.wiki("save", "--id", reply.id, stdin="")):
+            self.assertIn(f"人が、いまここで答えられるなら、`discard {reply.id}`", text)
         self.a.work, self.a.env = "two", {"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
         self.assertState(self.a.approve(self.a.wiki("save", "--id", reply.id, "--pick", NAME, stdin="")), "published")
+
+    def test_a_person_with_ci_set(self) -> None:
+        self.a.write(evidence(), page())
+        self.a.env = {"CI": "true", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
+        asked = self.assertState(self.a.save(section("close", NAME, base=self.a.base(NAME), why="もう使わない")), "ask")
+        self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "published")
+
+    def test_what_a_review_is_told(self) -> None:
+        """見直しの下書きでは使えない --later を、案内しない。"""
+        self.a.write(evidence(), page())
+        asked = self.assertState(self.a.save(section("close", NAME, base=self.a.base(NAME), why="もう使わない"), maintain=True), "ask")
+        self.a.env = ALONE
+        told = self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "errors")
+        self.assertIn("`question`", told)
+        self.assertNotIn("--later", told)
 
     def test_picked_up_by_someone_who_is_there(self) -> None:
         """人のいない実行で書きかけた下書きを、人のいる別の作業で直して出した。"""

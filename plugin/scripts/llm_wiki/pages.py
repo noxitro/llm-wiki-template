@@ -22,7 +22,7 @@ REFERENCE_LINK_RE = re.compile(r"\[(?!\^)[^\]\[]+\]\[(?!\^)[^\]\[]*\]|^ {0,3}\[(
 # 参照形のリンク(`[表示][名前]` と、`[名前]: 行き先` の行)。書くときは使わせない。ほかの道具が書いたページを読むために要る
 _DEFINITION_RE = re.compile(r"^ {0,3}\[(?!\^)((?:[^\[\]\\]|\\.){1,999})\]:[ \t]*(<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*$")
 _REFERENCE_RE = re.compile(r"(?<!\\)(!?)\[(?!\^)((?:[^\[\]\\]|\\.|\[[^\[\]]*\]){1,1000})\](?:\[(?!\^)((?:[^\[\]\\]|\\.){0,999})\]|(?!\[(?!\^)|\())")
-_BREAK_RE = re.compile(r"^ {0,3}(?:#{1,6}(?:\s|$)|\[\^[^\]]+\]:|(?:[-*_][ \t]*){3,}$)")  # この次の行からは、新しい段落になる
+_BREAK_RE = re.compile(r"^ {0,3}(?:#{1,6}(?:\s|$)|\[\^[^\]]+\]:|(?:[-*_][ \t]*){3,}$|=+[ \t]*$|<!--.*-->|-->)")  # この次の行からは、新しい段落になる
 _CHECKBOX_RE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[[xX]\](?=\s)")
 WIKILINK_RE = re.compile(r"\[\[[^\]\[]+\]\]")
 FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
@@ -334,6 +334,8 @@ def rewrite_links(text: str, source: str, exists: Callable[[str], bool], old_sou
             for m in reversed(list(LINK_RE.finditer(mask_code(line)))):
                 if "\0" not in m.group(3):
                     line = line[:m.start(3)] + one(line[m.start(3):m.end(3)]) + line[m.end(3):]
+            if old_source and (m := _DEFINITION_RE.match(line)) and (path := resolve(old_source, m[2])) and (exists(path) or exists(path + ".md")):
+                line = line[:m.start(2)] + one(m[2]) + line[m.end(2):]
         out.append(line)
     return "\n".join(out)
 
@@ -556,7 +558,8 @@ def settle(doc: Doc, config: dict) -> None:
     """status と stale_after を、記録から決め直す。"""
     status, stale_after = expected_status(doc, config)
     doc.set("status", status)
-    doc.set("stale_after", stale_after)
+    if not odd_status(doc):  # 知らない status なら、期限も決められない。後で status を直したときのために、書いてあるまま残す
+        doc.set("stale_after", stale_after)
 
 
 def is_stale(value: Any, now: datetime) -> bool:

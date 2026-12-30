@@ -61,6 +61,8 @@ class Draft:
         self.reading = False
         # いま動かしているのが、人のいない実行か(receive が決める)
         self.alone = False
+        # 人がいないと分かるのが、前の申告だけのときの、進み方
+        self.way_back = ""
 
     @classmethod
     def new(cls, session: Session, by: str, maintain: bool) -> "Draft":
@@ -535,9 +537,8 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     def only_people(data: dict) -> None:
         """人の答えを、AI が代わりに決めない。公開待ちから戻したり、区切りを入れたりする前に断る。"""
         if (pick is not None or answered) and _nobody(data, declared):
-            raise WikiError(f"人が見ていない実行では、--pick と --answered は使えない(答える人がいない)。{_leave_it(draft_id, bool(maintain or data.get('maintain')))}"
+            raise WikiError(f"人が見ていない実行では、--pick と --answered は使えない(答える人がいない)。{_leave_it(draft_id, bool(maintain or data.get('maintain')))}{_way_back(draft_id, declared)}"
                             + ("。いま渡した区切りは受け取っていないので、もう一度、一緒に渡す" if given else ""), state="errors")
-    only_people({})
     if answered and later is not None:
         raise WikiError("--answered と --later は、一緒に使えない", state="errors")
     if later is not None and maintain:
@@ -557,7 +558,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         only_people(waiting["draft"])
     draft = Draft.load(session, draft_id, take_back=given or bool(review)) if draft_id else Draft.new(session, by, maintain)
     only_people(draft.data)
-    draft.alone = _nobody(draft.data, declared)
+    draft.alone, draft.way_back = _nobody(draft.data, declared), _way_back(draft.id, declared)
     if by and ACTOR_RE.match(by):
         draft.data["by"] = by
     if later is not None and draft.data["maintain"]:
@@ -641,14 +642,17 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
 
 def _nobody(data: dict, declared: bool) -> bool:
     """いま動かしているのが、人のいない実行か。申告(declared)は、同じ作業の中では、付け忘れても続く。"""
-    if declared or os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "1":  # CI という名前の環境変数があっても、人がいる
-        return declared
-    return unattended() or bool(data.get("unattended") and work_mark() and data.get("session") == work_mark())
+    return declared or unattended() or bool(data.get("unattended") and work_mark() and data.get("session") == work_mark())
 
 
 def _leave_it(draft_id: str, maintain: bool) -> str:
     """答える人がいないときに、どうするか。"""
     return "決められないことは、`question` で、人に聞くこととしてページに残す" if maintain else f"`save --id {draft_id} --later` で、この PC に残す(次に人がいる作業で聞く)"
+
+
+def _way_back(draft_id: str, declared: bool) -> str:
+    """人がいないと分かるのが、この作業の前の申告だけなら、人が戻ってきたときの進み方。"""
+    return "" if declared or unattended() else f"。人が、いまここで答えられるなら、`discard {draft_id}` で消し、`--unattended` を付けずに、もう一度全部を渡す"
 
 
 def _rewritten(old: list[Section], new: Parsed) -> list[str]:
@@ -731,7 +735,7 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
         f"- 人が答えられないなら(自動の実行、選択肢を出すツールが無い、質問を閉じられた): `save --id {draft.id} --later \"<迷った所>\"`(中身に迷った所が無ければ、`--later` だけにする)"
     if draft.alone:  # 使えないコマンドを案内しない
         left = f"。`remove close <パス>` を渡して外し、人に聞くことを 1 行で書いた `question <パス>` に替える(`save --id {draft.id}`)" if closing and not new else f"。{_leave_it(draft.id, draft.data['maintain'])}"
-        return Reply("ask", [f"人に選んでもらってから進めるもの({_pages_in(draft.data)})だが、人が見ていない実行なので、ここでは決められない{left}。{_next_mark()}"], draft)
+        return Reply("ask", [f"人に選んでもらってから進めるもの({_pages_in(draft.data)})だが、人が見ていない実行なので、ここでは決められない{left}{draft.way_back}。{_next_mark()}"], draft)
     doubt = [*_doubt(draft), "", *alike] if unsure else []
     how = f"- 場所を変えるなら、`remove page <前のパス>` と、新しいパスの `page`(項目と本文の全部)を渡す。{_next_mark()}"
     if closing and not new:
