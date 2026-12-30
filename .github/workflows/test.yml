@@ -37,8 +37,8 @@ jobs:
       - if: runner.os == 'Windows' # PATH の先頭の git は、本物を起動するだけの中継ぎ。テストは git を何万回も起動するので、本物を直接呼ぶ
         shell: pwsh
         run: |
-          $real = "C:\Program Files\Git\mingw64\bin"
-          if (Test-Path "$real\git.exe") { $real >> $env:GITHUB_PATH } else { "::warning::$real に git が無いので、中継ぎのまま動かす" }
+          $real = [IO.Path]::GetFullPath("$(git --exec-path)/../../bin") # 本物のあるフォルダの名前は、git の版で変わる(mingw64、ucrt64)
+          if (Test-Path "$real\git.exe") { $real >> $env:GITHUB_PATH; "$real の git を使う" } else { "::warning::$real に git が無いので、中継ぎのまま動かす" }
       - run: python tests/run.py
         env:
           TEST_PART: ${{ matrix.part }}/${{ matrix.os == 'windows-latest' && 4 || 2 }}
