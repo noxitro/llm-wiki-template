@@ -37,6 +37,8 @@ RULES = "refs/llm-wiki/rules"
 MIN_GIT = (2, 31)
 # 手元に無い中身を、取りに行かせずに「無い」と答えさせられる版
 NO_LAZY_FETCH = (2, 45)
+# 短い待ちに間に合わなかった後、もう待たない間
+LATE_SECONDS = 120
 # 木の中の、フォルダの種別の番号
 FOLDER = "040000"
 # git が残した鍵のファイルを、使われていないとみなすまでの秒数
@@ -312,13 +314,16 @@ class Tree:
     def read(self, path: str) -> str | None:
         return self.read_many([path]).get(path)
 
-    def read_many(self, paths: Iterable[str]) -> dict[str, str]:
-        """まとめて読む。中身が手元に無ければ、1 回の通信で取り寄せる。取り寄せられなかったものは、結果に入らない。"""
+    def read_many(self, paths: Iterable[str], wait: float | None = None) -> dict[str, str]:
+        """まとめて読む。中身が手元に無ければ、1 回の通信で取り寄せる。取り寄せられなかったものは、結果に入らない。wait を渡すと、その秒数までしか待たない(0 なら、手元の分だけ)。"""
         wanted = [p for p in paths if p in self]
         oids = [self.oids[p] for p in wanted if p not in self.changes]
-        if self.commit:
-            self.repo.prefetch(self.commit, oids)
-        blobs = self.repo.read_blobs(oids)
+        if wait is not None:
+            blobs = self.repo.read_soon(self.commit, oids, wait)
+        else:
+            if self.commit:
+                self.repo.prefetch(self.commit, oids)
+            blobs = self.repo.read_blobs(oids)
         found = ((p, self.changes[p] if p in self.changes else blobs.get(self.oids[p])) for p in wanted)
         return {p: decode(data) for p, data in found if data is not None}
 
@@ -776,24 +781,44 @@ class Repo:
         here = set(self.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)", timeout=180, check=False).stdout.decode().split())
         return [oid for oid in oids if oid in here]
 
-    def prefetch(self, commit: str, oids: Iterable[str]) -> None:
-        """手元に無い中身を、1 回の通信でまとめて取り寄せる(1 件ずつ取りに行くのを避ける)。"""
-        wanted = set(oids)
-        if len(wanted) < 2 or self.stalled:
-            return
+    def read_soon(self, commit: str, oids: list[str], wait: float) -> dict[str, bytes]:
+        """無くても続けられる中身を読む。取り寄せるのは wait 秒までで、間に合わなければ、手元にある分だけを返す。その後しばらくは、待つこともしない。"""
+        mark = self.dir / "late"
+        try:
+            late = 0 <= time.time() - mark.stat().st_mtime < LATE_SECONDS
+        except OSError:
+            late = False
+        if wait and commit and not late and not self.prefetch(commit, oids, wait):
+            with suppress(OSError):  # 覚えられなくても、次にもう一度待つだけ
+                mark.touch()
+        here = self._here(oids) if oids else []
+        return self.read_blobs(here)
+
+    def prefetch(self, commit: str, oids: Iterable[str], wait: float | None = None) -> bool:
+        """手元に無い中身を、1 回の通信でまとめて取り寄せる(1 件ずつ取りに行くのを避ける)。時間切れなら False。
+
+        wait を渡すと、1 件でも取り寄せ、その秒数で時間切れにする。短い時間で決めたことなので、ほかの読み込みまでは止めない(stalled にしない)。
+        """
+        wanted, least = set(oids), 2 if wait is None else 1
+        if len(wanted) < least or self.stalled:
+            return True
         if git_version() >= NO_LAZY_FETCH:  # 頼まれた分だけを確かめるので、ページが多くても速い
             listed = self.git("cat-file", "--batch-check=%(objectname)", data=("\n".join(wanted) + "\n").encode(), env={"GIT_NO_LAZY_FETCH": "1"}, check=False).stdout.decode()
             missing = sorted(ln.split(" ")[0] for ln in listed.splitlines() if ln.endswith(" missing"))
         else:
             listed = self.git("rev-list", "--objects", "--no-object-names", "--missing=print", "--no-walk", commit, check=False).stdout.decode()
             missing = sorted({ln[1:] for ln in listed.splitlines() if ln.startswith("?")} & wanted)
-        if len(missing) < 2:
-            return
+        if len(missing) < least:
+            return True
+        # 短い時間切れが、取り寄せた後の自動の片付けの途中に来ると、片付けの鍵が残り、その後は片付けが動かなくなる
+        keep = [] if wait is None else ["--no-auto-maintenance"]
         try:
-            self.git("-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
-                     "--filter=blob:none", "--stdin", "origin", data=("\n".join(missing) + "\n").encode(), timeout=300, check=False)
+            self.git("-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", *keep,
+                     "--filter=blob:none", "--stdin", "origin", data=("\n".join(missing) + "\n").encode(), timeout=wait or 300, check=False)
         except GitError:
-            self.stalled = True
+            self.stalled = self.stalled or wait is None
+            return False
+        return True
 
     def log(self, *args: str, check: bool = False) -> str:
         """履歴。.mailmap とその人の設定(log.follow)は使わない。どちらも、まだ取り寄せていない中身が要る。"""

@@ -13,8 +13,9 @@ export function neighbours(path, signal) {
     try {
       const found = await around(path);
       if (signal.aborted) return;
-      if (!found) return void fill(box, h('p', { class: 'soft' }, '廃止したページは、グラフには出しません。'));
-      if (found.rows.length < 2) return void fill(box, h('p', { class: 'soft' }, 'リンクも、似た話題のページも、まだありません。'));
+      if (!found) return void fill(box, h('p', { class: 'soft' }, '廃止や「使わない」のページは、グラフには出しません。'));
+      const [row] = found.rows;
+      if (found.rows.length < 2) return void fill(box, h('p', { class: 'soft' }, [...row.in, ...row.out].some(r => r !== row) ? 'つながるのは、廃止や「使わない」のページだけなので、グラフには出しません。' : 'リンクも、似た話題のページも、まだありません。'));
       const board = graph({
         press: (i, event) => {
           if (i < 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;  // 点の上のリンクが、別のタブで開く

@@ -60,9 +60,16 @@ const MEANS = {
   stale: '確かめてから時間がたちました。手がかりに使うページです',
   unchecked: 'だれが何を根拠に書いたかの記録がありません。正しいとみなさないでください',
   away: '本文を、まだこの PC に取り寄せられていません。信じてよいページかも、まだ分かりません',
-  deprecated: '別のページにまとめられたか、使われなくなりました',
+  deprecated: '別のページにまとめられたか、使わないことになりました',
 };
-export const state = (name, link = false) => h(link ? 'a' : 'span', { class: `state ${name}`, title: MEANS[name], href: link ? to('list', { q: term('state', site.states[name]) }) : null }, mark(name), site.states[name] ?? name);
+/** 使わないことにしたページか。状態は「廃止」と同じで、まとめた先が無い(本文は、前のまま残っている)。 */
+export const unwanted = row => row.state === 'deprecated' && !row.next;
+/** 状態の呼び名。 */
+export const called = row => unwanted(row) ? '使わない' : site.states[row.state] ?? row.state;
+export const state = row => h('span', { class: `state ${row.state}`, title: unwanted(row) ? '使わないことにしたページです。本文は、前のまま残っています' : MEANS[row.state] }, mark(row.state), called(row));
+
+/** 使わないことにした、人・日・理由。 */
+export const ending = ({ at, user, why }, head) => [head, user && at ? [person(user), ' が ', dated(at), ' に決めました。'] : null, why ? `理由: ${why.replace(/。$/, '')}。` : null];
 
 /** 中身を取り寄せられなかったページの、本文の代わり。 */
 export const away = () => h('p', { class: 'band' }, icon('caution'), h('span', null, '本文を取り寄せられませんでした。信じてよいページかも、まだ分かりません。つながると、もう一度取り寄せます。'));
@@ -87,14 +94,14 @@ export const pageLink = (path, text, at, params) => h('a', { href: pageUrl(path,
 
 export const topic = folder => folder.split('/').slice(1).join(' / ');
 export const news = row => unseen(row) ? h('span', { class: 'fresh', title: 'まだ見ていない変更があります' }) : null;
-const odd = row => row.state === 'stable' ? null : h('span', { class: 'odd', title: site.states[row.state] }, mark(row.state), h('span', { class: 'unseen' }, site.states[row.state]));
+const odd = row => row.state === 'stable' ? null : h('span', { class: 'odd', title: called(row) }, mark(row.state), h('span', { class: 'unseen' }, called(row)));
 
 /** 一覧の 1 行。題名・説明・話題と状態。title と about に、印を付けたものを渡せる。about が false なら、説明を出さない。 */
 export function pageRow(row, { title, params, extra, about = titled(row.description) } = {}) {
   return h('article', { class: `row ${row.state}` },
     h('h3', null, news(row), pageLink(row.path, title, '', params)),
     about && row.description ? h('p', { class: 'about' }, about) : null,
-    h('p', { class: 'facts' }, place(row, false), state(row.state), row.type ? h('span', null, typeName(row.type)) : null, troubles(row), when(row.updated)),
+    h('p', { class: 'facts' }, place(row, false), state(row), row.type ? h('span', null, typeName(row.type)) : null, troubles(row), when(row.updated)),
     extra);
 }
 

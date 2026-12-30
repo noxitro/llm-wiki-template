@@ -260,12 +260,14 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         folder, scopes = Path(args.dir).resolve(), manage.scopes(repo, manage.started(tree))
         if args.scope and args.scope not in scopes:
             raise WikiError(f"scope「{args.scope}」は無い。今あるのは: {', '.join(scopes) or 'なし'}")
+        manage.refuse_closed(tree, args.scope or "", setup.project_in(folder)[0], url)
         changed = setup.set_up_project(folder, url, args.scope, scopes, args.write or None, dry_run=not args.yes)
         return "\n".join([f"wiki: {url}", f"scope: {args.scope or '決めない(common だけを使う)'}", f"書く場所: {folder}", *setup.placement(folder), "書くファイル:", *(f"- {c}" for c in changed or ["(変わらない)"]), "",
                           "書いた。3 つともコミットして、プロジェクトの全員で共有する。" if args.yes else DRY])
     if args.command == "scopes":
         tree = manage.open_latest(repo, person, notes)
-        return "\n".join([f"wiki: {url}", "", *(manage.scopes(repo, manage.started(tree)) or ["まだ無い"])])
+        shut = manage.closed(manage.started(tree))
+        return "\n".join([f"wiki: {url}", "", *(f"{s}(使わない: {shut[s]['closed_at'][:10]}、{shut[s]['closed_user']}。理由: {one_line(shut[s]['closed_why'])})" if s in shut else s for s in manage.scopes(repo, tree)), *([] if manage.scopes(repo, tree) else ["まだ無い"])])
     name = unmangle(args.path).replace("\\", "/") if args.command == "purge" else ""
     if name:  # 先に見る(この後で下書きに戻した分は、返事に出る)
         notes += drafts_with(repo, page_path(name))
@@ -289,6 +291,13 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         if not args.yes and not manage.scope_there(repo, tree, args.name):
             return "\n".join([f"{url} に scope `{args.name}`({' '.join(args.description.split())})を足す。この名前は、wiki を読める人全員に見える。", "", DRY])
         return f"wiki: {url}\n{manage.add_scope(repo, tree, person, notes, args.name, args.description)}"
+    if args.command in ("close-scope", "open-scope"):
+        why = one_line(args.why).strip() if args.command == "close-scope" else None
+        if args.yes or (there := manage.mark_there(tree, args.name, why)):
+            return f"wiki: {url}\n{manage.mark_scope(repo, tree, person, notes, args.name, why) if args.yes else there}"
+        count = sum(1 for p in tree.pages() if p.split("/")[1] == args.name)
+        return "\n".join([f"{url} の scope `{args.name}` を、使わないことにする(理由: {why})。この scope の {count} ページが、検索・似たページ・見直しに出なくなり、新しいページを置けなくなる。ページは書き換えないので、`open-scope` で元に戻る。理由は、wiki を読める人全員に見える。" if why is not None
+                          else f"{url} の scope `{args.name}` を、また使えるようにする。{count} ページが、閉じる前と同じように出る。", "", DRY])
     main = Tree(repo, repo.tip())  # 消すのは公開済みの分。未公開の分を重ねて見ると、案内だけのページも、残る根拠も違ってくる
     path = next((p for p in main.paths() if visible(p) in (args.path, name)), page_path(name))
     if path not in main:
@@ -342,6 +351,11 @@ def parser() -> argparse.ArgumentParser:
     p = add("add-scope", "scope を足す")
     p.add_argument("name")
     p.add_argument("--description", required=True)
+    p = add("close-scope", "scope ごと、使わないことにする(ページは残り、検索と見直しに出なくなる)")
+    p.add_argument("name")
+    p.add_argument("--why", required=True, help="使わない理由(1 行。wiki を読める人全員に見える)")
+    p = add("open-scope", "使わないことにした scope を、また使えるようにする")
+    p.add_argument("name")
     p = add("wiki-config", "この wiki の確定の条件を、見せるか変える(管理者が、rules ブランチに書く)")
     p.add_argument("--file", default="", help=f"{'・'.join(custom.KEYS)} を書いた JSON のファイル(今の中身と入れ替える。空なら消す)")
     p.add_argument("--mark", default="", help="見せたときに出た、今の中身の印。その後に変わっていれば、上書きせずに止まる(省くと、確かめない)")

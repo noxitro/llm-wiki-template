@@ -102,11 +102,13 @@ def run(session: Session, args: argparse.Namespace) -> str:
         session.require_readable(published=args.command in ("maintain", "lint"))
     if args.command == "search":
         words = report.clean_words(stdin_lines() if args.words == ["-"] else args.words)
+        tags = [t.lower() for t in report.clean_words(args.tag)]
         with session.index() as index:
-            hits, total = search.find(index, words, session.scope, session.config, session.now, args.top)
-        return report.with_heading(session, search.render(hits, total, words, not (session.absent or session.hidden_pages)) + report.forgotten(session), listed=bool(hits))
+            hits, total = search.find(index, words, session.scope, session.config, session.now, args.top, tags)
+            close = search.close_tags(index, tags) if tags and not hits else []
+        return report.with_heading(session, search.render(hits, total, words, not (session.absent or session.hidden_pages), bool(tags), close) + report.forgotten(session), listed=bool(hits))
     if args.command == "show":
-        return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages)
+        return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages, args.quiet)
     if args.command == "guide":
         return report.guide(session, args.name, args.asked)
     if args.command == "status":
@@ -146,10 +148,12 @@ def parser() -> argparse.ArgumentParser:
         return sub
 
     p = add("search", "ページを探す")
-    p.add_argument("words", nargs="+", help="探す語。`-` なら標準入力から 1 行に 1 つ読む")
+    p.add_argument("words", nargs="*", help="探す語。`-` なら標準入力から 1 行に 1 つ読む。`--tag` だけなら、省ける")
+    p.add_argument("--tag", action="append", default=[], metavar="タグ", help="このタグか、同じ名前のフォルダのページだけにする(2 つ以上付けると、全部に当てはまるもの)。語が無ければ、そのページの全部を出す")
     p.add_argument("--top", type=int)
     p = add("show", "ページか根拠を読む")
     p.add_argument("pages", nargs="+", help="common/build/foo の形。`-` なら標準入力から読む")
+    p.add_argument("--quiet", action="store_true", help="人に聞くことが残っていても、知らせない(審査するとき)")
     p = add("guide", "決まりと、今の wiki の様子を読む")
     p.add_argument("name", choices=sorted(report.GUIDES))
     add("status", "設定と、出していない書き込みを見る")
@@ -201,7 +205,7 @@ def keep_words(argv: list[str]) -> list[str]:
     for arg in rest:
         if arg == "--asked":
             options.append(arg)
-        elif re.match(r"--(?:top|part|wiki)(?:=|$)", arg):
+        elif re.match(r"--(?:top|part|wiki|tag)(?:=|$)", arg):
             options += [arg, *([] if "=" in arg else [v for v in [next(rest, None)] if v is not None])]
         else:
             (options if arg in ("-h", "--help") else words).append(arg)

@@ -182,7 +182,7 @@ function oneWiki(url, i) {
         button(init, '最初の中身を入れる', '入れています…'))] : null,
     trouble(init),
     state?.waiting ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, '最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。続くときは、このリポジトリに書き込む権限があるかを確かめてください。')) : null,
-    state?.started ? h('p', { class: 'soft' }, `scope: ${state.scopes.join('、')}`) : null,
+    state?.started ? h('p', { class: 'soft' }, `scope: ${state.scopes.map(s => scopeName(state, s)).join('、')}`) : null,
     state?.started ? h('details', { open: opened.has(scope), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete'](scope); } } }, h('summary', { data: { same: `open ${scope}` } }, 'scope を足す'),
       h('p', { class: 'soft' }, 'scope は、知見が通じる範囲です。common は、だれにでも当てはまるもの。ほかは、プロジェクトごとに 1 つ足せます(足さずに、common だけでも使えます)。'),
       form(() => act(scope, url, { do: 'scope', name: typed[`name ${url}`] ?? '', description: typed[`what ${url}`] ?? '' }, 'scope を足しました。').then(done => {
@@ -280,6 +280,7 @@ const project = yes => run(yes ? 'write' : 'preview', async () => {
   place = { ...place, now: done, changed: null, wrote: true };
 }, yes ? '.wrote' : '[data-same="write"]');
 
+const scopeName = (state, name) => state?.shut?.includes(name) ? `${name}(使わない)` : name;
 const lost = line => line.includes('上書きする');  // 手で直した所が消えるもの
 
 function projectForm() {
@@ -287,14 +288,15 @@ function projectForm() {
     h('select', { id: `project-${key}`, disabled: !!busy, 'aria-describedby': hint ? `project-${key}-what` : null, data: { same: `project-${key}` }, on: { change: event => { place[key] = event.target.value; if (key === 'wiki') place.scope = ''; place.changed = null; place.wrote = false; draw(); } } }, options(rows, place[key])),
     hint ? h('p', { class: 'soft', id: `project-${key}-what` }, hint) : null);
   const state = about.get(place.wiki)?.state;
-  const scopes = [...new Set([...(state?.scopes ?? []).filter(s => s !== 'common'), ...(place.scope && place.scope !== 'common' ? [place.scope] : [])])];
+  // 使わないことにした scope は、今の設定がそれのときだけ出す
+  const scopes = [...new Set([...(state?.scopes ?? []).filter(s => !state.shut.includes(s)), place.scope, place.wiki === place.now.wiki ? place.now.scope : ''])].filter(s => s && s !== 'common');
   return h('div', { class: 'project' },
     h('p', { class: 'place' }, place.folder),
     h('p', { class: 'soft' }, place.now.exists ? 'もう設定があります。' : 'まだ設定がありません。', place.now.problem ? `今の設定は使えません(${place.now.problem})。` : null, place.now.notes.map(line => `${line}。`)),
     place.now.foreign ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, `今の設定の wiki(${place.now.wiki})は、この PC に登録していません。使ってよいリポジトリなら、上の「wiki を足す」で登録してから、もう一度「今の設定を見る」を押してください。下で別の wiki を選ぶと、このプロジェクトを使う全員の設定が替わります。`)) : null,
     now.wikis.length > 1 || place.now.foreign ? pick('wiki', 'wiki', [...(place.wiki ? [] : [['', '選んでください']]), ...now.wikis.map(u => [u, label(u)])]) : h('p', null, `wiki: ${label(place.wiki)}`),
     state?.started ? [
-      pick('scope', 'scope', [['', '決めない(common だけを使う)'], ...scopes.map(s => [s, s])], 'このプロジェクトの中でだけ成り立つ知見を、分けて置く所。無ければ、上の「使う wiki」で足せます。'),
+      pick('scope', 'scope', [['', '決めない(common だけを使う)'], ...scopes.map(s => [s, scopeName(state, s)])], 'このプロジェクトの中でだけ成り立つ知見を、分けて置く所。無ければ、上の「使う wiki」で足せます。'),
       pick('write', '新しいページの書き方', [['', 'それぞれの人の設定に従う'], ...now.choices.write]),
       place.changed ? h('div', { class: 'changes' }, place.changed.length ? [h('p', null, '次のファイルを書きます。'), h('ul', null, place.changed.map(line => h('li', lost(line) ? { class: 'band' } : null, lost(line) ? icon('caution') : null, h('span', { class: 'says' }, line))))] : h('p', null, '今の設定と同じなので、書くものはありません。')) : null,
       place.wrote ? h('p', { class: 'band quiet wrote', tabindex: '-1' }, '書きました。変わったファイルをコミットすると、ほかの人にも同じ設定が効きます。') : null,

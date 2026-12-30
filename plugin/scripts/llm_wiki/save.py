@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import pages
 from .apply import TEXT_FIELDS, TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
-from .check import Refusal, check_local, repeats_folder, scope_problem, tag_key
+from .check import QUESTION_MAX, WHY_MAX, Refusal, check_local, check_text, repeats_folder, scope_problem, tag_key
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, format_time, one_line, page_path, plugin_version, read_json,
                      resource_of, scope_of, short, some_of, unattended, work_mark, write_json)
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
@@ -205,10 +205,10 @@ def drafts_with(repo: Repo, path: str) -> list[str]:
 def left_behind(session: Session, older_than: float = FORGOTTEN_SECONDS) -> list[str]:
     """途中のまま置かれている下書きを、続け方と一緒に。0 なら、渡している途中のものと、あきらめたものも挙げる。"""
     waiting = [d for d in waiting_drafts(session.repo, older_than) if not _expired(session, d)]
-    asking = [d for d in waiting if d.get("state") in CANDIDATE or "unsure" in d]
+    asking = [d for d in waiting if d.get("state") in (*CANDIDATE, DOUBT) or "unsure" in d]
     left = [d for d in waiting if d not in asking and (not older_than or d.get("state") in ("review", "conflict", "errors", "similar", "ready"))]
-    out = ["前に見つけて、まだ人に選んでもらっていないか、迷った所を聞いていない知見がある。人が答えられるときだけ、元の作業の区切りで、`save --id <番号>` を動かして、出てきたとおりに聞く(自動の実行なら、触れずに続ける):",
-           *(f"- {d['id']}: {_pages_in(d)}" + (f" — 迷った所: {d['unsure']}" if d.get("unsure") else "") for d in asking[:5]), *([f"- ほか {len(asking) - 5} 件"] if len(asking) > 5 else [])] if asking else []
+    out = ["前に見つけて、まだ人に選んでもらっていないか、迷った所を聞いていない分がある。人が答えられるときだけ、元の作業の区切りで、`save --id <番号>` を動かして、出てきたとおりに聞く(自動の実行なら、触れずに続ける):",
+           *(f"- {d['id']}: {_pages_in(d)}" + (f" — 迷った所: {d['unsure']}" if d.get("unsure") else "") + (" — 「使わない」にしてよいか" if d.get("closing") else "") for d in asking[:5]), *([f"- ほか {len(asking) - 5} 件"] if len(asking) > 5 else [])] if asking else []
     if not left:
         return out
     names = {d["id"]: _pages_in(d) + (f"(scope が {d['scope']} のプロジェクトで書いたもの)" if d.get("scope") and d["scope"] != session.scope else "") for d in left}
@@ -227,6 +227,9 @@ def evidence_path(data: dict, s: Section) -> str:
 
 
 HIDDEN = "まだ公開していない前の書き込みを、重ねて読めない。"
+# 1 つの下書きの中で、操作を当てる順
+ORDER = ("reopen", "move", "page", "verify", "retire", "close", "seen", "question")
+
 
 
 class Builder:
@@ -260,7 +263,7 @@ class Builder:
         evidence = [self._evidence(s) for s in self.sections if s.kind == "evidence" and s.body is not None]
         ops = [op for op in (getattr(self, "_" + s.kind)(s) for s in self.sections if s.kind != "evidence") if op]
         # 廃止は、残す方のページを書いた後に当てる。新しいページは、そこへリンクするページより先に当てる
-        ops.sort(key=lambda op: ({"move": 0, "page": 1, "verify": 2, "retire": 3, "seen": 4}[op["op"]], op.get("base") is not None))
+        ops.sort(key=lambda op: (ORDER.index(op["op"]), op.get("base") is not None))
         limit = self.session.config["max_pages_per_save"]
         if len(ops) > limit:
             self.problems.append(f"1 回に扱えるのは {limit} ページまで(今は {len(ops)})。下書きを分ける")
@@ -281,11 +284,15 @@ class Builder:
     def _overlaps(self) -> list[str]:
         """この下書きで廃止するページに、ほかの区切りが重なっている所。当ててしまうと、自分の操作どうしが「ほかの人が変えた」とぶつかる。"""
         gone = {s.name: self._kept(s) for s in self.sections if s.kind == "retire" and s.head.get("to")}
+        closing = {s.name for s in self.sections if s.kind == "close"}
+        ends = {s.key: page_path(s.head["to"]) if s.kind == "move" else gone[s.name] for s in self.sections if s.kind in ("move", "retire") and s.head.get("to")}
+        if closed := [s for s in self.sections if s.kind not in ("evidence", "close") and (s.name in closing or ends.get(s.key) in closing)]:
+            return [f"{s.kind} {short(s.name)}: この下書きで「使わない」にするページ({short(s.name if s.name in closing else ends[s.key])})なので、一緒には渡せない。`remove {s.kind} {short(s.name)}` か `remove close …` で、どちらかを取り消す" for s in closed]
         selves = [name for name, kept in gone.items() if kept == name]
         if selves:  # 残すページなので、重なっている page を取り消させない
             return [f"retire {short(name)}: まとめ先が、このページ自身。`remove retire {short(name)}` で取り消す" for name in selves]
         return [*(f"{s.kind} {short(s.name)}: この下書きで廃止するページなので、要らない。`remove {s.kind} {short(s.name)}` で取り消す(残す事実は {short(gone[s.name])} に書く)"
-                  for s in self.sections if s.kind in ("page", "verify", "seen") and s.name in gone),
+                  for s in self.sections if s.kind in ("page", "verify", "seen", "question") and s.name in gone),
                 *(f"retire {short(name)}: まとめ先の {short(kept)} も、この下書きで廃止する。`to` には、最後に残すページを書く" for name, kept in gone.items() if kept in gone)]
 
     def _evidence(self, s: Section) -> dict:
@@ -415,7 +422,7 @@ class Builder:
                 *(c["id"] for c in Outbox(self.session.repo).load() for e in c.get("evidence", []) if pages.stem_of(e["path"]) in cited and e["path"] in self.view and e["path"] not in main)], list(dict.fromkeys(i for p in guides for i in self.layers.get(p, [])))
 
     def _scope_problem(self, path: str) -> str | None:
-        problem = scope_problem(path, self.view.scopes())
+        problem = scope_problem(path, self.view.scopes(), self.session.shut)
         if problem and f"{BUNDLE}/{scope_of(path)}/.gitkeep" in self.session.hidden:
             raise Unreadable([f"{BUNDLE}/{INDEX}"], f"scope「{scope_of(path)}」を足す書き込みは、まだ公開していなくて、重ねて読めない。")
         # 別のプロジェクトで書きかけた下書きの続きは、書いた時の scope にも置ける
@@ -454,8 +461,9 @@ class Builder:
         """まとめてよい組で、残す方が合っているか。"""
         came = {page_path(s.head["to"]): s.name for s in self.sections if s.kind == "move" and s.head.get("to")}
         new = {s.name for s in self.sections if s.kind == "page" and not s.head.get("base")}
+        back = {s.name for s in self.sections if s.kind == "reopen"}
         try:
-            refused = merge_rule(self.view, path, target, came, new, self.session.config, self.session.now)
+            refused = merge_rule(self.view, path, target, came, new, back, self.session.config, self.session.now)
         except Unreadable:  # この後で当てるときに、同じ所で止まる
             return
         if refused:
@@ -463,7 +471,31 @@ class Builder:
 
     def _seen(self, s: Section) -> dict | None:
         doc = self._base(s)
-        return self._op(s, read=text_mark(doc), unused=strings_of(doc.get(X_UNUSED))) if doc else None
+        return self._op(s, read=text_mark(doc), unused=strings_of(doc.get(X_UNUSED)), question=pages.question_of(doc)) if doc else None
+
+    def _said(self, s: Section, key: str, limit: int) -> str:
+        """ページに残る 1 行の文。"""
+        text, where = one_line(s.head.get(key, "")), f"{s.kind} {short(s.name)}"
+        if len(text) > limit:
+            self.problems.append(f"{where}: {key} は {limit} 文字までにする(今は {len(text)})")
+        self.problems += [f"{where}: {f.message}" for f in [*check_local(s.name, [text], "", self.session.user), *check_text(s.name, text, hint=True)]]
+        return text
+
+    def _close(self, s: Section) -> dict | None:
+        doc, why = self._base(s), self._said(s, "why", WHY_MAX)
+        if self.draft.unattended:
+            self.problems.append(f"close {short(s.name)}: 「使わない」にするかは、人が選ぶ。人が見ていない実行では付けられないので、`remove close {short(s.name)}` で取り消し、`question {short(s.name)}` に、人に聞くことを書いて残す")
+        return self._op(s, read=text_mark(doc), why=why) if doc else None
+
+    def _reopen(self, s: Section) -> dict | None:
+        doc = self._base(s)
+        if self.draft.unattended:
+            self.problems.append(f"reopen {short(s.name)}: 人が「使わない」と決めたページなので、人が見ていない実行では戻せない。`remove reopen {short(s.name)}` で取り消す")
+        return self._op(s, read=text_mark(doc)) if doc else None
+
+    def _question(self, s: Section) -> dict | None:
+        doc, text = self._base(s), self._said(s, "text", QUESTION_MAX)
+        return self._op(s, read=text_mark(doc), text=text, question=pages.question_of(doc)) if doc else None
 
 
 # ---------------------------------------------------------------------------
@@ -474,7 +506,7 @@ class Builder:
 UNSURE_MAX = 500
 CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。"
 LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
-NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `seen` にする"
+NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
 GIVE_UP = "それでも同じなら、今はやめてよい(後で wiki を使う AI に、書きかけがあると知らせる)。"
 
 
@@ -541,6 +573,14 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
                               _next_mark(), *_written(draft)], draft)
     else:
         draft.sign(False, pick is not None or answered, declared)
+    agreed = draft.data.get("agreed") or []
+    if answered:
+        # 聞いた分だけ。答えと一緒に新しく足した分や、聞いた後に中身が変わった分は、もう一度聞く。人が見ていない実行の答えは、覚えない
+        asked_of = draft.data.pop("closing", None) or []
+        agreed = agreed if draft.unattended else [*agreed, *asked_of]
+    # 取り消した分の答えは、前に覚えたものも消す(後で同じものを渡したときに、聞かずに進んでしまう)
+    left = {s.name for s in draft.sections if s.kind == "close"}
+    draft.data["agreed"] = [a for a in agreed if a[0] in left]
     if pick is not None:
         given_now = {s.name for s in parsed.sections if s.kind == "page"} if parsed else set()
         if left := [p for p in _undecided(session, draft) if p in given_now and p not in chosen]:  # 渡したばかりのページを、黙って捨てない
@@ -624,15 +664,20 @@ def _doubt(draft: Draft) -> list[str]:
     return [f"まだ人に聞いていない、迷った所: {draft.data['unsure'] or '(書いていない。下書きを読んで決める)'}"] if "unsure" in draft.data else []
 
 
-def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], later: bool) -> Reply:
-    """人の答えを待つ。new は、書くかどうかを選んでもらう新しいページ。迷った所(unsure)があれば、一緒に聞く。"""
+def _asked(op: dict) -> list[str]:
+    """「使わない」にしてよいかを聞いた、ページと、そのときの文章と、理由。"""
+    return [op["path"], op["read"], op["why"]]
+
+
+def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], later: bool, closing: list[dict]) -> Reply:
+    """人の答えを待つ。new は、書くかどうかを選んでもらう新しいページ。迷った所(unsure)があれば、一緒に聞く。closing(「使わない」にするページ)は、新しいページが決まった後で聞く。"""
     draft.data["waiting"] = [op["path"] for op in new]
     if later:
         draft.data.setdefault("since", time.time())
         draft.data["closed"] = draft.data.get("closed", 0) + bool(draft.data.pop("asking", False))
     unsure, days = "unsure" in draft.data, f"{session.config['candidate_days']} 日のうちに"
     rest, away = _split(draft.sections, set(draft.data["waiting"]))
-    if later and not unsure and any(s.kind != "evidence" for s in rest):  # 今あるページの直しと、確かめた記録は、待たせずに進める
+    if later and new and not unsure and any(s.kind != "evidence" for s in rest):  # 今あるページの直しと、確かめた記録は、待たせずに進める
         apart = Draft(session, {**copy.deepcopy(draft.data), "id": secrets.token_hex(4), "sections": [s.as_dict() for s in away], "tries": 0, "packets": 0, "review": {}, "clashed": {}})
         apart.store("later")
         draft.data["sections"] = [s.as_dict() for s in rest]
@@ -649,6 +694,18 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
         f"- 人が答えられないなら(自動の実行、選択肢を出すツールが無い、質問を閉じられた): `save --id {draft.id} --later \"<迷った所>\"`(中身に迷った所が無ければ、`--later` だけにする)"
     doubt = [*_doubt(draft), "", *alike] if unsure else []
     how = f"- 場所を変えるなら、`remove page <前のパス>` と、新しいパスの `page`(項目と本文の全部)を渡す。{_next_mark()}"
+    if closing and not new:
+        draft.data["closing"] = [_asked(op) for op in closing]
+        draft.store(DOUBT)
+        titles = {op["path"]: text_of((load(session.open(), op["path"]) or Doc({})).get("title")) for op in closing}
+        only = "" if unsure or any(s.kind not in ("close", "evidence") for s in draft.sections) else f"(ほかに無ければ、`discard {draft.id}`)"
+        return Reply("ask", [
+            f"「使わない」にするページは、人に選んでもらう。{CHOOSE}",
+            "質問: 「次のページを「使わない」にしてよいですか?」選択肢は「使わない」と「そのまま残す」。題名と理由を添える(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える):",
+            *(f"- {short(op['path'])}: {one_line(titles[op['path']])} — {op['why']}" for op in closing), "", *doubt,
+            f"- 「使わない」が選ばれたら: `save --id {draft.id} --answered`(迷った所の答えで直す区切りがあれば、一緒に渡す)",
+            f"- 「そのまま残す」なら: `remove close <パス>` を、`save --id {draft.id} --answered` で渡す{only}",
+            f"- 人が答えられないなら(選択肢を出すツールが無い、質問を閉じられた): `remove close <パス>` と、人に聞くことを 1 行で書いた `question <パス>` を、`save --id {draft.id}` で渡す(ページに残り、次に読んだ人に聞く){'。ほかの迷った所は、`--later` で残す' if unsure and not draft.data['maintain'] else ''}", how, *_written(draft)], draft)
     if not new:
         return Reply("ask", [
             f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}", "", *doubt,
@@ -696,8 +753,10 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         return _again(draft, "errors", [f"前に出せなかった理由: {reason}", "", "直した区切りだけを渡し直す(理由がもう当てはまらなければ、区切りを 1 つ、そのまま渡す)。", *kept])
     new = [op for op in change["ops"] if op["op"] == "page" and op["base"] is None and op["path"] in outcome.created]
     new = [op for op in new if draft.data["propose"] and op["path"] not in (draft.data.get("chosen") or [])]
-    if new or unsure:  # 答えをもらうまで、審査にも公開にも進めない
-        return _wait(session, draft, new, alike, later)
+    draft.data.pop("closing", None)
+    closing = [op for op in change["ops"] if op["op"] == "close" and op not in outcome.vain and _asked(op) not in (draft.data.get("agreed") or [])]
+    if new or unsure or closing:  # 答えをもらうまで、審査にも公開にも進めない
+        return _wait(session, draft, new, alike, later, closing)
     if outcome.needs_review:
         record = draft.data["review"]
         same = _same(record, change, trial, outcome)
@@ -706,6 +765,8 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         if not ACTOR_RE.match(reviewer):
             raise WikiError("--reviewer に、審査した AI を <ハーネス>/<モデル> の形で書く", state="errors")
         change.update(reviewer=reviewer, judged=record["judged"])  # 公開の直前に当て直した結果と比べる(publish.judged)
+    # 何も変えなかった「使わない」と、その取りやめは、出さない。待つ間にほかの人が戻す・閉じると、人に聞いていないのに、それを打ち消してしまう
+    change["ops"] = [op for op in change["ops"] if op not in outcome.vain]
     with session.repo.lock():
         # 順番を待つ間に、別のコマンドが同じ下書きを出した・消した・直したなら、ここで止まる
         Draft.load(session, draft.id)
@@ -715,6 +776,8 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         # 見直しは頼まれた作業なので、ためずに出す。ただし、ためてある分があれば、それを重ねたページを読んで書いているので、一緒にためる
         if session.manual and (not draft.data["maintain"] or any(c.get("held") for c in Outbox(session.repo).load())):
             return _hold(session, draft, change, outcome)
+        vain = {short(op["path"]) for op in outcome.vain}
+        session.notes += [n for n in outcome.notes if n.split(":", 1)[0] in vain]
         return _answer(session, draft, change, publish(session.repo, session.config, session.now, own=change))
 
 
@@ -775,6 +838,8 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
         lines.append(f"- {c.describe()}")
         if c.reason == "stay":
             lines.append(f"  {_undo(draft.sections, c.refused)}")
+        elif c.reason == "closed" and c.kind != "retire":
+            lines.append(f"  人が、使わないと決めたページ。要らなければ `remove {c.kind} {short(c.path)}` で取り消す。また使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
         elif c.done:
             lines.append(f"  同じことを、ほかの人がもう済ませている。`remove {c.kind} {short(c.path)}` で取り消す")
         elif c.target != c.path:
@@ -889,7 +954,7 @@ def _nothing(outcome: Outcome) -> list[str]:
 
 
 def _summary(change: dict, outcome: Outcome) -> list[str]:
-    done = {"page": "書いた", "verify": "確かめた記録を足した", "move": "移した", "retire": "まとめた", "seen": "見直した"}
+    done = {"page": "書いた", "verify": "確かめた記録を足した", "move": "移した", "retire": "まとめた", "seen": "見直した", "close": "「使わない」にした", "reopen": "また使えるようにした", "question": "人に聞くことを残した"}
     skipped = {n.split(":", 1)[0] for n in outcome.notes}
     return [*(f"- {short(op['path'])}: {'リンクを直した' if op['op'] == 'page' and op['path'] in outcome.relinked else done[op['op']]}" for op in change["ops"] if op["op"] in done and (op["op"] in TEXT_OPS or short(op["path"]) not in skipped)), *(f"- {n}" for n in outcome.notes)]
 
@@ -1046,7 +1111,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             out += [fence(resource[1:], trial.read(BUNDLE + resource) or ""), ""]
     older = [r[1:] for r in cited if r not in fresh]
     if older:
-        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページ・確かめたページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show {' '.join(older)}{session.picked}`", ""]
+        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページ・確かめたページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show --quiet {' '.join(older)}{session.picked}`", ""]
     # show で読めるのは、公開してある文章だけ。この下書きで書くページは、束の中の文章で見る
     here = [short(p) for p in against.values() if p in shown]
     there = {short(old): short(p) for old, p in against.items() if p not in shown and old in view}
@@ -1054,7 +1119,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
         moved = "、".join(f"{p} は、この下書きで {old} から移すページ" for old, p in there.items() if old != p)
         out += ["`⚠️ 矛盾` の行(消したものも)が指しているページ:",
                 *([f"- 上に出した文章で見る: {', '.join(here)}"] if here else []),
-                *([f"- 次のコマンドで読む: `{_entry()} show {' '.join(there)}{session.picked}`" + (f"({moved})" if moved else "")] if there else []), ""]
+                *([f"- 次のコマンドで読む: `{_entry()} show --quiet {' '.join(there)}{session.picked}`" + (f"({moved})" if moved else "")] if there else []), ""]
     harness = draft.data["by"].split("/")[0]  # サブエージェントは、自分がどのハーネスで動いているかを知らないことがある
     out += ["# 返し方", "", f"合格なら `合格 {draft.data['review']['token']}` と、`{harness}/<自分のモデルの名前>`(分からなければ `{harness}/unknown`)を返す。不合格なら `不合格` と、直す所(どの文が、なぜだめか)を返す。"]
     return "\n".join(out)

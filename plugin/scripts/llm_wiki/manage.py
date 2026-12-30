@@ -7,12 +7,12 @@ import secrets
 import time
 from pathlib import Path
 
-from . import custom, setup
-from .common import BUNDLE, COMMON, CONFIRM_BY, INDEX, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version
+from . import custom, pages, setup
+from .check import WHY_MAX, check_local, check_text
+from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version
 from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, layers_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
 from .repo import RULES_BRANCH, Busy, Repo, Tree, Unreadable, check_url, run_git, ssh_env, wiki_key
 
-HOME_PAGE = f"{BUNDLE}/{INDEX}"
 MAX_DESCRIPTION = 200
 
 
@@ -73,6 +73,18 @@ def started(tree: Tree) -> Tree:
 def scopes(repo: Repo, tree: Tree) -> list[str]:
     """今ある scope。足したのをまだ公開していなくて、今の wiki に重ねて読めないものも。"""
     return sorted({*tree.scopes(), *(p.split("/")[1] for p in read_view(repo)[1] if p.endswith("/.gitkeep"))})
+
+
+def closed(tree: Tree) -> dict[str, dict[str, str]]:
+    """使わないことにした scope と、その日・人・理由。"""
+    return pages.closed_scopes(tree.read(HOME_PAGE) or "")
+
+
+def refuse_closed(tree: Tree, scope: str, there: dict, url: str) -> None:
+    """使わないことにした scope を、プロジェクトに新しく選ばせない(選んでも、ページを置けない)。前からそうなっているプロジェクトの、ほかの設定を変えるのは止めない。"""
+    shut = closed(tree).get(scope)
+    if shut and not (there.get("scope") == scope and isinstance(there.get("wiki"), str) and wiki_key(there["wiki"]) == wiki_key(url)):
+        raise WikiError(f"scope「{scope}」は、使わないことにしてある({shut['closed_at'][:10]}、{shut['closed_user']} が決めた。理由: {shut['closed_why']})ので、選べない。また使うなら、先に `wiki_admin.py open-scope {scope}` で開ける。使わないなら、ほかの scope を選ぶ", state="errors")
 
 
 def unsent(repo: Repo, path: str) -> str:
@@ -154,14 +166,42 @@ def scope_there(repo: Repo, tree: Tree, name: str) -> str:
     """名前を確かめ、もうある scope なら、その知らせ。"""
     setup.check_scope_name(name, load_config()["max_name_length"])
     path = f"{BUNDLE}/{name}/.gitkeep"
-    return f"scope {name} は、もうある" + unsent(repo, path) if path in (*started(tree).paths(), *read_view(repo)[1]) else ""
+    if path not in (*started(tree).paths(), *read_view(repo)[1]):
+        return ""
+    return f"scope {name} は、もうある{'(使わないことにしてある。また使うなら `open-scope`)' if name in closed(tree) else ''}{unsent(repo, path)}"
 
 
 def add_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str, description: str) -> str:
     there = scope_there(repo, tree, name)
     if there:
         return there
+    if pages.SHUT in description:  # 閉じた scope の印と区別できなくなる
+        raise WikiError(f"説明に `{pages.SHUT}` は書けない", state="errors")
     return publish_own(repo, person, notes, {"op": "scope", "path": f"{BUNDLE}/{name}/.gitkeep", "name": name, "description": " ".join(description.split()), "needs": layers_of(tree).get(HOME_PAGE, [])})
+
+
+def mark_there(tree: Tree, name: str, why: str | None) -> str:
+    """scope を閉じる(why が None なら、開ける)前の確かめ。もうそうなっていれば、その知らせ。"""
+    text = started(tree).read(HOME_PAGE)
+    if text is None:
+        raise Unreadable([HOME_PAGE])
+    if name == COMMON:
+        raise WikiError(f"{COMMON} は、どのプロジェクトも使うので、閉じられない。要らないページは、1 つずつ「使わない」にする", state="errors")
+    if name not in tree.scopes():
+        raise WikiError(f"scope「{one_line(name)}」は無い。今あるのは: {', '.join(tree.scopes())}", state="errors")
+    shut = pages.closed_scopes(text).get(name)
+    if why is None:
+        return "" if shut else f"scope {name} は、閉じていない"
+    if not why or len(why) > WHY_MAX:
+        raise WikiError(f"理由は、1〜{WHY_MAX} 文字の 1 行で書く(今は {len(why)} 文字)", state="errors")
+    if HIDDEN_RE.search(why) or (found := [*check_local("理由", [why], ""), *check_text("理由", why, hint=True)]):
+        raise WikiError(f"理由に、書けないものがある: {'、'.join(f.message for f in found) if not HIDDEN_RE.search(why) else '目に見えない文字'}", state="errors")
+    return f"scope {name} は、もう閉じてある(理由: {shut['closed_why']})。理由を変えるなら、`open-scope` の後に、もう一度閉じる" if shut else ""
+
+
+def mark_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str, why: str | None) -> str:
+    """scope ごと使わないことにする(why が None なら、また使えるようにする)。`wiki/index.md` の行に印を付けるだけで、ページは書き換えない。"""
+    return mark_there(tree, name, why) or publish_own(repo, person, notes, {"op": "unshut" if why is None else "shut", "path": HOME_PAGE, "name": name, "why": why or "", "needs": layers_of(tree).get(HOME_PAGE, [])})
 
 
 # ---------------------------------------------------------------------------
@@ -207,16 +247,16 @@ def known(person: dict, url: object) -> Repo:
 
 
 def state_of(repo: Repo) -> dict:
-    """画面に見せる、1 つの wiki の様子。waiting は、最初の中身か scope を、まだ公開できていないか。rules は、確定の条件と方針(読めなければ None)。"""
+    """画面に見せる、1 つの wiki の様子。shut は、使わないことにした scope。waiting は、最初の中身か scope を、まだ公開できていないか。rules は、確定の条件と方針(読めなければ None)。"""
     tree, problem = peek(repo)
     if HOME_PAGE not in tree:
-        return {"wiki": repo.url, "started": False, "scopes": [], "waiting": False, "rules": None, "problem": problem}
+        return {"wiki": repo.url, "started": False, "scopes": [], "shut": [], "waiting": False, "rules": None, "problem": problem}
     there, main = scopes(repo, tree), Tree(repo, repo.tip())
     try:
         rules = rules_state(repo, there)
     except Unreadable as e:
         rules, problem = None, problem or one_line(str(e))
-    return {"wiki": repo.url, "started": True, "scopes": there, "waiting": HOME_PAGE not in main or not set(there) <= set(main.scopes()), "rules": rules, "problem": problem}
+    return {"wiki": repo.url, "started": True, "scopes": there, "shut": [s for s in there if s in closed(tree)], "waiting": HOME_PAGE not in main or not set(there) <= set(main.scopes()), "rules": rules, "problem": problem}
 
 
 def rules_state(repo: Repo, scopes: list[str]) -> dict:
@@ -299,8 +339,9 @@ def project(folder: object, person: dict, wanted: dict | None = None, yes: bool 
     if not isinstance(scope, str) or write not in ("", *setup.WRITES):
         raise WikiError("プロジェクトの設定は、wiki・scope・write の組で書く", state="errors")
     tree = read_view(repo)[0] if repo.exists() else None
-    if tree is None or HOME_PAGE not in tree or scope and scope not in scopes(repo, tree):  # 画面に出した後で、足されていることがある
+    if tree is None or HOME_PAGE not in tree or scope and (scope not in scopes(repo, tree) or scope in closed(tree)):  # 画面に出した後で、足されているか、開けられていることがある
         tree = started(peek(repo)[0])
+    refuse_closed(tree, scope, now_there, repo.url)
     there = scopes(repo, tree)
     out["changed"] = setup.set_up_project(path, repo.url, "" if scope == COMMON else scope, there, write, dry_run=not yes)
     return {**out, "exists": out["exists"] or yes, "foreign": out["foreign"] and not yes, "wiki": repo.url, "scope": scope, "write": write}

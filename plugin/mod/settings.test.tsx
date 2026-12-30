@@ -91,7 +91,7 @@ test('ためた分が公開されるときは、先に確かめる', async ($, o
 })
 
 const URL = 'https://github.com/example/notes'
-const STATE = { wiki: URL, started: true, scopes: ['common', 'tool'], rules: { confirm_by: 'other', min_verifications: 1, policies: {}, marks: { 'wiki.config.json': 'c1' }, problems: [] }, waiting: false, problem: '' }
+const STATE = { wiki: URL, started: true, scopes: ['common', 'tool', 'old'], shut: ['old'], rules: { confirm_by: 'other', min_verifications: 1, policies: {}, marks: { 'wiki.config.json': 'c1' }, problems: [] }, waiting: false, problem: '' }
 const HERE = { folder: '/work/here', exists: false, problem: '', notes: [], changed: [], foreign: false, wiki: '', scope: '', write: '' }
 
 test('まだ設定していなければ、URL を聞いて、つなぐ', async ($, on) => {
@@ -109,7 +109,7 @@ test('まだ設定していなければ、URL を聞いて、つなぐ', async (
   await ui.select({ key: `init by ${URL}`, value: 'self' })
   await ui.press({ key: `init ${URL}` })
   expect(ran.at(-1)?.set).toEqual({ do: 'init', wiki: URL, confirm_by: 'self' })
-  expect(await ui.find({ type: 'Text', text: /scope: common、tool/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /scope: common、tool、old\(使わない\)/ })).toBeDefined()
   await ui.unmount()
 })
 

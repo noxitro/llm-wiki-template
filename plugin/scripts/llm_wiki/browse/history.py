@@ -4,7 +4,7 @@ from __future__ import annotations
 import difflib
 from typing import NamedTuple
 
-from ..common import BUNDLE, X_CONFIDENCE, X_KEYWORDS, X_USER, X_VALID_DAYS, WikiError, one_line
+from ..common import BUNDLE, X_CLOSED, X_CONFIDENCE, X_KEYWORDS, X_QUESTION, X_USER, X_VALID_DAYS, WikiError, one_line
 from ..frontmatter import Doc, text_of
 from ..pages import clean_text
 from ..publish import LAYERS, UNREVIEWED
@@ -77,7 +77,7 @@ def _files(text: str) -> list[File]:
 # ---------------------------------------------------------------------------
 
 _FIELDS = {"title": "題名", "description": "説明", "type": "種類", "tags": "タグ", X_KEYWORDS: "探すための語", X_CONFIDENCE: "確度", X_VALID_DAYS: "有効な日数", "superseded_by": "移った先",
-           "verified": "確かめた記録"}
+           "verified": "確かめた記録", X_CLOSED: "使わない理由", X_QUESTION: "人に聞くこと"}
 
 
 def diff(repo: Repo, old: str, new: str) -> dict:
@@ -94,8 +94,9 @@ def diff(repo: Repo, old: str, new: str) -> dict:
 def _value(value: object) -> str:
     if isinstance(value, list):
         return "、".join(map(_value, value))
-    if isinstance(value, dict):  # 確かめた記録: だれが、いつ
-        return f"{one_line(text_of(value.get(X_USER)))}({text_of(value.get('at'))[:10]})"
+    if isinstance(value, dict):  # 確かめた記録と、使わない理由・人に聞くこと: だれが、いつ
+        said = one_line(text_of(value.get("why") or value.get("text")))
+        return f"{said} — " * bool(said) + f"{one_line(text_of(value.get(X_USER)))}({text_of(value.get('at'))[:10]})"
     return "" if value is None else str(value)
 
 

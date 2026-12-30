@@ -16,10 +16,12 @@ const HARD = {
 };
 /** 急がないもの。見つけるのはサーバーで、理由の文の形で分ける。 */
 const SOFT = [
+  [/^人に聞くこと/, '人の答えを待っています', '見直しでは決められなかったことです。答えを AI に伝えると、そのとおりに直してもらえます。', '人に聞くことが残っている。質問を読んで、選択肢を出して聞いて。答えのとおりに直して'],
   [/^点検のエラー/, '書き方が決まりに合っていません', 'AI に直してもらいます。', '点検のエラーが出ている。決まりに合うように直して'],
   [/使われていない根拠/, 'まだ文章に使っていない根拠があります', '根拠を読んで、文章に足してもらいます。', '文章に使っていない根拠がある。読んで、足りない事実があれば文章に足して'],
   [/同じ話題かもしれない/, '同じ話題のページがあるかもしれません', '読み比べて、同じ話なら 1 つにまとめてもらいます。', '似たページがある。読み比べて、同じ話なら 1 つにまとめて'],
   [/^確かめ直すきっかけ/, '確かめ直すきっかけが書いてあります', '書いてあることがもう起きたかを、AI に調べてもらいます。', '確かめ直すきっかけが書いてある。もう起きたかを調べて、起きていれば確かめ直して'],
+  [/^広すぎるタグ/, '広すぎるタグが付いています', 'たくさんのページに付いていて、絞るのに役立ちません。中身に合う、細かい名前のタグに替えてもらいます。', '広すぎるタグが付いている。中身に合う、細かい名前のタグに替えて'],
   [/抜き取り/, '最近入ったページの抜き取り', '審査が効いているかを見るために、根拠と読み比べます。', '最近入ったページの抜き取り。文章を根拠と読み比べて、合わない文を直して'],
 ];
 
@@ -88,12 +90,12 @@ function later(got) {
   for (const row of got.rows) {
     const page = wiki.by.get(row.path);
     const [, name, what, wish] = SOFT.find(([re]) => re.test(row.why)) ?? [];
-    if (!page || !name || needsCare(page) && !twins(row.why).length) continue;  // 似たページは、上の理由の所には出ない
+    if (!page || !name || needsCare(page) && !twins(row.why).length && !row.why.startsWith('人に聞くこと')) continue;  // 似たページと質問は、上の理由の所には出ない
     if (!groups.has(name)) groups.set(name, { name, what, wish, pages: [], why: new Map() });
     groups.get(name).pages.push(page);
     groups.get(name).why.set(page, row.why);
   }
-  const others = got.findings.filter(f => !wiki.by.has(f.where));
+  const others = got.findings.filter(f => !wiki.by.has(f.where) && f.where !== '質問');  // 質問の残ったページは、上の節に 1 ページずつ出ている
   const why = text => {
     const like = twins(text);
     if (like.length) return h('p', { class: 'soft' }, '似ているページ: ', joined(like.map(path => h('a', { href: to(`page/${path}`), data: { path } }, titled(wiki.by.get(path).title)))));

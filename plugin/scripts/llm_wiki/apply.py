@@ -15,8 +15,8 @@ from typing import Iterable
 
 from . import pages
 from .check import Refusal, merge_problem
-from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, FORMAT, HIDDEN_RE, INDEX, X, X_AUTO, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED,
-                     X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, parse_time, resource_of, short)
+from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, FORMAT, HIDDEN_RE, HOME_PAGE, INDEX, X, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_READ,
+                     X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, parse_time, resource_of, scope_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, Unreadable, run_git
 
@@ -24,8 +24,8 @@ EVIDENCE_ORDER = ("type", "title", "generated", "sources", X_KIND, X_FROM)
 # 項目ごとに 3 方向で合わせるもの。文章とみなすのは TEXT_FIELDS(変えたら、前の確認は数えない)
 TEXT_FIELDS = {"type": "type", "title": "title", "description": "description", "confidence": X_CONFIDENCE, "recheck_when": X_RECHECK_WHEN}
 LIST_FIELDS = {"tags": "tags", "keywords": X_KEYWORDS}
-# 文章を書く・動かす操作
-TEXT_OPS = ("page", "move", "retire")
+# 文章を書く・動かす・使わなくする操作。後で出すときにぶつかったら、これだけを黙って外さずに、下書きへ戻す
+TEXT_OPS = ("page", "move", "retire", "close", "reopen")
 
 
 REASONS = {
@@ -33,6 +33,8 @@ REASONS = {
     "text": "読んだ後に、ほかの人が同じ所を変えた",
     "moved": "ページが移っている",
     "gone": "ページが無くなっている",
+    "closed": "「使わない」にしたページ。直すか、また使うなら、人に聞いて、`reopen` の区切りを一緒に渡す",
+    "shut": "「使わない」にした scope なので、新しいページを置くことも、ここへまとめることもできない。ほかの場所にするか、人に聞く(`wiki_admin.py open-scope` で、また使える)",
     "stay": "今の記録では、このまとめ方が決まりに合わない",
     "needs": "読んだ時に重なっていた、まだ公開していない書き込みが、今は無い(下書きに戻したか、取り消した)",
 }
@@ -43,7 +45,7 @@ class Conflict(Exception):
 
     def __init__(self, reason: str, path: str, target: str | None = None, refused: Refusal | None = None) -> None:
         super().__init__(reason)
-        self.reason = reason  # exists | text | moved | gone | stay | needs
+        self.reason = reason  # REASONS のどれか
         self.refused = refused  # stay のときの、理由と直し方
         self.path = path
         self.target = target or path
@@ -68,6 +70,8 @@ class Outcome:
         self.conflicts: list[Conflict] = []
         # 送り直しで外した操作(確かめた記録と、見直した印)
         self.dropped: list[dict] = []
+        # 当てる前からそうなっていて、何も変えなかった操作(「使わない」にする・やめる)
+        self.vain: list[dict] = []
         # 送り直しで、文章が入らなかった。片方のページだけを入れると、ページの間で移した事実が消えるので、変更の全部を入れない
         self.unfit = False
         self.notes: list[str] = []
@@ -104,8 +108,8 @@ def snapshot(doc: Doc, path: str, tree: Tree) -> dict:
     }
 
 
-def merge_rule(tree: Tree, path: str, target: str, came: dict[str, str], new: set[str], config: dict, now: datetime) -> Refusal | None:
-    """path を target にまとめるのが、決まりに合わなければ、その理由と直し方。came は、同じ変更で移すページの、移した先 → 移す前の場所。new は、初めて書くページ。
+def merge_rule(tree: Tree, path: str, target: str, came: dict[str, str], new: set[str], back: set[str], config: dict, now: datetime) -> Refusal | None:
+    """path を target にまとめるのが、決まりに合わなければ、その理由と直し方。came は、同じ変更で移すページの、移した先 → 移す前の場所。new は、初めて書くページ。back は、同じ変更で「使わない」をやめるページ。
 
     比べるのは、変更を当てる前の記録(残す方に文章を足すと、それまでの確認は数えられなくなる)。
     無いページや、もう案内だけになったページは、ここでは何も言わない(当てるときに止まり、そこで正しい直し方が出る)。
@@ -113,6 +117,7 @@ def merge_rule(tree: Tree, path: str, target: str, came: dict[str, str], new: se
     if path == target:
         return None
     docs = {page: load(tree, came.get(page, page)) for page in (path, target)}
+    docs = {page: pages.reopened(doc, config) if doc and back & {page, came.get(page, page)} and pages.closed(doc) else doc for page, doc in docs.items()}
     if any(page not in new if doc is None else text_of(doc.get("status")) == "deprecated" for page, doc in docs.items()):
         return None
     metas = {page: pages.standing(doc or Doc({}), config) for page, doc in docs.items()}
@@ -156,9 +161,10 @@ class Applier:
         self.going = {op["path"]: self._live(op["to"]) for op in change["ops"] if op["op"] == "retire"}
         came = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}
         new = {op["path"] for op in change["ops"] if op["op"] == "page" and op.get("base") is None}
+        back = {op["path"] for op in change["ops"] if op["op"] == "reopen"}
         for op in change["ops"]:
             if op["op"] == "retire":
-                self.refused[op["path"]] = merge_rule(tree, op["path"], self.going[op["path"]], came, new, config, now)
+                self.refused[op["path"]] = merge_rule(tree, op["path"], self.going[op["path"]], came, new, back, config, now)
                 doc = load(tree, op["path"])
                 for entry in dicts_of(doc.get("sources")) if doc else []:
                     self.borrowed.setdefault(text_of(entry.get("id")), entry)
@@ -205,7 +211,7 @@ class Applier:
         path = self._live(path)
         path = self._live(self.going.get(path, path))
         doc = load(self.tree, path, soft=self.loose)
-        return path if path in self.tree and not (doc and text_of(doc.get("status")) == "deprecated") else None
+        return path if path in self.tree and (not doc or text_of(doc.get("status")) != "deprecated" or pages.closed(doc)) else None  # 使わないページも、本文は読める
 
     def _homes(self, op: dict) -> list[str]:
         """移すのを取りやめたページなら、文章が残っている、移す前の場所。"""
@@ -225,12 +231,14 @@ class Applier:
         doc = load(self.tree, path)
         if doc is None:
             raise Conflict("gone", path)
+        if pages.closed(doc):
+            raise Conflict("closed", path)
         if text_of(doc.get("status")) == "deprecated":
             target = self._live(path)
             load(self.tree, target)  # さらに先への案内かもしれないので、読めなければ、そこを今の場所だと教えずに止まる
             raise Conflict("moved" if target != path else "gone", path, target)
         # 同じ変更の page が先に当たっていれば、確かめた・見直したのは、その前の文章
-        now = self.before.get(path) if op["op"] in ("verify", "seen") else None
+        now = self.before.get(path) if op["op"] in ("verify", "seen", "question") else None
         if op.get("read") is not None and op["read"] != (now or text_mark(doc)):
             raise Conflict("text", path)
         return doc
@@ -308,7 +316,7 @@ class Applier:
                 self._write(target, doc)
                 placed = f"、根拠だけを {short(target)} に置いた"
                 break
-        what = {"verify": "確かめた記録", "seen": "見直した印"}.get(op["op"], "この分")
+        what = {"verify": "確かめた記録", "seen": "見直した印", "question": "人への質問"}.get(op["op"], "この分")
         self.outcome.notes.append(f"{short(op['path'])}: 今のページに合わせられなかったので、{what}は入れず{placed or 'に終えた'}")
 
     def _keep_unused(self, doc: Doc, resources: Iterable[str]) -> None:
@@ -352,7 +360,8 @@ class Applier:
             doc.set("generated", self._signed(doc, self._written_after(doc), set() if settled else pages.authors_of(doc)))
             # 前の文章への確認は数えられなくなる。この wiki の記録は git に残るので外し、ほかの道具の記録は残す
             doc.set("verified", [e for e in list_of(doc.get("verified")) if not (isinstance(e, dict) and text_of(e.get(X_USER)))] or None)
-            doc.set(X_SEEN, None)
+            for key in (X_SEEN, X_SEEN_BY_PERSON, X_QUESTION):
+                doc.set(key, None)
             for name, key in TEXT_FIELDS.items():
                 doc.set(key, merged[name] or None)
             if not parse_time(text_of(doc.get(X_CREATED)), date_ok=True):
@@ -360,12 +369,18 @@ class Applier:
         doc.body = merged["text"]
         self._finish(path, doc, base)
 
+    def _welcome(self, path: str) -> None:
+        """使わないことにした scope には、文章を増やさない。書いた後、出すまでの間に閉じられていることもある。"""
+        if scope_of(path) in pages.closed_scopes(self.tree.read(HOME_PAGE) or ""):
+            raise Conflict("shut", path)
+
     def _in_term(self, doc: Doc) -> bool:
         """確定していて、期限内か。"""
         status, stale_after = pages.expected_status(doc, self.config)
         return status == "stable" and not pages.is_stale(stale_after, self.now)
 
     def _new_page(self, op: dict) -> None:
+        self._welcome(op["path"])
         fields = op["fields"]
         doc = Doc({"type": fields["type"], "title": fields["title"], "description": fields["description"], "status": "draft"})
         doc.set("generated", self._signed(doc, self.now, set()))
@@ -414,6 +429,8 @@ class Applier:
         doc = self._open(op)
         if target in self.tree:
             raise Conflict("exists", target)
+        if scope_of(target) != scope_of(path):
+            self._welcome(target)
         moved = Doc(doc.fields, pages.rewrite_links(doc.body, target, self.tree.__contains__, old_source=path), doc.raw)
         pages.settle(moved, self.config)  # 確定の条件が後から変わっていると、書いてある状態が、今の決まりに合わない
         self._write(target, moved)
@@ -426,8 +443,11 @@ class Applier:
         if any(i in self.lost for i in op.get("to_needs") or []):
             raise Conflict("needs", target)
         new = load(self.tree, target)
+        if new is not None and target != path and pages.closed(new):
+            raise Conflict("closed", target)
         if new is None or target == path or text_of(new.get("status")) == "deprecated":
             raise Conflict("gone", op["to"])
+        self._welcome(target)
         if op.get("to_read") is not None and op["to_read"] != text_mark(new):
             raise Conflict("text", target)
         if refused := self.refused[path]:
@@ -457,13 +477,68 @@ class Applier:
         guide.body = pages.build_body(text_of(doc.get("title")), f"このページの内容は {link} に移った。", [])
         self._write(path, guide)
 
-    def _seen(self, op: dict) -> None:
-        doc = self._open(op)
-        if op["path"] not in self.outcome.rewritten:  # 同じ変更で文章を直したなら、新しい文章は、まだ見直していない
+    def _look(self, path: str, doc: Doc) -> None:
+        if path not in self.outcome.rewritten:  # 同じ変更で文章を直したなら、新しい文章は、まだ見直していない
             doc.set(X_SEEN, format_time(self.now))
-        # 外すのは、読んだ時に付いていた分だけ。その後に付いた根拠は、まだだれも見ていない
-        doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
+
+    def _seen(self, op: dict) -> None:
+        path, doc, alone = op["path"], self._open(op), self.change.get("unattended")
+        # 外すのは、読んだ時に付いていた分だけ。その後に付いた根拠と質問は、まだだれも見ていない
+        if (self.change.get("draft") or {}).get("maintain"):
+            self._look(path, doc)
+            # 根拠の鍵のように、人が頼んだ見直しにだけ挙がることがある。自動の見直しが付けた印で、それも見終えたことにしない
+            if not alone and path not in self.outcome.rewritten:
+                doc.set(X_SEEN_BY_PERSON, format_time(self.now))
+            doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
+        elif not op.get("question"):  # ふだんの作業では、質問の答えを聞いただけで、ページの全部は見ていない
+            self.outcome.notes.append(f"{short(path)}: 質問は付いていない。ふだんの作業の seen は、答えの済んだ質問を外すだけ(見直した印は、見直しの作業で付ける)")
+        if op.get("question") and pages.question_of(doc) == op["question"] and not alone:  # 人が答えた。自動の実行が見ただけでは、答えになっていない
+            doc.set(X_QUESTION, None)
+        self._write(path, doc)
+
+    def _question(self, op: dict) -> None:
+        """見直しで決められなかったことを、人に聞くまで、ページに残す。"""
+        doc = self._open(op)
+        there = pages.question_of(doc)
+        if there and there != op["question"]:
+            self.outcome.notes.append(f"{short(op['path'])}: 読んだ後に、別の質問が付いていたので、上書きしていない")
+            return
+        self._look(op["path"], doc)
+        doc.set(X_QUESTION, {"text": op["text"], "at": format_time(self.saved_at), X_USER: self.change["user"]})
         self._write(op["path"], doc)
+
+    def _close(self, op: dict) -> None:
+        """「使わない」にする。本文・根拠・確かめた記録は、そのまま残す。"""
+        path = op["path"]
+        doc = load(self.tree, path)
+        if doc is not None and pages.closed(doc):
+            self.outcome.vain.append(op)
+            self.outcome.notes.append(f"{short(path)}: もう「使わない」になっている")
+            return
+        doc = self._open(op)
+        doc.set("status", "deprecated")
+        doc.set(X_CLOSED, {"by": self.change["by"], "at": format_time(self.saved_at), X_USER: self.change["user"], "why": op["why"]})
+        for key in ("stale_after", X_SEEN, X_SEEN_BY_PERSON, X_QUESTION):
+            doc.set(key, None)
+        self._write(path, doc)
+
+    def _reopen(self, op: dict) -> None:
+        """「使わない」をやめる。"""
+        path = op["path"]
+        doc = load(self.tree, path)
+        shut = pages.closed_scopes(self.tree.read(HOME_PAGE) or "")
+        # 同じ変更で、閉じていない scope へ移す・まとめるなら、移した先は検索に出る
+        leaving = any(o["op"] in ("move", "retire") and o["path"] == path and scope_of(o["to"]) not in shut for o in self.change["ops"])
+        if (shut := shut.get(scope_of(path))) and not leaving:
+            self.outcome.notes.append(f"{short(path)}: scope {scope_of(path)} ごと閉じてある({shut['closed_at'][:10]}、{shut['closed_user']} が決めた)ので、このページだけを戻しても、検索には出ない。scope を開けるのは人(`wiki_admin.py open-scope`)")
+        if doc is None or not pages.closed(doc):
+            self._open(op)
+            self.outcome.vain.append(op)
+            self.outcome.notes.append(f"{short(path)}: 「使わない」にはなっていない")
+            return
+        if op["read"] != text_mark(doc):
+            raise Conflict("text", path)
+        self._write(path, pages.reopened(doc, self.config))
 
     # -- 使い始めと後始末(wiki_admin.py と設定の画面からだけ)
 
@@ -476,11 +551,27 @@ class Applier:
         if doc is None:
             raise Conflict("gone", index)
         self.tree.write(op["path"], "")
-        if f"]({name}/)" not in doc.body:
+        if name not in pages.scope_rows(doc.body):
             doc.body = doc.body.rstrip("\n") + f"\n* [{name}]({name}/) - {op['description']}\n"
         self.tree.write(index, doc.render())
         self.outcome.touched += [op["path"], index]
         self._renumber()
+
+    def _shut(self, op: dict) -> None:
+        """scope を閉じる(why が空なら、開け直す)。wiki/index.md の行に印を付けるだけで、ページは書き換えない。"""
+        name, doc = op["name"], load(self.tree, HOME_PAGE)
+        if doc is None or name not in self.tree.scopes():
+            raise Conflict("gone", HOME_PAGE if doc is None else f"{BUNDLE}/{name}")
+        why = op["why"]
+        if bool(why) == (name in pages.closed_scopes(doc.body)):
+            self.outcome.notes.append(f"scope {name} は、もう{'閉じてある' if why else '開いている'}")
+            return
+        doc.body = pages.mark_scope(doc.body, name, {"closed_at": format_time(self.saved_at), "closed_user": self.change["user"], "closed_why": why} if why else None)
+        self.tree.write(HOME_PAGE, doc.render())
+        self.outcome.touched.append(HOME_PAGE)
+        self._renumber()
+
+    _unshut = _shut
 
     def _renumber(self) -> None:
         """管理の操作のついでに、ページの形の番号を今の版に上げる(古い版が、今の決まりを知らずに書かないように)。"""

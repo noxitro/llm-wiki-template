@@ -161,7 +161,7 @@ def remember_lost(repo: Repo, change: dict) -> None:
 
 def _name(op: dict) -> str:
     """見せるときの、操作の相手の名前。消すファイルの名前は、UTF-8 でないことがある。"""
-    return visible(short(op["path"]))
+    return f"scope {op['name']}" if op["op"] in ("shut", "unshut") else visible(short(op["path"]))
 
 
 def names_of(change: dict) -> str:
@@ -248,8 +248,10 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
         home = path if path in before else sources.get(path, path)  # 移した先なら、移す前の場所
         if found and home in before:
             # 文章を変えていない操作は、前からあった誤りでは止めない。移すときに見逃すのは、時計のずれた PC が書いた、だれにも直せない日時だけ。
-            known = {f.message for f in errors(check_page(home, before.read(home) or "", before.__contains__, config, now)) if home == path or IN_FUTURE in f.message} if path not in outcome.rewritten else set()
-            old = load(before, home, soft=True)
+            # 「使わない」をやめたときは、やめた後の形で前と比べる(「使わない」ページには、点検しない所がある)
+            old, new = load(before, home, soft=True), load(after, path)
+            was = pages.reopened(old, config).render() if old and new and pages.closed(old) and not pages.closed(new) else before.read(home) or ""
+            known = {f.message for f in errors(check_page(home, was, before.__contains__, config, now)) if home == path or IN_FUTURE in f.message} if path not in outcome.rewritten else set()
             if old is not None and not strings_of(old.get("tags")):  # 前からタグの無いページは、何をするときも、それだけでは止めない
                 known.add(NO_TAGS)
             found = [f for f in found if f.message not in known]
@@ -292,7 +294,7 @@ def judged(seen: object, now: dict[str, str]) -> bool:
     return all(isinstance(seen, dict) and seen.get(path) == mark for path, mark in now.items())
 
 
-VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "scope": "scope を足す", "init": "始める", "purge": "消す"}
+VERBS = {"page": "書く", "verify": "確かめる", "move": "移す", "retire": "まとめる", "seen": "見直す", "close": "使わないことにする", "reopen": "また使う", "question": "人に聞くことを残す", "shut": "閉じる", "unshut": "開ける", "scope": "scope を足す", "init": "始める", "purge": "消す"}
 
 
 def message(change: dict, outcome: Outcome) -> str:
@@ -695,7 +697,7 @@ def _resting(repo: Repo) -> bool:
     return 0 < float(repo.state().get("retry_after") or 0) - time.time() <= RETRY_SECONDS * 2
 
 
-def _offline(repo: Repo) -> bool:
+def offline(repo: Repo) -> bool:
     """つながらなかった直後。取り込むのも休む。"""
     return _resting(repo) and bool(repo.state().get("unsynced"))
 
@@ -708,7 +710,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
     """
     repo.ensure_clone()
     rest = ["少し前に最新を取り込めなかったので、手元にある分で答える"] if latest else []
-    if _offline(repo):
+    if offline(repo):
         return rest
     # つながるのに出せなかった直後は、出すのだけを休む。取り込みまで休むと、古い中身で答えたり、同じ話題のページを重ねて書いたりする
     waiting = send and not _resting(repo) and any(not c.get("held") for c in Outbox(repo).load())
@@ -718,7 +720,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
     notes: list[str] = []
     try:
         with repo.lock(timeout=30 if repo.torn() else 3):  # 写しが壊れていれば、別のセッションが作り直すのを待つ
-            if _offline(repo):  # 待つ間に、別のセッションが、つながらないのを確かめた
+            if offline(repo):  # 待つ間に、別のセッションが、つながらないのを確かめた
                 return rest
             if waiting and not _resting(repo):  # ロックを待つ間に、purge の下見が、出すのを止めていることがある
                 result = publish(repo, config if latest else {**config, "push_attempts": min(config["push_attempts"], QUICK_ATTEMPTS)}, now)

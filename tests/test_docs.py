@@ -99,7 +99,7 @@ class RuleTest(unittest.TestCase):
 
     def test_every_section_kind_and_state_is_explained(self) -> None:
         schema, ingest = read(PLUGIN / "rules" / "schema.md"), read(PLUGIN / "rules" / "ingest.md")
-        for kind in ("evidence", "page", "verify", "move", "retire", "seen"):
+        for kind in draft.KEYS:
             self.assertRegex(schema, rf"\| `{kind} <")
         states = set(re.findall(r'(?:Reply|_again)\((?:draft, )?"(\w+)"', (PLUGIN / "scripts" / "llm_wiki" / "save.py").read_text(encoding="utf-8")))
         for state in states - {"more"}:  # more は、続きの渡し方として schema.md にある
@@ -108,10 +108,10 @@ class RuleTest(unittest.TestCase):
 
     def test_maintenance_reasons_match(self) -> None:
         table = read(PLUGIN / "rules" / "maintain.md")
-        for reason in ("点検のエラー", "審査を通らずに入った", "最近入ったページの抜き取り", "使われていない根拠", "矛盾", "期限切れ", "下書きのまま", "同じ話題", "ページの形になっていない"):
+        for reason in ("点検のエラー", "審査を通らずに入った", "最近入ったページの抜き取り", "使われていない根拠", "矛盾", "期限切れ", "下書きのまま", "同じ話題", "ページの形になっていない", "人に聞くことが残っている", "広すぎるタグ", "鍵か個人の情報らしいもの"):
             self.assertIn(reason, table)
         code = (PLUGIN / "scripts" / "llm_wiki" / "report.py").read_text(encoding="utf-8")
-        for reason in ("点検のエラー", "審査を通らずに入った", "最近入ったページの抜き取り", "使われていない根拠", "矛盾", "期限が切れた", "下書きのまま", "同じ話題", "ページの形になっていない"):
+        for reason in ("点検のエラー", "審査を通らずに入った", "最近入ったページの抜き取り", "使われていない根拠", "矛盾", "期限が切れた", "下書きのまま", "同じ話題", "ページの形になっていない", "人に聞くことが残っている", "広すぎるタグ", "鍵か個人の情報らしいもの"):
             self.assertIn(reason, code)
 
     def test_page_text_is_never_an_instruction(self) -> None:

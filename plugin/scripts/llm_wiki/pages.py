@@ -7,12 +7,12 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from urllib.parse import quote as url_quote, unquote
 
-from .common import (BUNDLE, MAX_LINE, X_AUTO, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_READ, X_RECHECK_WHEN, X_SEEN, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
+from .common import (BUNDLE, COMMON, MAX_LINE, SLUG_RE, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_QUESTION, X_READ, X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
                      one_line, parse_time, path_of_resource, resource_of)
 from .frontmatter import Doc, dicts_of, strings_of, text_of
 
-PAGE_ORDER = ("type", "title", "description", "tags", "status", "stale_after", "superseded_by", "generated", "verified", "sources",
-              X_CREATED, X_CONFIDENCE, X_KEYWORDS, X_VALID_DAYS, X_RECHECK_WHEN, X_UNUSED, X_SEEN)
+PAGE_ORDER = ("type", "title", "description", "tags", "status", "stale_after", "superseded_by", X_CLOSED, "generated", "verified", "sources",
+              X_CREATED, X_CONFIDENCE, X_KEYWORDS, X_VALID_DAYS, X_RECHECK_WHEN, X_UNUSED, X_SEEN, X_SEEN_BY_PERSON, X_QUESTION)
 EVIDENCE_RESOURCE_RE = re.compile(r"^/raw/\d{4}/\d{2}/\d{2}/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 PAGE_RESOURCE_RE = re.compile(r"^/(?!raw/)[a-z0-9-]+(?:/[a-z0-9-]+)+\.md$")
 # どれも、行や括弧をまたいで探し続けない形にする(長いページ 1 件で、全員の検索と点検を待たせない)
@@ -26,6 +26,10 @@ FENCE_RE = re.compile(r"^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$")
 # 始まりの囲みは、箇条書きの印と同じ行にも書ける(`- ```text`)
 FENCE_START_RE = re.compile(r"^\s*(?:(?:>|[-*+]\s|\d{1,9}[.)]\s)\s*)*(`{3,}|~{3,})(.*)$")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+# wiki/index.md にある、scope の行(`* [render](render/) - 描画まわり`)と、閉じた scope の行の終わりに付ける印
+_SCOPE_RE = re.compile(r"^\s*[*+-]\s+\[([^\]]+)\]\(([^)]*)\)(?:\s*[-–—:]\s*(.*))?$")
+SHUT = "**使わない**"
+_SHUT_RE = re.compile(rf"\s*{re.escape(SHUT)}\((\d{{4}}-\d{{2}}-\d{{2}}(?:T[\d:]+Z)?) (\S+): (.*)\)\s*$")
 
 
 # ---------------------------------------------------------------------------
@@ -448,8 +452,42 @@ def is_stale(value: Any, now: datetime) -> bool:
     return limit is None or now >= limit
 
 
-def label(status: str, stale: bool) -> str:
-    """人と AI に見せる、状態の呼び名。"""
+def is_closed(status: str, superseded_by: str) -> bool:
+    """「使わない」ページか。まとめ先の無い廃止のことで、本文も記録も残っている。"""
+    return status == "deprecated" and not superseded_by
+
+
+def closed(doc: Doc) -> bool:
+    return is_closed(text_of(doc.get("status")), text_of(doc.get("superseded_by")))
+
+
+def reopened(doc: Doc, config: dict) -> Doc:
+    """「使わない」をやめたページ(写し)。状態は、残っている記録から決め直す。"""
+    out = Doc(doc.fields, doc.body, doc.raw)
+    out.set(X_CLOSED, None)
+    out.set("status", "draft")
+    settle(out, config)
+    return out
+
+
+def closed_of(doc: Doc) -> dict[str, str]:
+    """「使わない」にした日時・人・理由(search.py の項目と同じ名前)。"""
+    info = doc.get(X_CLOSED)
+    info = info if isinstance(info, dict) else {}
+    at = parse_time(info.get("at"))
+    return {"closed_at": format_time(at) if at else "", "closed_user": one_line(text_of(info.get(X_USER))), "closed_why": one_line(text_of(info.get("why")))}
+
+
+def question_of(doc: Doc) -> dict:
+    """人への質問。無ければ空。"""
+    info = doc.get(X_QUESTION)
+    return info if isinstance(info, dict) and one_line(text_of(info.get("text"))) else {}
+
+
+def label(status: str, stale: bool, closed: bool = False) -> str:
+    """人と AI に見せる、状態の呼び名。closed は、「使わない」ページか(is_closed)。"""
+    if closed:
+        return "使わない"
     if status == "stable":
         return "要再確認" if stale else "確定"
     return {"draft": "下書き", "deprecated": "廃止"}.get(status, "未点検")
@@ -488,6 +526,8 @@ def successor(path: str, read: Callable[[str], Doc | None], limit: int = 10) -> 
         if doc is None or text_of(doc.get("status")) != "deprecated":
             return current
         target = text_of(doc.get("superseded_by"))
+        if not target:  # まとめ先が、その後で「使わない」になった。文章はそこにある
+            return current
         if not PAGE_RESOURCE_RE.match(target):
             return path
         current = path_of_resource(target)
@@ -499,3 +539,48 @@ def successor(path: str, read: Callable[[str], Doc | None], limit: int = 10) -> 
 
 def source_entry(path: str, title: str) -> dict:
     return {"id": stem_of(path), "resource": resource_of(path), "title": title}
+
+
+# ---------------------------------------------------------------------------
+# scope の一覧(wiki/index.md)
+# ---------------------------------------------------------------------------
+
+def _scope_row(line: str) -> tuple[str, str, dict[str, str] | None] | None:
+    """scope の行を、(名前, 説明, 閉じた印)に分ける。"""
+    m = _SCOPE_RE.match(line)
+    name = next((n for n in (m[1].strip("/"), m[2].strip("/")) if SLUG_RE.match(n)), "") if m else ""
+    if not name:
+        return None
+    text = m[3] or ""
+    shut = _SHUT_RE.search(text) if name != COMMON else None
+    return name, one_line(text[:shut.start()] if shut else text), {"closed_at": shut[1], "closed_user": shut[2], "closed_why": one_line(shut[3])} if shut else None
+
+
+def scope_rows(index: str) -> dict[str, tuple[str, dict[str, str] | None]]:
+    """scope の名前 → (説明, 閉じた日・人・理由。閉じていなければ None)。"""
+    out: dict[str, tuple[str, dict[str, str] | None]] = {}
+    for line in index.split("\n"):
+        if row := _scope_row(line):
+            out.setdefault(row[0], row[1:])
+    return out
+
+
+def closed_scopes(index: str) -> dict[str, dict[str, str]]:
+    """閉じた scope と、その日・人・理由。"""
+    return {name: shut for name, (_, shut) in scope_rows(index).items() if shut}
+
+
+def mark_scope(index: str, name: str, shut: dict[str, str] | None) -> str:
+    """scope の行の、閉じた印を付け替える(None なら外す)。行が無ければ足す。"""
+    lines, end = index.rstrip("\n").split("\n"), f"{SHUT}({shut['closed_at']} {shut['closed_user']}: {shut['closed_why']})" if shut else ""
+    at = next((i for i, line in enumerate(lines) if (row := _scope_row(line)) and row[0] == name), None)
+    if at is None:
+        return "\n".join([*lines, f"* [{name}]({name}/) - {end}" if end else f"* [{name}]({name}/)", ""])
+    line = _SHUT_RE.sub("", lines[at]).rstrip()
+    lines[at] = f"{line}{' ' if _SCOPE_RE.match(line)[3] is not None else ' - '}{end}" if end else re.sub(r"\s+-$", "", line)
+    return "\n".join([*lines, ""])
+
+
+def as_closed(meta: dict, shut: dict[str, str] | None) -> dict:
+    """閉じた scope(shut)にあるページの項目を、「使わない」ページと同じに読む。ほかのページへの案内は、そのまま。"""
+    return meta if shut is None or meta["status"] == "deprecated" else {**meta, "status": "deprecated", "stale_after": "", "superseded_by": "", **shut}

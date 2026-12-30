@@ -3,7 +3,7 @@
 import { bare, day, drop, fill, h, icon, later, number, say, swap, titled, when } from './dom.js';
 import { unseen } from './mine.js';
 import { kept, remember, write } from './nav.js';
-import { dot, empty, failed, joined, ORDER, pageLink, person, plate, sheet, state, SURE, tally, topic, troubles, typeName, walk } from './parts.js';
+import { called, dot, empty, failed, joined, ORDER, pageLink, person, plate, sheet, state, SURE, tally, topic, troubles, typeName, walk } from './parts.js';
 import { facetGuide, facets, markButton, queryBar } from './query.js';
 import { alive, ask, site, term, to, unknown, wiki } from './store.js';
 
@@ -20,14 +20,14 @@ const span = of => rows => {
 };
 const kinds = of => rows => `${number(tally(rows, of).length)} 種類`;
 const states = rows => {
-  const count = new Map(tally(rows, r => r.state));
-  return ORDER.filter(s => count.has(s)).map(s => `${site.states[s]} ${number(count.get(s))}`).join('、');
+  const count = new Map(tally(rows, called));
+  return [...ORDER.map(s => site.states[s]), '使わない'].filter(name => count.has(name)).map(name => `${name} ${number(count.get(name))}`).join('、');
 };
 
 // 列。[名前, 比べ方, 出し方, CSV とまとめに使う値, 終わりの行の計算]
 const COLUMNS = {
   title: ['題名', texts(r => r.title), r => [unseen(r) ? h('span', { class: 'fresh', title: 'まだ見ていない変更があります' }) : null, pageLink(r.path), troubles(r)], r => bare(r.title), rows => `${number(rows.length)} ページ`],
-  state: ['状態', numbers(r => ORDER.indexOf(r.state)), r => state(r.state), r => site.states[r.state], states],
+  state: ['状態', numbers(r => ORDER.indexOf(r.state)), r => state(r), called, states],
   scope: ['scope', texts(r => r.scope), r => plate(r.scope), r => r.scope, kinds(r => r.scope)],
   folder: ['話題', texts(r => r.folder), r => topic(r.folder) ? h('span', { class: 'whereabouts' }, wiki.many ? null : dot(r.folder), h('a', { href: to(`folder/${r.folder}`) }, topic(r.folder))) : '—', r => topic(r.folder), kinds(r => r.folder)],
   type: ['種類', texts(r => r.type), r => r.type ? h('a', { href: to(`type/${r.type}`) }, typeName(r.type)) : '—', r => typeName(r.type), kinds(r => r.type)],
@@ -156,7 +156,7 @@ export async function list({ params, signal }) {
 
   const css = c => `c-${c}${NUMERIC.has(c) ? ' to-r' : ''}`;
   const old = wiki.rows.length - alive(wiki.rows).length;
-  const note = h('p', { class: 'soft small-note' }, old ? [`この wiki の、廃止の ${number(old)} ページは、まとめた先への案内だけなので、除いています。`, h('a', { href: to('list', { q: term('state', site.states.deprecated) }) }, '見る')] : null);
+  const note = h('p', { class: 'soft small-note' }, old ? [`この wiki の、廃止の ${number(old)} ページ(まとめた先への案内と、使わないことにしたページ)は、除いています。`, h('a', { href: to('list', { q: term('state', site.states.deprecated) }) }, '見る')] : null);
   const line = ({ row, value, count }) => row
     ? h('tr', { class: row.state }, cols().map(c => h(c === 'title' ? 'th' : 'td', { scope: c === 'title' ? 'row' : null, class: css(c) }, COLUMNS[c][2](row))))
     : h('tr', { class: 'part' }, h('th', { colspan: cols().length, scope: 'colgroup' }, h('span', null, value, h('span', { class: 'count' }, number(count)))));

@@ -146,7 +146,7 @@ def _plainly(node: Node) -> tuple:
 
 
 def alive(library: Library, found: Found, order: list[int]) -> dict[int, int | None]:
-    """廃止のページは、案内だけなので、まとめた先に置き換える。{出すページの番号: 当たった、もとのページの番号(そのまま出すなら None)}。
+    """廃止のページは、案内だけなので、まとめた先に置き換える。使わないことにしたページは、除く。{出すページの番号: 当たった、もとのページの番号(そのまま出すなら None)}。
 
     状態や印やリンクで探したときは、そのまま出す。まとまりを指す条件だけのときは、出さない(画面の件数も、廃止を除いて数えている)。
     """
@@ -157,7 +157,8 @@ def alive(library: Library, found: Found, order: list[int]) -> dict[int, int | N
     paths, out = library.paths, {}
     for i in order:
         to = library.numbers[library.successor(paths[i])] if library.pages[paths[i]].deprecated else i
-        out[to] = None if to == i else out.get(to, i)
+        if not library.pages[paths[to]].deprecated:
+            out[to] = None if to == i else out.get(to, i)
     return out
 
 
@@ -262,7 +263,8 @@ def nearest(library: Library, proofs: Proofs, wanted: list[Unit], pool: list[int
 def _often(library: Library, near: Near, weight: dict[Unit, float]) -> Near:
     """同じくらい当たったものは、語が何度も出てくる方を上に。"""
     text = folded(library.facts[near.number]["all"])
-    return near._replace(score=near.score + sum(0.3 * weight[u] * math.log1p(min(text.count(u.need), 15)) / math.log(16) for u in near.got))
+    score = near.score + sum(0.3 * weight[u] * math.log1p(min(text.count(u.need), 15)) / math.log(16) for u in near.got)
+    return near._replace(score=score * search.favor(library.facts[near.number]["state"]))
 
 
 _STATES = ("stable", "draft", "stale", "unchecked", "away", "deprecated")
@@ -293,7 +295,7 @@ def _order(library: Library, found: Found, sort: str) -> list[int]:
         title, most = fold(rows[i]["title"]), 0.0
         for forms in words:
             most += max(3.0 * (f in title) or TOP * (f in top) or BODY * (f in body) or INSIDE for f in forms) + 0.3 * math.log1p(min(max(map(body.count, forms)), 15)) / math.log(16)
-        return rows[i]["state"] == "deprecated", -round(most, 3), _standing(rows[i]), rows[i]["path"]
+        return rows[i]["state"] == "deprecated", -round(most * search.favor(rows[i]["state"]), 3), _standing(rows[i]), rows[i]["path"]
     return sorted(found.hits, key=rank)
 
 

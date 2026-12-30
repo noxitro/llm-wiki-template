@@ -179,7 +179,7 @@ class MergeTest(MergeCase):
         a.write(evidence("two"), page("common/zoo", body="**要点**: 別の書き方。[^two]\n\n> ⚠️ 矛盾: 要らないとする記述がある。", different_from="common/ant", **SAME))
         told = c.wiki("maintain")
         double = r"   理由: common/ant と同じ話題かもしれない\n   すること: 読み比べ、同じなら、残す common/ant\(先に書かれた\)に足りない事実を足し、common/zoo を retire。別なら seen\n"
-        self.assertRegex(told, rf"common/zoo\n   理由: ⚠️ 矛盾 が残っている\n   すること: 印に別の.*決められなければ seen\n{double}")
+        self.assertRegex(told, rf"common/zoo\n   理由: ⚠️ 矛盾 が残っている\n   すること: 印に別の.*決められなければ question\n{double}")
         self.assertEqual(told.count("と同じ話題かもしれない"), 1)
         # 逆も同じ。似た相手があっても、だれも確かめていない下書きは、確かめてもらう
         c.now = "2027-03-01T09:00:00Z"
@@ -408,13 +408,13 @@ class DisagreeTest(WikiTest):
         a.write(evidence(), page("common/other", title="別の話題", keywords="zzz"))
         reply = a.save(page("common/bar", body=body, different_from="common/foo", **SAME), draft=told.id)
         packet = a.wiki("packet", self.assertState(reply, "review").id)
-        self.assertRegex(packet, r"`⚠️ 矛盾` の行\(消したものも\)が指しているページ:\n- 次のコマンドで読む: `[^`]* show common/foo`\n")
+        self.assertRegex(packet, r"`⚠️ 矛盾` の行\(消したものも\)が指しているページ:\n- 次のコマンドで読む: `[^`]* show --quiet common/foo`\n")
         self.assertState(a.approve(reply), "published")
         self.assertRegex(a.wiki("maintain"), r"common/bar\n   理由: ⚠️ 矛盾 が残っている\n   すること: 印に別のページへのリンクがあれば、そのページも読む。")
         # 印を消すときも、審査役は、相手のページを読める
         b = self.world.pc("bob")
         reply = b.save(page("common/bar", base=b.base("common/bar"), body=f"**要点**: 版 9 では bar.lib は要らない。[^{self.world.doc('common/bar').get('sources')[0]['id']}]"), maintain=True)
-        self.assertRegex(b.wiki("packet", self.assertState(reply, "review").id), r"次のコマンドで読む: `[^`]* show common/foo`")
+        self.assertRegex(b.wiki("packet", self.assertState(reply, "review").id), r"次のコマンドで読む: `[^`]* show --quiet common/foo`")
 
     def test_the_other_page_is_in_the_same_draft(self) -> None:
         """まだ公開していない場所は、審査役には読めない。"""
@@ -424,7 +424,7 @@ class DisagreeTest(WikiTest):
         reply = a.save(evidence("two"), section("move", "render/foo", base=a.base("render/foo"), to="common/foo"), page("common/bar", title="影がちらつく", keywords="bar", body=body),
                        page("common/new", title="起動で落ちる", keywords="new", body="**要点**: 要る。[^two]"))
         packet = a.wiki("packet", self.assertState(reply, "review").id)
-        self.assertRegex(packet, r"次のコマンドで読む: `[^`]* show render/foo`\(common/foo は、この下書きで render/foo から移すページ\)")
+        self.assertRegex(packet, r"次のコマンドで読む: `[^`]* show --quiet render/foo`\(common/foo は、この下書きで render/foo から移すページ\)")
         self.assertIn("- 上に出した文章で見る: common/new\n", packet)
         self.assertIn("bar.lib", a.wiki("show", "render/foo"))
         # 印を残したまま直しても、移すページだと分かる

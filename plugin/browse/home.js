@@ -38,14 +38,14 @@ export async function home({ signal }) {
 const directory = () => paged(wiki.scopes, scope, { name: 'scopes', first: 8, step: 40, wrap: list => h('div', null, list) });
 
 /** scope 1 つ分。話題は、件数の多い順。 */
-function scope({ name, description }) {
+function scope({ name, description, closed }) {
   const pages = alive(wiki.rows).filter(r => r.scope === name);
   const loose = pages.filter(r => r.folder === name).length;  // 話題のフォルダに入っていないページ
   const topics = tally(pages.filter(r => r.folder !== name), r => r.folder.split('/')[1]);
   return h('div', { class: 'ward' }, wiki.many ? h('h3', { title: description ? bare(description) : null }, plate(name)) : null, h('div', null,
     topics.length ? paged(topics, ([t, n]) => wiki.many ? h('li', null, h('a', { href: to(`folder/${name}/${t}`) }, t), h('span', { class: 'count' }, number(n))) : h('li', null, h('a', { href: to(`folder/${name}/${t}`) }, dot(`${name}/${t}`), h('span', { class: 'name' }, t), h('span', { class: 'count' }, number(n)))),
       { name: `topics-${name}`, first: wiki.many ? 8 : 18, step: 60, wrap: list => h('ul', { class: wiki.many ? 'topics' : 'subjects' }, list) }) : null,
-    loose ? h('p', { class: 'topics' }, h('a', { href: to(`scope/${name}`) }, topics.length ? 'そのほか' : 'ページの一覧'), h('span', { class: 'count' }, number(loose))) : topics.length ? null : h('p', { class: 'soft' }, 'まだページがありません。')));
+    loose ? h('p', { class: 'topics' }, h('a', { href: to(`scope/${name}`) }, topics.length ? 'そのほか' : 'ページの一覧'), h('span', { class: 'count' }, number(loose))) : topics.length ? null : h('p', { class: 'soft' }, closed ? '使わないことになりました。' : 'まだページがありません。')));
 }
 
 function latest() {

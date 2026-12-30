@@ -18,12 +18,13 @@ LLM Wiki を探して読む。
 
 1. この会話でまだ読んでいなければ、`<wiki> guide query` で決まりを読む。
 2. `<wiki> search <語> <語> ...` で探す。語が `/` や `C:\` で始まるときは、`<wiki> search -` にして、標準入力から 1 行に 1 語で渡す(Claude Code では、Bash のヒアドキュメントで渡せば確認が出ない)。
+   タグで絞るなら `<wiki> search --tag <タグ> <語> ...`(語を付けなければ、そのタグのページ全部)。
 3. 関係のあるページだけを `<wiki> show <パス> ...` で読む。根拠まで見るなら、出てきた `raw/...` も同じように読む。
 4. 決まりのとおりに使う・答える。
 
 人に頼まれたときだけ使うもの:
 
-- 一覧: `<wiki> list`(`--scope`・`--state draft|stable|stale|unchecked|deprecated`・`--type`・`--user` で絞る)
+- 一覧: `<wiki> list`(`--scope`・`--state draft|stable|stale|unchecked|deprecated|closed`・`--type`・`--user` で絞る)
 - だれが何を書いたか: `<wiki> history [パス]`
 - 設定と、まだ出していない書き込み: `<wiki> status`
 - フォルダに決めた wiki と違う方を、1 回だけ使う: `<wiki>` のコマンドに `--wiki <URL かリポジトリの名前>` を付ける

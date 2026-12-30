@@ -3,18 +3,23 @@ from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple
 
 from . import pages
 from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, NOT_READ, POLICY_DIR, RAW, SLUG_RE, STATUSES, WIKI_CONFIG, WINDOWS_RESERVED,
-                     X, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_RECHECK_WHEN, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
+                     X, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_RECHECK_WHEN, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
                      one_line, parse_time, path_of_resource, scope_of, short, some_of, visible)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, text_of
 
 ERROR, WARN = "ERROR", "WARN"
 TITLE_MAX, DESCRIPTION_MAX, KEYWORD_MAX, RECHECK_MAX, DEPTH_MAX = 120, 400, 80, 200, 4
+# 「使わない」にした理由と、人への質問の長さ
+WHY_MAX, QUESTION_MAX = 200, 300
+# 広すぎるタグ: ページ(下書きと確定)がこの数以上の wiki で、この割合を超えるページに付いているもの
+BROAD_FROM, BROAD_SHARE = 100, 0.15
 AS_CODE = "コードや記号のことなら、バッククォート(`)で囲む"
 IN_FUTURE = "未来の日時"
 NO_TAGS = "タグが無い(1 個以上付ける。置くフォルダと同じ名前は、数に入らない)"
@@ -394,6 +399,9 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
         error(f"status は {' / '.join(STATUSES)} のどれか")
     out += _check_trust(where, doc, status, config, now, published)
     out += _check_successor(where, path, doc, status, exists)
+    out += _check_notes(where, doc)
+    if pages.closed(doc):  # 文章は、もう直さない。リンクの先が無くなっても、そのままにする
+        return out + [f._replace(level=WARN) for f in _check_links(where, path, doc.body, exists)]
     if status == "deprecated":
         if published:  # 決まりに合う場所へ移した後に、元の場所に残る案内
             out = [f._replace(level=WARN, message=f"{f.message}。移した後の案内で、要らなければ、管理者が wiki_admin.py purge で消す") if f.message in misplaced else f for f in out]
@@ -472,13 +480,28 @@ def _check_successor(where: str, path: str, doc: Doc, status: str, exists: Calla
     if status != "deprecated":
         return [Finding(ERROR, where, "superseded_by は、status が deprecated のときだけ書く")] if target is not None else []
     if target is None:
-        return [Finding(WARN, where, "deprecated なのに、代わりのページ(superseded_by)が無い")]
+        return [] if doc.get(X_CLOSED) is not None else [Finding(WARN, where, f"deprecated なのに、代わりのページ(superseded_by)も、使わないことにした記録({X_CLOSED})も無い")]
     if not pages.PAGE_RESOURCE_RE.match(text_of(target)):
         return [Finding(ERROR, where, "superseded_by は `/common/build/foo.md` の形で書く")]
     new = path_of_resource(text_of(target))
     if new == path or not exists(new):
         return [Finding(ERROR, where, f"代わりのページ {short(new)} が無い")]
     return []
+
+
+def _check_notes(where: str, doc: Doc) -> list[Finding]:
+    """「使わない」にした記録と、人への質問。文章ではないので、短い 1 行だけにする。"""
+    out: list[Finding] = []
+    for key, name, limit in ((X_CLOSED, "why", WHY_MAX), (X_QUESTION, "text", QUESTION_MAX)):
+        info = doc.get(key)
+        if info is None:
+            continue
+        text = text_of(info.get(name)) if isinstance(info, dict) else ""
+        if not text.strip() or "\n" in text or len(text) > limit:
+            out.append(Finding(ERROR, where, f"{key} の {name} は、{limit} 文字までの 1 行で書く"))
+        if not isinstance(info, dict) or not parse_time(info.get("at")) or not text_of(info.get(X_USER)):
+            out.append(Finding(ERROR, where, f"{key} に、付けた日時(at)か人({X_USER})が無い"))
+    return out
 
 
 def _check_sources(where: str, doc: Doc, exists: Callable[[str], bool]) -> list[Finding]:
@@ -624,6 +647,9 @@ def check_index(text: str | None) -> list[Finding]:
         out.append(Finding(WARN, where, "okf_version が無い"))
     if not isinstance(doc.get(X_FORMAT), int):
         out.append(Finding(ERROR, where, f"{X_FORMAT}(ページの形の番号)が無い"))
+    marked, closed = [line for line in doc.body.split("\n") if pages.SHUT in line], pages.closed_scopes(doc.body)
+    if len(marked) != len(closed):  # 手で直すと、閉じたつもりで閉じていないことがある
+        out.append(Finding(WARN, where, f"scope の「使わない」の印を読めない行がある(common には付けられない)。付け直すには、wiki_admin.py の close-scope を使う: {one_line(marked[0])[:80]}"))
     return out
 
 
@@ -633,6 +659,11 @@ def tag_key(tag: str) -> str:
     if len(text) > 4 and text.endswith("ies"):
         return text[:-3] + "y"
     return text[:-1] if len(text) > 3 and text.endswith("s") and not text.endswith(("ss", "us", "is")) else text
+
+
+def broad_tags(tags: dict[str, int], count: int) -> list[str]:
+    """広すぎて、絞るのに役立たないタグ(多い順)。tags は、タグとそのページの数。count は、ページの数。"""
+    return [t for t, n in sorted(tags.items(), key=lambda i: (-i[1], i[0])) if count >= BROAD_FROM and n > count * BROAD_SHARE]
 
 
 def repeats_folder(tag: str, path: str) -> bool:
@@ -646,6 +677,7 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
     index = f"{BUNDLE}/{INDEX}"
     text = tree.read(index) if index in tree else None
     out = [Finding(WARN, index, NOT_READ)] if text is None and index in tree else check_index(text)
+    shut = pages.closed_scopes(text or "")
     page_paths = tree.pages()
     texts = tree.read_many(page_paths)
     docs: dict[str, Doc] = {}
@@ -685,9 +717,11 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
     titles: dict[str, str] = {}
     tags: dict[str, dict[str, int]] = {}
     repeated: dict[str, int] = {}
-    for path, doc in docs.items():
-        if text_of(doc.get("status")) == "deprecated":
-            continue
+    asked: list[str] = []
+    live = {path: doc for path, doc in docs.items() if text_of(doc.get("status")) != "deprecated" and scope_of(path) not in shut}
+    for path, doc in live.items():
+        if pages.question_of(doc):
+            asked.append(path)
         key = "".join(text_of(doc.get("title")).lower().split())
         if key and titles.setdefault(key, path) != path:
             out.append(Finding(WARN, short(path), f"題名が {short(titles[key])} と同じ"))
@@ -703,6 +737,13 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
     if repeated:
         names = " / ".join(f"{t}({n})" for t, n in sorted(repeated.items(), key=lambda i: (-i[1], i[0])))
         out.append(Finding(WARN, "タグ", f"ページのあるフォルダと同じ名前が付いている: {names}"))
+    # 直せるのは、下書きと確定のページのタグだけ(未点検のページは、書き直すときに付け直す)。割合も、その中で見る
+    counted = [doc for doc in live.values() if pages.state_of(doc, config)[0] in ("draft", "stable")]
+    plain = Counter(tag for doc in counted for tag in dict.fromkeys(strings_of(doc.get("tags"))))
+    if broad := broad_tags(plain, len(counted)):
+        out.append(Finding(WARN, "タグ", f"広すぎて、絞るのに役立たない: {' / '.join(f'{t}({plain[t]}/{len(counted)} ページ)' for t in broad)}"))
+    if asked:
+        out.append(Finding(WARN, "質問", f"人の答えを待っているページが {len(asked)} 件ある: {some_of(asked)}"))
     if COMMON not in tree.scopes():
         out.append(Finding(WARN, f"{BUNDLE}/{COMMON}", "全員に当てはまるページのフォルダ common/ が無い"))
 
@@ -730,8 +771,10 @@ def render(findings: list[Finding]) -> str:
     return "\n".join([*lines, *([""] if lines else []), f"エラー {counts[ERROR]} 件 / 警告 {counts[WARN]} 件"])
 
 
-def scope_problem(path: str, scopes: list[str]) -> str | None:
+def scope_problem(path: str, scopes: list[str], shut: Iterable[str] = ()) -> str | None:
     scope = scope_of(path)
+    if scope in shut:
+        return f"scope「{scope}」は「使わない」にしてあるので、新しいページを置けない(人が `open-scope` で、また使えるようにするまで)"
     if scope in scopes:
         return None
     return f"scope のフォルダ「{scope}」が無い(今あるのは {', '.join(scopes) or 'なし'})。増やせるのは、人が設定の画面か add-scope で足したときだけ"
