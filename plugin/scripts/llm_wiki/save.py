@@ -299,11 +299,14 @@ class Builder:
         ends = {s.key: page_path(s.head["to"]) if s.kind == "move" else gone[s.name] for s in self.sections if s.kind in ("move", "retire") and s.head.get("to")}
         if closed := [s for s in self.sections if s.kind not in ("evidence", "close") and (s.name in closing or ends.get(s.key) in closing)]:
             return [f"{s.kind} {short(s.name)}: この下書きで「使わない」にするページ({short(s.name if s.name in closing else ends[s.key])})なので、一緒には渡せない。`remove {s.kind} {short(s.name)}` か `remove close …` で、どちらかを取り消す" for s in closed]
+        fresh = {s.name for s in self.sections if s.kind == "page" and not s.head.get("base") and s.name not in self.view}
         selves = [name for name, kept in gone.items() if kept == name]
         if selves:  # 残すページなので、重なっている page を取り消させない
             return [f"retire {short(name)}: まとめ先が、このページ自身。`remove retire {short(name)}` で取り消す" for name in selves]
         return [*(f"{s.kind} {short(s.name)}: この下書きで廃止するページなので、要らない。`remove {s.kind} {short(s.name)}` で取り消す(残す事実は {short(gone[s.name])} に書く)"
                   for s in self.sections if s.kind in ("page", "verify", "seen", "question") and s.name in gone),
+                *(f"{s.kind} {short(s.name)}: この下書きで新しく書くページなので、まだ渡せない(`base` が無い)。`remove {s.kind} {short(s.name)}` で取り消し、公開された後に、show で読み直して渡す"
+                  for s in self.sections if s.kind in ("verify", "seen", "question") and s.name in fresh),
                 *(f"retire {short(name)}: まとめ先の {short(kept)} も、この下書きで廃止する。`to` には、最後に残すページを書く" for name, kept in gone.items() if kept in gone)]
 
     def _evidence(self, s: Section) -> dict:
@@ -409,7 +412,7 @@ class Builder:
             body = pages.rewrite_links(s.body, s.name, self.view.__contains__, old_source=came) if came else s.body
             text = canonical(self._ids(body), title, s.name, self.view)
             self.problems += [f"{where}: {f.message}" for f in check_local(s.name, s.head.values(), s.body, self.session.user)]
-        op = self._op(s, base=base, fields=fields, text=text, **self._asked(s, doc))
+        op = self._op(s, base=base, fields=fields, text=text)
         if base and any(o.kind == "retire" and self._kept(o) == s.name for o in self.sections):
             # まとめてよいのは、読んだこの文章に、廃止する方の事実があるから。ほかの人がその文を消していても、別の所を直しただけなら、合わせられてしまう
             op["read"] = text_mark(doc)
@@ -895,7 +898,7 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
         if c.reason == "stay":
             lines.append(f"  {_undo(draft.sections, c.refused)}")
         elif c.reason == "asked":
-            lines.append(f"  2 つの質問を show で読み、人に聞く。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `page` か `seen` も、新しい base で同じ下書きに入れる。聞けないか、片方しか答えが出なければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
+            lines.append(f"  2 つの質問を show で読み、人に聞く。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `seen` も、新しい base で同じ下書きに入れる。聞けないか、片方しか答えが出なければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
         elif c.reason == "closed" and c.kind == "retire" and c.source != c.path:
             page = f" と `remove page {short(c.path)}`" if any(s.key == ("page", c.path) for s in draft.sections) else ""
             lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら `remove retire {short(c.source)}`{page} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
@@ -969,8 +972,9 @@ def _name_of(stem: str) -> str:
 
 
 def _same(record: dict, change: dict, trial: Tree, outcome: Outcome) -> bool:
-    """審査した中身と同じか。"""
-    return record.get("digest") == _digest(change) and judged(record.get("judged"), marks(trial, outcome))
+    """審査した中身と同じか。人が答えたと審査役に見せた質問を、後で「まだ」に戻していれば、同じではない。"""
+    told = {tuple(a) for a in record.get("answered") or []}
+    return record.get("digest") == _digest(change) and judged(record.get("judged"), marks(trial, outcome)) and told <= set(outcome.answered)
 
 
 def _entry() -> str:
@@ -990,7 +994,6 @@ def _ask_review(session: Session, draft: Draft, outcome: Outcome, same: bool, wh
     lines = [
         *([why, ""] if why else []),
         f"点検は通った。{'文章を書いた・変えた・まとめた' if outcome.rewritten or outcome.retired else '確かめた記録で、ページが確定になる'}ので、別の AI の審査が要る。",
-        *(f"- 審査を頼む前に確かめる。{n}" for n in outcome.answered),
         f"1. `wiki-review` のサブエージェントに、次の文だけを渡して頼む: 「`{_entry()} packet {draft.id}{session.picked}` を読んで審査する」",
         f"2. 合格なら、返ってきた合い言葉と審査役の名前で `save --id {draft.id} --review <合い言葉> --reviewer <ハーネス>/<モデル>` を動かす(下書きは渡さない)。",
         f"3. 不合格なら、指摘された区切りだけを直して `save --id {draft.id}` で渡し直す。{_next_mark()}",
@@ -1111,7 +1114,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             draft.store("stopped")
             raise WikiError(_no_more(session, draft), state="stopped")
         draft.data["packets"] += 1
-        draft.data["review"] = {"digest": _digest(change), "judged": marks(trial, outcome), "token": secrets.token_hex(4)}
+        draft.data["review"] = {"digest": _digest(change), "judged": marks(trial, outcome), "answered": outcome.answered, "token": secrets.token_hex(4)}
         draft.store("review")
     scopes = [*session.writable_scopes(), *(scope_of(p) for op in change["ops"] for p in (op["path"], op.get("to") or ""))]  # 見直しでは、このプロジェクトのほかの scope のページもある
     out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
@@ -1166,6 +1169,9 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
                 fence(short(op["path"]), view.read(origins.get(op["path"], op["path"])) or ""), ""]
         if op["to"] not in shown:  # 上に出していない(項目だけを変えたページも)
             out += ["残す方のページ:", "", fence(short(op["to"]), trial.read(op["to"]) or ""), ""]
+    if outcome.answered:  # 見せないと、人が消すと決めた文を戻すように求めて、いつまでも通らない
+        out += ["## 人が答えた質問", "", "ページに残っていた次の質問に、人の答えが出たと、書いた AI が伝えている。", "",
+                *(line for path, words in outcome.answered for line in (fence(f"{short(path)} に残っていた質問", words), ""))]
     fresh = {resource_of(e["path"]) for e in change["evidence"]}
     out += ["## 根拠", ""]
     for resource in cited:

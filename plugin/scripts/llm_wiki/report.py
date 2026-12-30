@@ -76,12 +76,12 @@ def _remind(session: Session, path: str) -> None:
         return
     with suppress(OSError):  # 覚えられなければ、次にもう一度知らせるだけ
         write_json(file, {**told, path: format_time(session.now)})
-    session.notes.append(f"{short(path)} には、{ASK}(下の question)。今の作業は止めずに、作業の区切りで 1 回だけ、選択肢を出して人に聞く。答えのとおりに wiki-ingest スキルで直す(変えないなら `seen` の区切りを渡す。{ALSO_SEEN})。{ANSWER_IS_ASKED if session.write == 'ask' else ''}聞けなければ、何もしない")
+    session.notes.append(f"{short(path)} には、{ASK}(下の question)。今の作業は止めずに、作業の区切りで 1 回だけ、選択肢を出して人に聞く。答えがあれば、wiki-ingest スキルで、{WRITE_ANSWER}。{ANSWER_IS_ASKED if session.write == 'ask' else ''}聞けなければ、何もしない")
 
 
 ASK = "人に聞くことが残っている"
 ANSWER_IS_ASKED = "この人は、頼んだときだけ書く設定なので、答えがあれば、人に頼まれたものとして `--asked` を付ける。"
-ALSO_SEEN = "移す・まとめる・確かめる・タグだけを直すときは、文章が変わらず、質問が残るので、同じ下書きに、このページの `seen` も入れる。移した・まとめたなら、移した先・残す方のパスで"
+WRITE_ANSWER = "そのとおりに直し、同じ下書きに、このページの `seen` も入れる(質問が外れるのは、`seen` を渡したときだけ。変えないなら `seen` だけ、`close` するなら `close` だけ。移した・まとめたなら、移した先・残す方のパスで)"
 
 
 def _person(user: str) -> str:
@@ -333,7 +333,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     # 人の答えで決まることは、人が見ていない見直しでは、何度見ても決まらない
     decided = {p: m for p, m in live.items() if not (auto and m["question"])}
     if not auto:
-        collect(((p, ASK, f"show で question を読み、選択肢を出して人に聞く(多くて 3 問を、1 回にまとめる)。答えのとおりに直す。変えないなら seen。{ALSO_SEEN}") for p in oldest(live) if live[p]["question"]), skip_seen=False)
+        collect(((p, ASK, f"show で question を読み、選択肢を出して人に聞く(多くて 3 問を、1 回にまとめる)。答えがあれば、{WRITE_ANSWER}") for p in oldest(live) if live[p]["question"]), skip_seen=False)
     collect((p, "審査を通らずに入った", JUDGE)
             for p in oldest(p for p, at in unjudged.items() if p in live and live[p]["seen"] <= at))
     collect(((p, "まだ文章に使われていない根拠がある", "根拠を読み、文章に足すか、要らなければ seen") for p in oldest(decided) if live[p]["unused"]), skip_seen=False)
