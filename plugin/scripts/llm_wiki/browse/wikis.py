@@ -32,6 +32,7 @@ REFUSED = 120.0    # 取り込めなかったとき、もう一度試すまで
 CLOCK = 600.0      # 期限が切れたかを、見直す間隔
 AGAIN = 15.0       # 読めなかったとき、もう一度試すまで
 REST = 0.02        # 根拠をまとめて読む合間に、画面の返事を先に通す時間
+LEFT = "この wiki は、登録を外してあります"
 RECORD = "wikis.json"  # 登録していないが開いた wiki と、画面の URL に使う名前
 
 
@@ -188,11 +189,15 @@ class Wiki:
                 out.append(None)
         return [*out, sorted(p.name for p in repo.outbox.glob("*.json"))]
 
+    def _left(self) -> bool:
+        """登録を外してあるか。写しが無くても、作り直さない。"""
+        return all(p.id != self.place.id for p in places())
+
     def _read(self) -> None:
         session = Session(local=True, url=self.place.url)
         if not session.repo.exists():
-            if all(p.id != self.place.id for p in places()):
-                raise WikiError("この wiki は、登録を外してあります")  # 消した写しを、作り直さない
+            if self._left():
+                raise WikiError(LEFT)
             self.step = "clone"
             session.repo.ensure_clone()
         if not session.repo.tip() and session.repo.unsure():  # 写しが壊れているなど。読めないだけなのに、空の wiki だと見せない
@@ -240,6 +245,8 @@ class Wiki:
         """
         session.repo.stalled = False  # 前に時間切れになっていても、もう一度取り寄せてみる
         with session.repo.lock(timeout=wait):
+            if not session.repo.exists() and self._left():  # 順番を待つ間に、外して消した
+                return LEFT
             problem = session.repo.sync(shared=False)
             refresh_view(session.repo, session.config, now())
         if problem:

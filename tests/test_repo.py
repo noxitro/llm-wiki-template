@@ -735,6 +735,7 @@ class PermissionTest(WikiTest):
                 self.assertTrue(self.repo.unwritable())
                 with mock.patch.object(Repo, "reachable", return_value=False):
                     self.assertEqual(self.repo.unwritable(), "", "つながらないだけかもしれない")
+                self.repo.update_state(unanswered=None)
         for text in ("fatal: unable to access 'x': Could not resolve host: github.com", "fatal: the remote end hung up unexpectedly", "fatal: unable to access 'x': The requested URL returned error: 503"):
             with self.subTest(text), self.said(128, text):
                 self.assertEqual(self.repo.unwritable(), "")
@@ -759,6 +760,21 @@ class PermissionTest(WikiTest):
             self.assertTrue(self.repo.unwritable(), "少したてば、確かめ直す")
         self.assertIsNone(self.repo.push(tree.commit))
         self.assertEqual((self.repo.writable(), self.repo.state()["unanswered"]), (True, None))
+
+    def test_a_line_that_gives_up_by_itself(self) -> None:
+        """ssh は、返事の無い相手を、時間切れより前にあきらめる。そのたびに待たない。"""
+        tree = Tree(self.repo, self.repo.tip())
+        tree.write("wiki/common/a.md", "a")
+        tree.save("x", ME)
+        for ask in (self.repo.unwritable, lambda: self.repo.push(tree.commit)):
+            self.repo.update_state(unanswered=None)
+            with self.said(128, "ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.") as sent:
+                ask()
+                self.assertEqual((self.repo.unwritable(), self.repo.unwritable(), sent.call_count), ("", "", 1))
+        self.repo.update_state(unanswered=None)
+        with self.said(1, "! x:refs/heads/main [rejected] (stale info)"):
+            self.assertIn("rejected", self.repo.push(tree.commit))
+        self.assertIsNone(self.repo.state()["unanswered"], "届いて断られただけなら、覚えない")
 
     def test_nothing_is_sent_and_the_answer_is_kept(self) -> None:
         before = git("for-each-ref", cwd=self.world.remote)

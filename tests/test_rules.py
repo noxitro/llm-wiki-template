@@ -235,7 +235,7 @@ class BranchTest(_Rules):
         there = '{"confirm_by": "other", "min_verifications": 3}'
         self.world.rules({CONFIG: there})
         with swapped(LLM_WIKI_HOME=str(self.a.home)):
-            self.assertTrue(manage.reach(self.world.url))
+            self.assertEqual(manage.reach(self.world.url), (True, ""))
         for _ in range(2):
             got = self.a.wiki("search", "x")
             self.assertIn("wiki がまだ空", got)

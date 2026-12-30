@@ -240,9 +240,9 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         if not args.wiki and (args.default or not before):
             raise WikiError((f"{problem}。作り直すので、" if problem else "") + "--wiki に、ページのリポジトリの URL を書く")
         url = check_url(args.wiki, trusted=True) if args.wiki else ""
-        empty = manage.reach(url) if url else False
+        empty, tip = manage.reach(url) if url else (False, "")
         if url:
-            manage.refuse_another_name(person, url)
+            manage.refuse_another_name(person, url, empty, tip)
         def write(dry_run: bool = False) -> dict:
             return setup.set_up_person(user, url, args.submit, email, args.default, dry_run)
         after = write(dry_run=True)

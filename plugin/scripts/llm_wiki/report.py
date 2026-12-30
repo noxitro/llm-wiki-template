@@ -13,8 +13,8 @@ from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, U
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import UNREVIEWED, Outbox, base_of, names_of
-from .repo import HALTED, RULES_BRANCH, Tree, Unreadable, is_page, wiki_key
+from .publish import UNREVIEWED, Outbox, base_of, catch_up, names_of, offline
+from .repo import HALTED, RULES_BRANCH, Busy, Tree, Unreadable, is_page, wiki_key
 from .save import ONLY_ASKED, left_behind
 from .search import alike, disagreeing, pointed_out, used_tags
 from .session import Session
@@ -440,18 +440,32 @@ def maintain(session: Session, top: int | None = None) -> str:
 # 状態と決まり
 # ---------------------------------------------------------------------------
 
+def _behind(session: Session) -> str:
+    """前に取り込めなかったなら、もう一度だけ試す。それでも取り込めていなければ、その理由。つながらなかった直後は、待たせないように休む。"""
+    repo = session.repo
+    if not repo.state().get("unsynced"):
+        return ""
+    if not offline(repo):
+        with suppress(Busy), repo.lock(timeout=3):
+            problem = catch_up(repo, session.config, session.now)
+            return f"最新を取り込めない: {one_line(problem.splitlines()[-1])}" if problem else ""
+    return "前に取り込んだとき、できなかった。少したってから、もう一度見る"
+
+
 def _can_write(session: Session) -> str:
+    repo = session.repo
     if not (session.registered and session.user):
         return "いいえ(この人は登録していない)"
-    if session.repo.rewritten():
-        return f"いいえ({HALTED})"
-    if session.repo.state().get("unsynced"):
-        return "確かめられていない(つながらない)"
-    if not session.repo.exists():
+    if not repo.rewritten() and not repo.exists():
         return "確かめられていない(まだ取り込んでいない)"
-    if said := session.repo.unwritable():
+    behind = "" if repo.rewritten() else _behind(session)
+    if repo.rewritten():
+        return f"いいえ({HALTED})"
+    if behind:
+        return f"確かめられていない({behind})"
+    if said := repo.unwritable():
         return f"いいえ(書く権限が無いか、GitHub にログインしていない。git の返事: {one_line(said)})"
-    return "はい" if session.repo.writable() or not session.repo.tip() else "確かめられていない(送る方から、はっきりした返事が無い)"
+    return "はい" if repo.writable() or not repo.tip() else "確かめられていない(送る方から、はっきりした返事が無い)"
 
 
 def status(session: Session) -> str:

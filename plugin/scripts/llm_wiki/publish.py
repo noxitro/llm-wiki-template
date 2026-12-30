@@ -705,6 +705,15 @@ def offline(repo: Repo) -> bool:
     return _resting(repo) and bool(repo.state().get("unsynced"))
 
 
+def catch_up(repo: Repo, config: dict, now: datetime, shared: bool = True) -> str | None:
+    """最新を 1 回だけ取り込み、読む位置も合わせる(ロックの中で呼ぶ)。取り込めなければ理由。shared は Repo.sync と同じ。"""
+    problem = repo.sync(shared)
+    if problem and shared:
+        repo.update_state(retry_after=time.time() + RETRY_SECONDS)
+    refresh_view(repo, config, now)
+    return problem
+
+
 def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = False) -> list[str]:
     """探す・読む前に、最新を取り込み、出せていなかった分を出す。待たせないよう、だめなら手元の分で続ける。
 
@@ -732,10 +741,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
                 if result.synced and result.pending and not result.stuck:
                     notes.append(Unsent(f"まだ出せていない書き込みがある: {result.pending}"))
             else:
-                problem = repo.sync()
-                if problem:  # 取り込めたときも、出すのを休んでいる間なら、その残りは変えない
-                    repo.update_state(retry_after=time.time() + RETRY_SECONDS)
-                refresh_view(repo, config, now)
+                problem = catch_up(repo, config, now)  # 取り込めたときも、出すのを休んでいる間なら、その残りは変えない
             if problem and problem != REWRITTEN:  # 書き直されていることは、答えの先頭に、いつも出る(report.with_heading)
                 notes.append(f"最新を取り込めないので、手元にある分で答える: {problem.splitlines()[-1]}")
     except Busy:

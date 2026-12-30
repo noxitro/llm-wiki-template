@@ -6,14 +6,15 @@ import json
 import os
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from . import custom, pages, setup
 from .check import WHY_MAX, check_local, check_text
 from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
-from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
-from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, is_page, open_to_all, run_git, ssh_env, wiki_key
+from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
+from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, head_tip, is_page, open_to_all, run_git, ssh_env, wiki_key
 from .save import waiting_drafts
 
 MAX_DESCRIPTION = 200
@@ -29,13 +30,13 @@ class Unreachable(WikiError):
     """wiki のリポジトリにつながらない。"""
 
 
-def reach(url: str) -> bool:
-    """つながるかを確かめ、空のリポジトリなら True。"""
+def reach(url: str) -> tuple[bool, str]:
+    """つながるかを確かめる。返すのは、空のリポジトリかと、既定ブランチの先端。"""
     done = run_git(["ls-remote", "--", url, "HEAD", "refs/heads/*"], env=ssh_env(url), timeout=30, check=False)
     if done.code:
         ssh_env.cache_clear()  # 動き続けるサーバーでも、その人が git の設定を直せば、次は通るように
         raise Unreachable(f"{url} につながらない。URL が合っているかと、読む権限があるかを確かめる。GitHub なら、端末で `gh auth login` と `gh auth setup-git` を動かす。設定はまだ書いていない\n\ngit の返事: {' '.join(done.error().split())[-300:]}")
-    return all(ln.endswith(f"\trefs/heads/{RULES_BRANCH}") for ln in done.text().splitlines())  # 決まりだけがあっても、ページはまだ無い
+    return all(ln.endswith(f"\trefs/heads/{RULES_BRANCH}") for ln in done.text().splitlines()), head_tip(done.text())  # 決まりだけがあっても、ページはまだ無い
 
 
 def open_latest(repo: Repo, person: dict, notes: list[str], send: bool = True) -> Tree:
@@ -230,13 +231,32 @@ def added(before: list[str], after: list[str]) -> list[str]:
     return [u for u in after if wiki_key(u) not in map(wiki_key, before)]
 
 
-def refuse_another_name(person: dict, url: str) -> None:
-    """履歴が書き直されて止まっている wiki を、別の書き方の URL で足させない。新しい wiki として取り込むと、人が何も見ないまま、新しい履歴に替わる。"""
-    halted = [repo for repo in map(Repo, person.get("wikis") or []) if repo.key != wiki_key(url) and repo.rewritten()]
-    tip = head_of(url) if halted else ""
-    for repo in halted if tip else ():
-        if tip in (repo.rewritten(), head_of(repo.url)):
-            raise WikiError(f"{url} は、もう登録してある {repo.url} と同じリポジトリ。main の履歴が書き直されて止まっているので、別の URL では足せない。人が、ブラウザで開いた設定の画面で、新しい履歴に合わせるか、外すかを決める", state="rewritten")
+def refuse_another_name(person: dict, url: str, empty: bool, tip: str) -> None:
+    """履歴が書き直された wiki を、別の書き方の URL で足させない。新しい wiki として取り込むと、人が何も見ないまま、新しい履歴に替わる。
+
+    empty と tip は、足す URL のもの(reach の返事)。登録してある wiki につなぐのは、足す URL の先端が、最後に取り込んだ所と違うときだけ。
+    """
+    decide = "人が、ブラウザで開いた設定の画面で、新しい履歴に合わせるか、外すかを決める"
+    known = [Repo(u) for u in person.get("wikis") or []]
+    if any(repo.key == wiki_key(url) for repo in known):  # もう登録してある。新しくは取り込まない
+        return
+    if empty:  # 先端が無いので、比べられない
+        for repo in known:
+            if repo.rewritten() == EMPTIED:
+                raise WikiError(f"{url} は空で、もう登録してある {repo.url} も、空に作り直されて止まっている。同じリポジトリかもしれないので、足せない。先に、{decide}", state="rewritten")
+        return
+    unlike = [repo for repo in known if tip and repo.last() and repo.last() != tip]
+    with ThreadPoolExecutor() as pool:  # つながらない wiki があっても、待つのは 1 つ分だけ
+        there = list(pool.map(lambda repo: tip if repo.rewritten() == tip else head_of(repo.url), unlike))
+    for repo in (repo for repo, at in zip(unlike, there) if at == tip):
+        problem: str | None = None
+        if repo.rewritten() != tip:  # 先端が同じなので、同じリポジトリ。前に取り込んだ所の続きかを確かめる
+            with repo.lock(timeout=20):
+                problem = catch_up(repo, load_config(), now(), shared=False)
+        if repo.rewritten():
+            raise WikiError(f"{url} は、もう登録してある {repo.url} と同じリポジトリ。main の履歴が書き直されて止まっているので、別の URL では足せない。{decide}", state="rewritten")
+        if problem:
+            raise WikiError(f"{url} は、もう登録してある {repo.url} と同じリポジトリ。そちらで最新を取り込めず、main の履歴が書き直されていないかを確かめられないので、別の URL では足せない: {one_line(problem)}")
 
 
 def register(url: str, user: str = "") -> dict:
@@ -249,8 +269,8 @@ def register(url: str, user: str = "") -> dict:
         user, email = identity(person, user)
     if not user:
         raise WikiError("GitHub のユーザー名が分かりません。名前の欄に書いてください", state="no_user")
-    empty, before = reach(url), person.get("wikis") or []
-    refuse_another_name(person, url)
+    (empty, tip), before = reach(url), person.get("wikis") or []
+    refuse_another_name(person, url, empty, tip)
 
     def write(dry_run: bool = False) -> dict:
         return setup.set_up_person(user, url, "", email, dry_run=dry_run)
@@ -281,9 +301,10 @@ def remove(person: dict, url: str, erase: bool = False, seen: str = "", yes: boo
         if (yes or not by_hand) and repo.dir.exists():
             locks.enter_context(repo.lock(timeout=20))
             locks.enter_context(drafts_lock(repo))
-        unsure = bool(not by_hand and repo.exists() and repo.sync(shared=False))
+        unsure = bool(not by_hand and repo.exists() and catch_up(repo, load_config(), now(), shared=False))
         if repo.rewritten() and not by_hand:
-            raise WikiError(f"wiki の {REWRITTEN}。外すのも、コマンドからはできない。人が、ブラウザで開いた設定の画面で、新しい履歴に合わせるか、外すかを決める", state="rewritten")
+            again = "" if mine else f"。もう登録を外してあって、画面に出ないので、先に `setup-user --wiki {repo.url}` で足し直す(止まったままで、新しい履歴にはならない)"
+            raise WikiError(f"wiki の {REWRITTEN}。{'外す' if mine else '残した分を消す'}のも、コマンドからはできない{again}。人が、ブラウザで開いた設定の画面で、新しい履歴に合わせるか、外すかを決める", state="rewritten")
         changes, drafts = unfinished(repo)
         left = len(changes) + len(drafts)
         chosen = setup.settings_mark(person)

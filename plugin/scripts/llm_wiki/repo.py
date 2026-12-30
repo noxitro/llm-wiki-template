@@ -533,8 +533,8 @@ class Repo:
         check_git_version()
         # 相手が返事をしないと、写しを作るのは何分も待つ。先に、短く確かめる
         listed = run_git(["ls-remote", "--", self.url, "HEAD", "refs/heads/*"], cwd=self.dir, env=ssh_env(self.url), timeout=30).text()
-        last = self._last()
-        if agreed is None and self.rewritten() and self.rewritten() == (_head_tip(listed) or EMPTIED):  # 前に比べたものと同じ。もう一度、全部を取り寄せない
+        last = self.last()
+        if agreed is None and self.rewritten() and self.rewritten() == (head_tip(listed) or EMPTIED):  # 前に比べたものと同じ。もう一度、全部を取り寄せない
             raise WikiError(REWRITTEN, state="rewritten")
         for left in self.dir.glob("clone-*"):
             shutil.rmtree(left, onerror=_force_remove)
@@ -602,7 +602,7 @@ class Repo:
         """既定ブランチの、手元で分かっている先端。まだ何も無いリポジトリなら None。"""
         return self._at(MAIN) or None
 
-    def _last(self) -> str:
+    def last(self) -> str:
         """最後に取り込んだか、出した先端。写しの外に覚えておくので、写しが壊れても、作り直しても、新しい先端と比べられる。"""
         return self.state().get("main") or (self.tip() if self.exists() else "") or ""
 
@@ -690,7 +690,7 @@ class Repo:
             return e.stderr
         text = listed.text()
         branch = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", text, re.MULTILINE)
-        tip = _head_tip(text)
+        tip = head_tip(text)
         if branch and branch.group(1) == RULES_BRANCH:  # 決まりを、ページだと思って読まない。ページを、決まりのブランチに書かない
             return RULES_IS_DEFAULT
         rules_problem = self._sync_rules(_rules_tip(text))  # 先に合わせる。ページの方が止まっていても、決まりは新しくなる
@@ -715,7 +715,7 @@ class Repo:
             return NO_DEFAULT
         if self.rewritten() and self.rewritten() == (tip or EMPTIED) and (not tip or self._has(tip)):  # 前に比べたものと同じ。手元に無ければ、何が無くなるかを見せられるように、取り寄せ直す
             return REWRITTEN
-        last = self._last()
+        last = self.last()
         if tip:
             return self._fetch(last) if tip != self.tip() or tip != last else None
         if last:
@@ -822,7 +822,11 @@ class Repo:
             return ""
         said = done.error()
         if done.code not in (0, 1):  # 1 は、相手には届いて、先端が進んでいただけなど
-            return _tail(said) if _DENIED_RE.search(said) and self.reachable() else ""
+            if _DENIED_RE.search(said) and self.reachable():
+                return _tail(said)
+            with suppress(Busy), self.lock(timeout=1):  # ssh は、返事の無い相手を、時間切れより前にあきらめることがある
+                self.update_state(unanswered=self._stamp())
+            return ""
         with suppress(Busy), self.lock(timeout=1):  # 順番が来なければ、覚えない(次に、もう一度確かめるだけ)
             self.update_state(writable=self._stamp(), unanswered=None)
         return ""
@@ -1095,8 +1099,11 @@ class Repo:
             self._set_ref(RULES if rules else MAIN, commit)
             self.update_state(**({"rules": commit} if rules else {"fetched": time.time(), "empty": False, "main": commit, "writable": self._stamp()}), unanswered=None)
             return None
-        if not rules and _DENIED_RE.search(done.error()):
-            self.update_state(writable=None)
+        if _DENIED_RE.search(done.error()):
+            if not rules:
+                self.update_state(writable=None)
+        elif done.code != 1:  # 相手に届かずに終わった(断られたときは 1)
+            self.update_state(unanswered=self._stamp())
         lines = [ln.strip() for ln in (done.stdout + b"\n" + done.stderr).decode("utf-8", "replace").splitlines()]
         # 断られた印の行(`! <番号>:refs/heads/main [remote rejected] (…)`)は、サーバーの説明がどれだけ長くても残す。番号は毎回違うので、同じ理由をまとめられるように外す
         marks = [re.sub(r"^!\s+\S+:refs/heads/\S+\s+", "! ", ln) for ln in lines if ln.startswith("!")]
@@ -1124,14 +1131,14 @@ def _continues(git_dir: Path, old: str, new: str) -> bool:
 
 
 def head_of(url: str) -> str:
-    """リモートの既定ブランチの先端。無いか、つながらなければ空。"""
+    """リモートの既定ブランチの先端。無いか、すぐに答えなければ空。"""
     try:
-        return _head_tip(run_git(["ls-remote", "--", url, "HEAD"], env=ssh_env(url), timeout=30, check=False).text())
+        return head_tip(run_git(["ls-remote", "--", url, "HEAD"], env=ssh_env(url), timeout=10, check=False).text())
     except GitError:
         return ""
 
 
-def _head_tip(listed: str) -> str:
+def head_tip(listed: str) -> str:
     """`ls-remote` の出力から、既定ブランチの先端。無ければ空。"""
     found = re.search(r"^([0-9a-f]{40,64})\s+HEAD$", listed, re.MULTILINE)
     return found.group(1) if found else ""
