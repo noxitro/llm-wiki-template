@@ -174,7 +174,8 @@ def listing(session: Session, scope: str = "", state: str = "", kind: str = "", 
             continue
         count += 1
         why = f" — 理由: {meta['closed_why']}" if label == STATE_NAMES["closed"] and meta["closed_why"] else ""
-        rows.setdefault(scope_of(path), []).append(f"- {meta['title']} — {short(path)}({label}{f' / status: {meta["odd"]}' if meta["odd"] else ''} / {meta['type']} / {meta['user'] or '?'} / {meta['updated'][:10] or '?'}){why}")
+        odd = f" / status: {meta['odd']}" if meta["odd"] else ""
+        rows.setdefault(scope_of(path), []).append(f"- {meta['title']} — {short(path)}({label}{odd} / {meta['type']} / {meta['user'] or '?'} / {meta['updated'][:10] or '?'}){why}")
     lines = [f"{count} ページ"]
     for name in sorted(rows, key=lambda n: (n != COMMON, n)):
         lines += ["", f"## {name}", *rows[name]]

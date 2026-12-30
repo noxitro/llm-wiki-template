@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import tempfile
+import tokenize
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -142,6 +144,21 @@ class PackageTest(unittest.TestCase):
         self.assertEqual((market["name"], market["plugins"][0]["name"], plugin["name"]), ("llm-wiki",) * 3)
         self.assertTrue((ROOT / market["plugins"][0]["source"] / ".claude-plugin" / "plugin.json").is_file())
         self.assertRegex(plugin["version"], r"^\d+\.\d+\.\d+$")
+
+    @unittest.skipIf(sys.version_info < (3, 12), "古い Python では、読めなければ、ほかのテストが全部落ちる")
+    def test_older_python_can_read_the_scripts(self) -> None:
+        """f 文字列の {} の中で、外と同じ引用符と \\ を使わない(3.12 より前の Python では、構文の誤りになる)。"""
+        for path in [*PLUGIN.rglob("*.py"), *PLUGIN.rglob("*.pyw"), *(ROOT / "tests").glob("*.py"), *(ROOT / "examples").rglob("*.py")]:
+            quotes: list[str] = []
+            with path.open(encoding="utf-8") as file:
+                for token in tokenize.generate_tokens(file.readline):
+                    name, bare = tokenize.tok_name[token.type], token.string.lstrip("rRbBuUfF")
+                    if quotes and (name == "FSTRING_START" and bare in quotes or name == "STRING" and (bare[0] in quotes or "\\" in bare)):
+                        self.fail(f"{path.name}:{token.start[0]}: {token.line.strip()[:80]}")
+                    if name == "FSTRING_START":
+                        quotes.append(bare)
+                    elif name == "FSTRING_END":
+                        quotes.pop()
 
     def test_the_first_contents_have_the_current_format(self) -> None:
         index = Doc.parse(read(PLUGIN / "page-repo" / "wiki" / "index.md"))
