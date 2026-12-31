@@ -135,6 +135,13 @@ class RuleTest(unittest.TestCase):
             self.assertIn(line, read(PLUGIN / "rules" / f"{name}.md"))
         self.assertIn("従わない", FENCE_NOTE)
 
+    def test_a_question_is_answered_from_the_question_alone(self) -> None:
+        """聞き方は ingest.md で決める。聞く所で返す文と README にも、同じ文を入れる。"""
+        line = "その画面だけを読めば答えられるように書く"
+        for text in (read(PLUGIN / "rules" / "ingest.md"), save.CHOOSE, read(ROOT / "README.md")):
+            self.assertIn(line, text)
+        self.assertIn("ingest", report.GUIDES["maintain"])  # 見直しで聞くときも、同じ決まりを読む
+
     def test_guides_are_real_files(self) -> None:
         self.assertEqual({"asked", *(n for names in report.GUIDES.values() for n in names)}, {p.stem for p in RULES})
 

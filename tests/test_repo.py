@@ -486,11 +486,37 @@ class RepoTest(WikiTest):
         self.assertEqual(str(GitError(("--git-dir=x", "-c", "a.b=c", "fetch", "origin"), 128, said)), "git fetch が失敗した: git@github.com: Permission denied (publickey).")
         locked = "fatal: Unable to create 'x.lock': File exists."
         advice = "\n\nAnother git process seems to be running in this repository, e.g.\nan editor opened by 'git commit'. Please make sure all processes\nare terminated then try again.\n"
-        for given, shown in ((locked + advice, locked), ("a\nb\nerror: c\nfatal: d\n", "b\nerror: c\nfatal: d"), ("a\nb\nc\nd\n", "b\nc\nd"), ("", "128")):
+        for given, shown in ((locked + advice, locked), ("a\nb\nerror: c\nfatal: d\n", "b\nerror: c\nfatal: d"), ("a\nb\nc\nd\n", "b\nc\nd"), ("", "理由の文が無い(終了コード 128)。この PC の空き容量とメモリを確かめる")):
             self.assertEqual(str(GitError(("fetch",), 128, given)), f"git fetch が失敗した: {shown}")
         repo, real = self.repo(), run_git
         with mock.patch.object(repo_module, "run_git", lambda args, *rest, **kwargs: Done(128, b"", said.encode()) if "ls-remote" in args else real(args, *rest, **kwargs)):
             self.assertEqual(repo.sync(), "git@github.com: Permission denied (publickey).")
+
+    def test_a_silent_failure_says_where_to_look(self) -> None:
+        """ディスクがいっぱいだと、git は理由の文も書けない。通信や権限のせいに見せたり、理由を空にしたりしない。"""
+        repo, real = self.repo(), run_git
+        hint = "理由の文が無い(終了コード -25)。この PC の空き容量とメモリを確かめる"
+
+        def silent(*names: str):
+            def run(args, *rest, check=True, **kwargs):
+                args = tuple(args)
+                if not set(names) & set(args):
+                    return real(args, *rest, check=check, **kwargs)
+                if check:
+                    raise GitError(args, -25, "")
+                return Done(-25, b"", b"")
+            return mock.patch.object(repo_module, "run_git", run)
+        with silent("ls-remote"):
+            self.assertEqual(repo.sync(), hint)
+        there = self.world.rules({"policy.md": "x\n"})
+        for name in ("fetch", "update-ref"):
+            with self.subTest(name), silent(name), repo.lock():
+                self.assertEqual(repo._sync_rules(there), f"`rules` ブランチを取り込めない: {hint}")
+        tree = self.put(repo, {"wiki/a.md": "a"})
+        with silent("push"):
+            self.assertEqual(repo.push(tree.commit), hint)
+        with silent("fetch", "ls-remote"), repo.lock():
+            self.assertEqual(repo._fetch(repo.last()), hint)
 
     def test_an_unreachable_remote_gives_a_reason(self) -> None:
         repo = self.repo()

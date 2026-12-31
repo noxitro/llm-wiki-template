@@ -1029,6 +1029,15 @@ class PurgeWaitingTest(PurgeCase):
         self.assertEqual(len(a.outbox()), 1)
         self.assertNotIn("消したい文", git("log", "-p", "--all", cwd=self.world.remote))
 
+    def test_a_clock_that_steps_back_does_not_hide_a_draft(self) -> None:
+        """時計が戻っても、書いたばかりの下書きを「無い」とみなして、黙っていたり、wiki を外すときに消したりしない。"""
+        a, real = self.world.pc("alice"), time.time
+        reply = self.assertState(a.save(evidence(), page()), "review")
+        with mock.patch("time.time", lambda: real() - 30):
+            self.assertIn(f"下書き {reply.id}(common/build/foo)にもある", a.admin("purge", "common/build/foo", "--yes"))
+            self.assertIn("書きかけの下書きが 1 件ある", a.admin("remove-wiki", "--wiki", self.world.url, "--yes"))
+        self.assertTrue((a.repo.dir / "drafts" / f"{reply.id}.json").exists())
+
     def test_nothing_is_claimed_while_the_copy_cannot_be_read(self) -> None:
         """写しが壊れて、つながらない。公開済みのページを「無い」「どこにも公開していない」と答えない。"""
         a = self.world.pc("alice", submit="manual")

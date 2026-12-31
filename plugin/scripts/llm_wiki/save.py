@@ -21,7 +21,7 @@ from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CON
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, not_passed, parse, place_for
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
+from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, explained, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
                       refused_hint, settle, why_returned, withdraw)
 from .repo import Busy, GitError, Repo, Tree, Unreadable, is_page
 from .search import similar, used_tags
@@ -165,7 +165,7 @@ def waiting_drafts(repo: Repo, older_than: float = 0) -> list[dict]:
             data = read_json(path)
         except WikiError:
             continue
-        if isinstance(data, dict) and time.time() - float(data.get("updated") or 0) >= older_than:
+        if isinstance(data, dict) and (not older_than or time.time() - float(data.get("updated") or 0) >= older_than):  # 時計が戻ると、書いたばかりのものが「先の日時」になる
             out.append(data)
     return out
 
@@ -521,7 +521,7 @@ class Builder:
 
 # 候補に添える、迷った所の長さ
 UNSURE_MAX = 500
-CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。"
+CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。質問は、その画面だけを読めば答えられるように書く。"
 LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
 UNEXPLAINED = "今あるページの文章を直すなら、`page` の項目に `why: <分かったことと、どう直したかを 1 行で>` を足す(履歴に残る。本文は送り直さなくてよい)"
@@ -768,7 +768,7 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
         only = "" if unsure or any(s.kind not in ("close", "evidence") for s in draft.sections) else f"(ほかに無ければ、`discard {draft.id}`)"
         return Reply("ask", [
             f"「使わない」にするページは、人に選んでもらう。{CHOOSE}",
-            "質問: 「次のページを「使わない」にしてよいですか?」選択肢は「使わない」と「そのまま残す」。題名と理由を添える(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える):",
+            "質問の文: 「下記のページを「使わない」にしてよいですか?」その下に、行を分けて、題名と理由を書く。選択肢は「使わない」と「そのまま残す」(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える):",
             *(f"- {short(op['path'])}: {one_line(titles[op['path']])} — {op['why']}" for op in closing), "", *doubt,
             f"- 「使わない」が選ばれたら: `save --id {draft.id} --answered`(迷った所の答えで直す区切りがあれば、一緒に渡す)",
             f"- 「そのまま残す」なら: `remove close <パス>` を、`save --id {draft.id} --answered` で渡す{only}",
@@ -778,10 +778,10 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
             f"書くことは決まっているので、「書きますか?」とは聞かない。迷った所だけを、{CHOOSE}", "", *doubt,
             f"- 答えをもらったら: 答えに合わせて直した区切りを、`save --id {draft.id} --answered` で渡す(直す所が無ければ、何も渡さずに動かす)",
             f"- 要らないと言われたら: `discard {draft.id}`", cannot, how, *_written(draft)], draft)
-    one = len(new) == 1
     return Reply("ask", [
         f"この新しいページは、人に選んでもらってから書く。{CHOOSE}",
-        f"質問: 「{'この知見' if one else 'これらの知見'}を wiki に新しく書きますか?」" + ("選択肢は「書く」と「書かない」。題名と説明を添える:" if one else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢の数に上限があれば、質問を分ける):"),
+        "質問の文: 「下記の知見を wiki に新しく書きますか?」" + ("その下に、行を分けて、題名と説明を書く。選択肢は「書く」と「書かない」。" if len(new) == 1 else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢に説明を付けられないツールなら、質問の文の下に、題名と説明を並べる。選択肢の数に上限があれば、質問を分ける)。"),
+        "題名と説明は、次の文のまま出す。言い換えたり縮めたりせず、「〜を書く」のような中身の予告にも替えない:",
         *(f"- {short(op['path'])}: {op['fields']['title']} — {op['fields']['description']}" for op in new), "", *doubt,
         "- 中身に迷う所があれば(決まりの「迷ったとき」)、別の質問として一緒に聞く。答えで変わる所は、下の `--pick` のコマンドに、直した区切りを付けて渡す(パスが変わるなら、新しいパスを選ぶ)",
         f"- 選ばれたら: `save --id {draft.id} --pick <選ばれたパス> ...`(選ばれなかった分は取り消される)",
@@ -861,7 +861,7 @@ def _try(session: Session, view: Tree, change: dict) -> tuple[Tree, Outcome, dic
             raise
         trial, outcome, problems = build(*args, lost=lost, loose=True)
     for op in change["ops"]:  # 文章が変わるかは、当ててみて分かる(タグや日数だけ・切れたリンクだけの直しには、要らない)
-        if op["op"] == "page" and op["base"] is not None and op["path"] in outcome.rewritten and not op["why"]:
+        if explained(op, outcome) and not op["why"]:
             problems.setdefault(op["path"], []).append(Finding(ERROR, short(op["path"]), UNEXPLAINED))
     return trial, outcome, problems
 
@@ -1180,7 +1180,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             out += ["前の文章からの違い:", "", fence("違い", "\n".join([*fields, *diff]) or "(文章は変わらない)"), ""]
             if fields:
                 out += ["項目が変わっている。本文が同じでも、前からある根拠を読んで、新しい項目(とくに説明と確度)が言えるかを見る。", ""]
-        if op["why"]:
+        if explained(op, outcome):
             out += ["直した理由(履歴に残り、公開した後は直せない):", "", fence("直した理由", op["why"]), ""]
         beside(op["path"], doc, rivals)
     for op in change["ops"]:

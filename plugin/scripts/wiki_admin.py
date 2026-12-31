@@ -304,11 +304,11 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         return _own(args, repo, tree, person)
     if args.command == "add-scope":
         if not args.yes and not manage.scope_there(repo, tree, args.name):
-            return "\n".join([f"{url} に scope `{args.name}`({' '.join(args.description.split())})を足す。この名前は、wiki を読める人全員に見える。", "", DRY])
+            return "\n".join([f"{url} に scope `{args.name}`({manage.scope_about(person, args.description)})を足す。この名前は、wiki を読める人全員に見える。", "", DRY])
         return f"wiki: {url}\n{manage.add_scope(repo, tree, person, notes, args.name, args.description)}"
     if args.command in ("close-scope", "open-scope"):
         why = one_line(args.why).strip() if args.command == "close-scope" else None
-        if args.yes or (there := manage.mark_there(tree, args.name, why)):
+        if args.yes or (there := manage.mark_there(tree, person, args.name, why)):
             return f"wiki: {url}\n{manage.mark_scope(repo, tree, person, notes, args.name, why) if args.yes else there}"
         count = sum(1 for p in tree.pages() if p.split("/")[1] == args.name)
         return "\n".join([f"{url} の scope `{args.name}` を、使わないことにする(理由: {why})。この scope の {count} ページが、検索・似たページ・見直しに出なくなり、新しいページを置けなくなる。ページは書き換えないので、`open-scope` で元に戻る。理由は、wiki を読める人全員に見える。" if why is not None
@@ -321,7 +321,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
     tree = tree if is_evidence(path) else main
     guides, linking = ([], []) if is_evidence(path) else _pointing(tree, path)
     beside = _left_beside(tree, [path, *guides])
-    kept = "\n".join([*([beside] if beside else []), "公開済みなので、履歴には残る。鍵が入っていたなら、その鍵を無効にする。履歴からも消すには、リポジトリの管理者が履歴を書き直す(題名・説明・直した理由は、コミットの文にも入っている)。"])
+    kept = "\n".join([*([beside] if beside else []), "公開済みなので、履歴には残る。鍵が入っていたなら、その鍵を無効にする。履歴からも消すには、リポジトリの管理者が履歴を書き直す(題名・説明・理由・質問は、コミットの文にも入っている)。"])
     if not args.yes:
         what = "中身を消す(ファイルは残し、消したことだけを書く)" if is_evidence(path) else "ファイルを消す"
         return "\n".join([f"wiki: {url}", f"{visible(path)}: {what}", *([f"このページへの案内だけのページも、一緒に消す: {', '.join(map(short, guides))}"] if guides else []),
