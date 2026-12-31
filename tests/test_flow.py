@@ -97,19 +97,20 @@ class WriteTest(WikiTest):
         self.assertState(a.approve(a.save(page(body=None, tags="msvc"), draft=reply.id)), "published")
         self.assertIn("タグが無い", self.assertState(a.save(page(base=a.base(name), body=None, tags="")), "errors"))
 
-    def test_a_page_that_never_had_a_tag(self) -> None:
-        """前からタグの無いページは、警告だけ。ほかの直しも、移すのも、止めない。"""
+    def test_a_page_whose_tags_were_taken_off(self) -> None:
+        """道具を通さずにタグを外したページは、点検がエラーで知らせる。確かめた記録は足せるが、文章を直すか移すなら、タグも付ける。"""
         a, b, name = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo"
         a.write(evidence(), page())
         self.world.seed({f"wiki/{name}.md": self.world.read(name).replace('tags: ["msvc"]\n', "")})
-        lint = a.wiki("lint")
-        self.assertRegex(lint, r"WARN .*タグが無い")
-        self.assertIn("エラー 0 件 / 警告 1 件", lint)
+        self.assertRegex(a.wiki("lint"), r"ERROR .*タグが無い")
         self.assertState(b.verify(name), "published")
-        a.write(page(base=a.base(name), body=None, description="直した説明。"))
-        self.assertState(a.save(section("move", name, base=a.base(name), to="common/foo")), "published")
-        self.assertIsNone(self.world.doc("common/foo").get("tags"))
-        self.assertState(a.save(page("common/foo", base=a.base("common/foo"), body=None, tags="msvc")), "published")
+        for sections in ([page(base=a.base(name), body=None, description="直した説明。")], [section("move", name, base=a.base(name), to="common/foo")]):
+            reply = self.assertState(a.save(*sections), "errors")
+            self.assertIn("タグが無い", reply)
+            a.wiki("discard", reply.id)
+        self.assertState(a.save(section("move", name, base=a.base(name), to="common/foo"), page("common/foo", base=a.base(name), body=None, tags="msvc")), "published")
+        self.assertEqual(self.world.doc("common/foo").get("tags"), ["msvc"])
+        self.assertIn("エラー 0 件", a.wiki("lint"))
 
     def test_saving_the_same_thing_makes_no_commit(self) -> None:
         a = self.world.pc("alice")
@@ -373,7 +374,7 @@ class GateTest(WikiTest):
         self.world.seed({"wiki/common/build/foo.md": broken})
         self.assertIn("先に page で", self.assertState(a.save(section("seen", "common/build/foo", base=a.base("common/build/foo")), args=("--maintain",)), "errors"))
         self.assertEqual(self.world.read("common/build/foo"), broken)
-        a.write(evidence(), page(base=a.base("common/build/foo"), type="Finding", title="foo のリンク", description="説明", confidence="○"))
+        a.write(evidence(), page(base=a.base("common/build/foo"), type="Finding", title="foo のリンク", description="説明", tags="msvc", confidence="○"))
         self.assertIn("エラー 0 件", a.wiki("lint"))
 
     def test_changed_items_are_shown_to_the_reviewer(self) -> None:

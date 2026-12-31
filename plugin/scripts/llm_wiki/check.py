@@ -26,7 +26,6 @@ BAD_STATUS = f"status は {' / '.join(STATUSES)} のどれか"
 BAD_LIMIT = "stale_after を日時として読めない"
 BAD_SOURCE = "sources の resource は `/raw/<年>/<月>/<日>/<名前>.md` の形で書く"
 BAD_REFERENCE = "[表示][名前] の形のリンクがある"
-NO_TAGS = "タグが無い(1 個以上付ける。置くフォルダと同じ名前は、数に入らない)"
 
 
 class Finding(NamedTuple):
@@ -377,7 +376,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     kind = text_of(doc.get("type"))
     if not kind:
         return [*aside, Finding(WARN, where, "type が無いので、ページとして扱わない(検索にも画面にも出ない)")]
-    if kind not in config["types"] and text_of(doc.get("status")) != "deprecated":  # 移した後の案内だけのページは、種類が使われなくなっても残る
+    if kind not in config["types"] and text_of(doc.get("status")) != "deprecated":  # 廃止のページは、もう直さない。ほかの道具が付けた種類のままでよい
         error(f"type「{kind}」は一覧に無い(使えるのは {' / '.join(config['types'])})")
 
     title, description = text_of(doc.get("title")), text_of(doc.get("description"))
@@ -394,7 +393,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
         if not SLUG_RE.match(tag):
             error(f"タグ「{tag}」に使えるのは、英小文字・数字・ハイフンだけ")
     if len(tags) > config["max_tags"]:
-        out.append(Finding(WARN if published else ERROR, where, f"タグが多すぎる({config['max_tags']} 個まで)"))
+        error(f"タグが多すぎる({config['max_tags']} 個まで)")
     if len(strings_of(doc.get(X_KEYWORDS))) > config["max_keywords"]:
         error(f"keywords が多すぎる({config['max_keywords']} 個まで)")
     # keywords だけの直しは、審査を通らない。文章を入れる場所にしない
@@ -416,7 +415,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
         return out
 
     if not tags:
-        out.append(Finding(WARN if published else ERROR, where, NO_TAGS))
+        error("タグが無い(1 個以上付ける。置くフォルダと同じ名前は、数に入らない)")
     if text_of(doc.get(X_CONFIDENCE)) not in CONFIDENCES:
         error(f"確度({X_CONFIDENCE})は {' か '.join(CONFIDENCES)}")
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", text_of(doc.get(X_CREATED))):
@@ -424,7 +423,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
     valid = doc.get(X_VALID_DAYS)
     days = isinstance(valid, int) and not isinstance(valid, bool) and valid >= 1
     if valid is not None and not (days and valid <= config["valid_days"]):
-        # 設定の上限を後から下げただけなら、読むときに小さい方を使うので、ページは直さなくてよい
+        # 大きすぎるだけなら、読むときに上限の方を使うので、公開したページは直さなくてよい
         out.append(Finding(WARN if published and days else ERROR, where, f"valid_days は 1〜{config['valid_days']} の数字で書く"))
     when = text_of(doc.get(X_RECHECK_WHEN))
     if "\n" in when or len(when) > RECHECK_MAX:

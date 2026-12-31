@@ -17,9 +17,9 @@ from typing import Callable, ContextManager, Iterable
 
 from . import custom, pages
 from .apply import TEXT_OPS, Applier, Outcome, load, maintains, text_mark
-from .check import BAD_LIMIT, BAD_REFERENCE, BAD_SOURCE, BAD_STATUS, ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, check_text, errors
+from .check import BAD_LIMIT, BAD_REFERENCE, BAD_SOURCE, BAD_STATUS, ERROR, IN_FUTURE, Finding, check_evidence, check_page, check_text, errors
 from .common import CLOCK_SKEW, HOME_PAGE, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
-from .frontmatter import Doc, strings_of, text_of
+from .frontmatter import Doc, text_of
 from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
@@ -250,8 +250,6 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
             if old and old.fields:  # 書き戻すときに、根拠の場所の書き方をそろえる。それだけの違いで、前からの誤りを、新しい誤りとみなさない
                 forms.append(pages.root_sources(Doc.parse(was), home).render())
             known = {f.message for form in forms for f in errors(check_page(home, form, before.__contains__, config, now)) if home == path or any(m in f.message for m in LEFT_BY_MOVE)} if path not in outcome.rewritten else set()
-            if old is not None and not strings_of(old.get("tags")):  # 前からタグの無いページは、何をするときも、それだけでは止めない
-                known.add(NO_TAGS)
             # 知らない status のページでは、status を直して初めて点検に出る
             if path not in outcome.rewritten and new and limit is not None and limit == new.get("stale_after"):
                 known.add(BAD_LIMIT)
