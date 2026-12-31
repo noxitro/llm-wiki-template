@@ -70,20 +70,27 @@ class FolderTest(WikiTest):
         """Windows では、許可を絞らない(管理者として動かした回が作ると、ふだんの回が入れない)。ほかでは、本人だけが入れる。"""
         def icacls(path: Path, *args: str) -> bytes:
             return subprocess.run(["icacls", str(path), *args], capture_output=True, check=True).stdout
+
+        def check(made: Path) -> None:
+            if os.name == "nt":  # 親に足した許可が付いているかで見る(引き継いだ印の `(I)` は、Windows Server 2025 では付かないことがある)
+                self.assertIn(b"(RX)", icacls(made))
+            else:
+                self.assertEqual(made.stat().st_mode & 0o777, 0o700)
         pc = self.world.pc("alice")
         pc.work, top = "one", pc.home / ".llm-wiki"
         top.mkdir()
         if os.name == "nt":
             icacls(top, "/grant", "*S-1-5-11:(OI)(CI)(RX)")
-        pc.guide("ingest")  # 下書きを置く所と、wiki の写し
-        with swapped(LLM_WIKI_HOME=str(pc.home)), mock.patch.object(process, "_spawn", side_effect=WikiError("起動はしない")):
-            self.assertRaises(WikiError, process.ensure)  # 閲覧の画面
-        for made in (pc.home / draft.INBOX, top / "browse", pc.repo.git_dir):
+        pc.guide("ingest")
+        for made in (pc.home / draft.INBOX, pc.repo.git_dir if os.name == "nt" else pc.repo.dir):  # 下書きを置く所と、wiki の写し(ほかでは、その外側のフォルダで守る)
             with self.subTest(made=made.name):
-                if os.name == "nt":  # 親に足した許可が付いているかで見る(引き継いだ印の `(I)` は、Windows Server 2025 では付かないことがある)
-                    self.assertIn(b"(RX)", icacls(made))
-                elif made != pc.repo.git_dir:  # 写しの中は、git が決める
-                    self.assertEqual(made.stat().st_mode & 0o777, 0o700)
+                check(made)
+        with mock.patch.object(process, "elsewhere", return_value=""), mock.patch.object(process, "_spawn", side_effect=WikiError("起動はしない")):
+            for command in (("browse", "--no-open"), ("settings", "--no-open"), ("settings", "--panel")):  # 閲覧の画面と、設定の画面
+                with self.subTest(command=command):
+                    shutil.rmtree(top / "browse", ignore_errors=True)
+                    self.assertIn("起動はしない", pc.wiki(*command))
+                    check(top / "browse")
 
 
 class RepoTest(WikiTest):

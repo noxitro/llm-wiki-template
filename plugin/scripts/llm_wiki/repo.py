@@ -314,7 +314,7 @@ def _unlock(fd: int) -> None:
 @contextmanager
 def file_lock(path: Path, timeout: float) -> Iterator[None]:
     """OS のファイルロック。持っているプロセスが落ちれば、OS が外す。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=PRIVATE, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     deadline = time.monotonic() + timeout
     try:
