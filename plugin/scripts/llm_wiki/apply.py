@@ -15,7 +15,7 @@ from typing import Iterable
 
 from . import pages
 from .check import QUESTION_MAX, Refusal, merge_problem
-from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, FORMAT, HIDDEN_RE, HOME_PAGE, INDEX, X, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_READ,
+from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, HOME_PAGE, INDEX, X, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_READ,
                      X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, one_line, parse_time, resource_of, scope_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, Unreadable, run_git
@@ -653,7 +653,6 @@ class Applier:
             doc.body = doc.body.rstrip("\n") + f"\n* [{name}]({name}/) - {op['description']}\n"
         self.tree.write(index, doc.render())
         self.outcome.touched += [op["path"], index]
-        self._renumber()
 
     def _shut(self, op: dict) -> None:
         """scope を閉じる(why が空なら、開け直す)。wiki/index.md の行に印を付けるだけで、ページは書き換えない。"""
@@ -667,19 +666,8 @@ class Applier:
         doc.body = pages.mark_scope(doc.body, name, {"closed_at": format_time(self.saved_at), "closed_user": self.change["user"], "closed_why": why} if why else None)
         self.tree.write(HOME_PAGE, doc.render())
         self.outcome.touched.append(HOME_PAGE)
-        self._renumber()
 
     _unshut = _shut
-
-    def _renumber(self) -> None:
-        """管理の操作のついでに、ページの形の番号を今の版に上げる(古い版が、今の決まりを知らずに書かないように)。"""
-        index = f"{BUNDLE}/{INDEX}"
-        doc = load(self.tree, index)
-        if doc is not None and isinstance(doc.get(X_FORMAT), int) and doc.get(X_FORMAT) < FORMAT:
-            doc.set(X_FORMAT, FORMAT)
-            self.tree.write(index, doc.render())
-            self.outcome.touched.append(index)
-            self.outcome.notes.append(f"ページの形の番号を {FORMAT} に上げた。古い版のプラグインからは、更新するまで書けなくなる(読むのは続けられる)")
 
     def _init(self, op: dict) -> None:
         for path, text in op["files"].items():

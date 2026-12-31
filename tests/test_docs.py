@@ -14,7 +14,7 @@ from helpers import PLUGIN, ROOT
 import wiki
 import wiki_admin
 from llm_wiki import check, common, draft, report, save, setup
-from llm_wiki.common import FORMAT, load_config
+from llm_wiki.common import load_config
 from llm_wiki.draft import parse
 from llm_wiki.frontmatter import Doc
 from llm_wiki.output import FENCE_NOTE
@@ -177,9 +177,8 @@ class PackageTest(unittest.TestCase):
                     elif name == "FSTRING_END":
                         quotes.pop()
 
-    def test_the_first_contents_have_the_current_format(self) -> None:
-        index = Doc.parse(read(PLUGIN / "page-repo" / "wiki" / "index.md"))
-        self.assertEqual((index.get(common.X_FORMAT), index.get("okf_version")), (FORMAT, "0.3"))
+    def test_the_first_contents_say_which_okf(self) -> None:
+        self.assertEqual(Doc.parse(read(PLUGIN / "page-repo" / "wiki" / "index.md")).get("okf_version"), "0.3")
 
     def test_every_setting_is_used_and_explained(self) -> None:
         code = "".join(read(p) for p in (PLUGIN / "scripts").rglob("*.py"))

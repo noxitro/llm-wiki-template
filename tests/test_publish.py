@@ -1068,18 +1068,6 @@ class ResendTest(PublishCase):
         self.offline(False)
         self.assertState(b.approve(b.save_again(reply.id)), "published")
 
-    def test_an_old_plugin_does_not_send(self) -> None:
-        a = self.world.pc("alice")
-        reply = a.save(evidence(), page())
-        self.offline(True)
-        self.assertState(a.approve(reply), "pending")
-        self.offline(False)
-        self.retry_now(a)
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("x-llm-wiki-format: 2", "x-llm-wiki-format: 99")})
-        self.assertIn("プラグインが古い", a.wiki("search", "x"))
-        self.assertNotIn("wiki/common/build/foo.md", self.world.files())
-        self.assertEqual(len(a.outbox()), 1)
-
 
 class LayerTest(PublishCase):
     """まだ公開していない書き込みが重なった文章を読んで、書いたとき。"""

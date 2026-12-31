@@ -10,7 +10,7 @@ from typing import Callable, Collection, Iterable, Iterator, NamedTuple
 
 from . import pages
 from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, NOT_READ, POLICY_DIR, RAW, SLUG_RE, STATUSES, WIKI_CONFIG, WINDOWS_RESERVED,
-                     X, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_RECHECK_WHEN, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
+                     X, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_RECHECK_WHEN, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
                      one_line, parse_time, path_of_resource, scope_of, short, some_of, visible)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, text_of
 
@@ -652,8 +652,6 @@ def check_index(text: str | None) -> list[Finding]:
     out = []
     if not text_of(doc.get("okf_version")):
         out.append(Finding(WARN, where, "okf_version が無い"))
-    if not isinstance(doc.get(X_FORMAT), int):
-        out.append(Finding(ERROR, where, f"{X_FORMAT}(ページの形の番号)が無い"))
     marked, closed = [line for line in doc.body.split("\n") if pages.SHUT in line], pages.closed_scopes(doc.body)
     if len(marked) != len(closed):  # 手で直すと、閉じたつもりで閉じていないことがある
         out.append(Finding(WARN, where, f"scope の「使わない」の印を読めない行がある(common には付けられない)。付け直すには、wiki_admin.py の close-scope を使う: {one_line(marked[0])[:80]}"))

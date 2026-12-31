@@ -20,10 +20,10 @@ from typing import Iterable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from llm_wiki import custom, launcher, manage, pages, settings, setup  # noqa: E402
-from llm_wiki.common import BUNDLE, COMMON, CONFIRM_BY, FORMAT, INDEX, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, is_evidence, load_config, now, one_line, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
+from llm_wiki.common import BUNDLE, COMMON, CONFIRM_BY, INDEX, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, is_evidence, load_config, now, one_line, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
 from llm_wiki.frontmatter import Doc, YamlError, text_of  # noqa: E402
 from llm_wiki.output import emit, fence, setup_streams  # noqa: E402
-from llm_wiki.publish import NOT_FETCHED, OUTDATED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, read_view, refresh, settle, sources_of, switched, why_returned, wiki_format, withdraw  # noqa: E402
+from llm_wiki.publish import NOT_FETCHED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, read_view, refresh, settle, sources_of, switched, why_returned, withdraw  # noqa: E402
 from llm_wiki.repo import RULES_BRANCH, Busy, Repo, Tree, check_url, open_to_all, run_git, ssh_env, wiki_key  # noqa: E402
 from llm_wiki.save import drafts_with  # noqa: E402
 
@@ -104,10 +104,8 @@ def _purge_unpublished(repo: Repo, person: dict, name: str, yes: bool, notes: li
 
 
 def _must_read(main: Tree) -> None:
-    """消すのに要るものを、先に全部読む。読めないか、この版では消せないなら、まだ何も変えないうちに止まる。"""
+    """消すのに要るものを、先に全部読む。読めなければ、まだ何も変えないうちに止まる。"""
     main.read_all([*main.pages(), f"{BUNDLE}/{INDEX}"], UNSEEN)
-    if wiki_format(main) > FORMAT:
-        raise WikiError(OUTDATED, state="outdated")
 
 
 def _pointing(tree: Tree, target: str) -> tuple[list[str], list[str]]:

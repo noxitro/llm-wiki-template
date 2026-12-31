@@ -18,8 +18,8 @@ from typing import Callable, ContextManager, Iterable
 from . import custom, pages
 from .apply import TEXT_OPS, Applier, Outcome, load, maintains, text_mark
 from .check import BAD_LIMIT, BAD_REFERENCE, BAD_SOURCE, BAD_STATUS, ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, check_text, errors
-from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
-from .frontmatter import Doc, YamlError, strings_of, text_of
+from .common import CLOCK_SKEW, HOME_PAGE, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
+from .frontmatter import Doc, strings_of, text_of
 from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
@@ -35,24 +35,13 @@ UNREVIEWED = "Wiki-Unreviewed"
 # show が出す番号。公開済みの文章なら git の番号だけ、未公開の書き込みが重なっていれば `u<番号>+<重なっている変更>…`
 _CHANGE_ID = r"[0-9]{14}-[0-9a-z]{8,12}"
 _BASE_RE = re.compile(r"^(u?)([0-9a-f]{40}(?:[0-9a-f]{24})?)((?:\+" + _CHANGE_ID + ")*)$")
-OUTDATED = "プラグインが古いので、この wiki には書けない。人に、プラグインの更新を頼む"
 EMPTY = "wiki がまだ空。先に、人が wiki-manage スキルで最初の中身を作る"
 NOT_FETCHED = "この PC には、wiki の中身をまだ取り込めていない(空なのかどうかは分からない)。つながるときに、もう一度動かす"
 
 
 def not_started(tree: Tree) -> bool:
     """最初の中身が、まだ入っていない。GitHub の画面で README だけを付けて作った所も。"""
-    return f"{BUNDLE}/{INDEX}" not in tree and not tree.pages()
-
-
-def wiki_format(tree: Tree) -> int:
-    """wiki のページの形の番号。取り寄せられなければ Unreadable(今の形だとみなすと、新しい形の wiki に、古い版から書いてしまう)。"""
-    index = f"{BUNDLE}/{INDEX}"
-    try:
-        value = Doc.parse(tree.read_all([index], "ページの形の番号を確かめられない。").get(index, "")).get(X_FORMAT)
-    except YamlError:
-        value = None
-    return value if isinstance(value, int) else FORMAT
+    return HOME_PAGE not in tree and not tree.pages()
 
 
 def _removes(change: dict) -> bool:
@@ -510,13 +499,10 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
             break
         tree, made, moved = Tree(repo, tip), [], False
         try:
-            outdated = wiki_format(tree) > FORMAT
+            tree.read_all([HOME_PAGE], "使わないことにした scope を確かめられない。")  # 読めないまま当てると、閉じていないものとみなして書いてしまう
             config = custom.config_in(custom.read(repo), config)  # 取り込むたびに、決まりも新しくなっていることがある
         except Unreadable as e:
             result.pending = str(e)
-            break
-        if outdated:
-            result.pending = OUTDATED
             break
         if not_started(tree):  # 空で作り直されたリポジトリに、残っていた書き込みを、最初の中身より先に入れない
             batch = [c for c in batch if c["ops"][0]["op"] == "init"]

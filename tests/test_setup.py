@@ -12,7 +12,7 @@ from unittest import mock
 from helpers import MARK, Reply, WikiTest, World, evidence, git, page, repo_module, section, swapped
 from llm_wiki import manage, report, setup
 from llm_wiki.browse import wikis
-from llm_wiki.common import FORMAT, WikiError
+from llm_wiki.common import WikiError
 from llm_wiki.repo import GitError, Repo
 from test_browse_wiki import raw
 from test_check import FAKE_KEY
@@ -47,9 +47,6 @@ class EmptyTest(WikiTest):
         self.assertIn("公開した", a.admin("add-scope", "render", "--description", "描画", "--yes"))
         self.assertEqual(a.admin("scopes").split(), ["wiki:", self.world.url, "common", "render"])
         self.assertIn("render", self.world.read("wiki/index.md"))
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace(f"x-llm-wiki-format: {FORMAT}", "x-llm-wiki-format: 1")})
-        a.admin("add-scope", "net", "--description", "通信", "--yes")
-        self.assertIn(f"x-llm-wiki-format: {FORMAT}", self.world.read("wiki/index.md"), "中身を足すと、ページの形の番号も今のものになる")
         self.assertIn("まだ何も変えていない", a.admin("setup-project", "--scope", "render"))
         self.assertFalse((a.project / ".llm-wiki.json").exists())
         a.admin("setup-project", "--scope", "render", "--yes")

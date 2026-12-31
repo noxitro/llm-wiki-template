@@ -569,16 +569,6 @@ class ReadOnlyTest(WikiTest):
         self.assertIn("先に setup-user で", a.admin("purge", "common/build/foo", "--wiki", self.world.url, "--yes"))
         self.assertEqual((self.world.commits(), a.outbox()), (before, []))
 
-    def test_an_old_plugin_reads_but_does_not_write(self) -> None:
-        a = self.world.pc("alice")
-        a.write(evidence(), page())
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("format: 2", "format: 3")})
-        a.wiki("history")
-        got = a.wiki("search", "LNK2019")
-        self.assertIn("プラグインが古い", got)
-        self.assertIn("common/build/foo", got)
-        self.assertState(a.save(evidence(), page("common/x", title="x の話")), "outdated")
-
     def test_hidden_characters_stop_a_draft_and_are_shown_as_text(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")
         got = self.assertState(a.save(evidence(body="> build\n\x1b[31merror\x1b[0m LNK2019"), page(title="foo\u202e の話")), "errors")
