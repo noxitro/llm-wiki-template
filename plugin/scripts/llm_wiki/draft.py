@@ -1,4 +1,4 @@
-"""AI が標準入力で渡す下書きを読む。
+"""AI が渡す下書きを読む。置くファイルも、ここで決める。
 
 YAML ではなく、1 行に 1 項目の生の文字で書く(引用符もエスケープも要らない)。
 
@@ -20,10 +20,14 @@ YAML ではなく、1 行に 1 項目の生の文字で書く(引用符もエス
 """
 from __future__ import annotations
 
+import os
 import re
 import secrets
+import time
+from contextlib import suppress
+from pathlib import Path
 
-from .common import SLUG_RE, WikiError, page_path
+from .common import SLUG_RE, WikiError, home, in_claude_code, page_path, patiently
 
 MARK_RE = re.compile(r"^={5}[ \t]+([a-z0-9]{8})[ \t]+draft[ \t]+(\S+)[ \t]*$")
 # new_mark が出す形。見本の合い言葉はだれでも読めるので、わざとこの形から外してある
@@ -46,11 +50,69 @@ REQUIRED = {"evidence": ("title", "kind"), "page": (), "verify": ("base", "evide
 NEW_PAGE_REQUIRED = ("type", "title", "description", "confidence")
 WITH_BODY = ("evidence", "page")
 KIND_LIST = "|".join(KEYS)
+# AI が下書きを置くフォルダ(ホームから)。スキルの allowed-tools は、ここにだけ、確認なしで書かせる
+INBOX = ".llm-wiki/inbox"
+# そこに置かせるファイルの名前(後ろの分は、ハーネスが、書いている途中で止まったときに残すもの)
+PLACED_RE = re.compile(r"wiki-[0-9a-f]{8}\.txt(\.tmp\.[0-9a-f.]+)?")
+# 渡されずに残った下書きを、消すまでの秒数
+LEFT_SECONDS = 86400
 
 
 def new_mark() -> str:
     """下書きの合い言葉。"""
     return secrets.token_hex(4)
+
+
+def place_for(name: str) -> str:
+    """下書きを置くファイル。標準入力で渡すハーネスでは空。name は、初めて渡すときは合い言葉、続きと直しは下書きの番号(not_passed で、渡し忘れが分かる)。
+
+    Claude Code は、標準入力(ヒアドキュメント)の中身によっては(JSON やコードの、波かっこの中の引用符。全角の空白など)、許可してあるコマンドでも断る。ファイルを書くツールなら、写したまま渡せる。
+    Copilot は、標準入力の JSON やコードを断らない。作業フォルダの外に書くと、確認が出る。
+    """
+    if not in_claude_code():
+        return ""
+    box = home() / INBOX
+    try:
+        # Windows では、親と同じ許可のままにする。絞ると、管理者として動かした回が作ったフォルダに、ふだんの回が入れない
+        box.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
+        rows = list(box.iterdir())
+    except OSError:
+        return ""
+    for left in rows:
+        with suppress(OSError):  # ほかのセッションが、先に消すことがある
+            # 人が置いたものは消さない(ほかの所から移したファイルは、置いた直後でも日付が古い)
+            if PLACED_RE.fullmatch(left.name) and time.time() - left.stat().st_mtime > LEFT_SECONDS:
+                left.unlink()
+    return (box / f"wiki-{name}.txt").as_posix()
+
+
+def stamp(file: Path) -> list[int]:
+    """置いたファイルの印。書き直すと、同じ中身でも変わる。中身を読む前に取る(後に取ると、その間に書き直された、まだ読んでいないものの印になる)。"""
+    now = file.stat()
+    return [now.st_mtime_ns, now.st_size]
+
+
+def not_passed(data: dict) -> str:
+    """この下書き(data)の続きか直しが、置いたままで、まだ渡されていなければ、そのファイル。渡した後に残っているものと、要らなくなって空にしたものは、消す。"""
+    file = home() / INBOX / f"wiki-{data['id']}.txt"
+    try:
+        now = stamp(file)
+        if now not in data.get("passed", []) and decode(file.read_bytes()).strip():
+            return file.as_posix()
+    except (OSError, WikiError):  # 在るのに読めないなら、直しが入っているかもしれないので、無いことにしない
+        return file.as_posix() if os.path.exists(file) else ""
+    clear(file, now)
+    return ""
+
+
+def clear(file: Path, was: list[int]) -> None:
+    """受け取った下書きを、置いた所から消す(根拠の写しを残さない。同じものを 2 回受け取ることも無くなる)。受け取ったとき(印が was)から書き直されたものと、INBOX の外に置かれたものは、消さない。"""
+    def remove() -> None:
+        if stamp(file) == was:  # やり直すたびに見る(ほかのプログラムが閉じるのを待つ間に、次の直しが書かれることがある)
+            file.unlink()
+    with suppress(OSError):
+        if os.path.samefile(file.parent, home() / INBOX):
+            patiently(remove)
 
 
 class Section:

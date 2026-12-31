@@ -1502,6 +1502,7 @@ class RefusedTest(PublishCase):
             self.assertState(a.approve(bad), "pending")
             self.assertState(a.approve(good), "published")
         for _ in range(2):
+            self.assertIn("下書きを読めなかった", self.assertState(a.wiki("save", "--id", bad.id, stdin="x"), "errors"))  # 受け取れなかった分は、直したことにならない
             for args in ((), ("--asked",)):  # 頼まれた印を付けても、読むだけなら同じ
                 got = self.assertState(a.wiki("save", "--id", bad.id, *args, stdin=""), "errors")
                 self.assertIn("前に出せなかった理由: サーバーが受け取らなかった", got)
