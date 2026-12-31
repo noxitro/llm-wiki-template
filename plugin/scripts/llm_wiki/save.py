@@ -85,14 +85,12 @@ class Draft:
             session.notes += [*back_notes(back or []), *(n for n in news.waiting(session.repo) if n not in session.notes)]
             if canceled(waiting) and back is not None:
                 raise WikiError(f"{draft_id} は、取り消しを頼まれていたので、公開せずに消した。いま渡したものは受け取っていない。書くなら、`--id` を付けずに、全部を新しく渡す", state="errors")
-            if back is not None and (waiting.get("stop") or {}).get("without"):  # 残りに、消したい中身が写っているかもしれない。渡された分だけを見て、残りを読まないまま公開しない
-                raise WikiError(f"{draft_id} は、下書きに戻した({waiting['stop']['reason']})。いま渡したものは、受け取っていない。`save --id {draft_id}` で中身を読み、直してから、もう一度渡す", state="errors")
             session.reload()
         data = read_json(draft_file(session.repo, draft_id))
         if isinstance(data, dict):
             draft = cls(session, data)
             draft.known = copy.deepcopy(data)
-            if waiting:  # いま戻したところで、断られたのではない
+            if waiting and "unseen" not in data:  # いま戻したところで、断られたのではない
                 draft.settle_debt()
             return draft
         if told := published_as(session.repo, draft_id):
@@ -616,6 +614,11 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     draft = Draft.load(session, draft_id, take_back=take) if draft_id else Draft.new(session, by, maintain)
     only_people(draft.data)
     only_passed(draft.data)
+    unseen = draft.data.pop("unseen", False)
+    if unseen and take:  # 残りを読まないまま、渡された分と一緒に公開しない。中身を読むだけの分と同じに返す
+        session.notes.append(f"{draft_id} は、下書きに戻してある({draft.data['reason']})。いま渡したものは、受け取っていない。この返事に出た区切りを読み、直してから、もう一度渡す")
+        given = take = False
+        parsed = later = None
     if draft.data.get("owed"):
         if not take:  # 取り下げた文章を、直しを受け取らないまま、前の審査や答えで公開しない。中身を読むだけの分と同じに返す
             review, pick, answered = "", None, False
@@ -702,6 +705,9 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     try:
         return _go_on(session, draft, given, reason, review, reviewer, later is not None)
     except (Unreadable, GitError, Busy) as e:  # 渡された分のせいではないので、直した回数に数えない。同じ下書きをもう一度渡すと、2 つになる
+        if unseen:  # 中身を見せていない
+            draft.data["unseen"] = True
+            draft.store("ready")
         again = f"下書きは受け取ってあるので、少し待ってから、{'同じコマンドをもう一度' if review else f'`save --id {draft.id}` だけを'}動かす。"
         if isinstance(e, Busy):
             return Reply("busy", [f"この PC で、ほかの AI が同じ wiki を書いていて、順番が来なかった。{again}"], draft)
@@ -1032,7 +1038,7 @@ def _conflict(draft: Draft, change: dict, outcome: Outcome) -> Reply:
     for section in draft.sections:
         if section.kind == "page" and section.name in paths:
             draft.data.setdefault("clashed", {})[section.name] = section.head.get("base", "")
-    return _again(draft, "conflict", [*lines, *_written(draft, paths)])
+    return _again(draft, "conflict", [*lines, *_written(draft, None if draft.data.get("owed") else paths)])
 
 
 def _similar(session: Session, draft: Draft, change: dict, outcome: Outcome) -> list[str]:

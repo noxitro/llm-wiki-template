@@ -8,7 +8,7 @@ from contextlib import contextmanager, nullcontext
 from unittest import mock
 
 from helpers import MARK, NOW, WikiTest, evidence, git, page, section, swapped
-from llm_wiki import check, news, output, pages, publish, save, search, settings
+from llm_wiki import check, draft, news, output, pages, publish, save, search, settings
 from llm_wiki.browse import find, views
 from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library
@@ -2014,27 +2014,45 @@ class StoppedWayTest(StoppedPageCase):
                 self.assertIn("まだ消し終えていない", self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors"))
                 self.offline(False)
                 told = self.assertState(self.a.save(text, draft=more.id), "errors")
-                self.assertIn(f"{more.id} は、下書きに戻した(wiki/common/b.md を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す)。いま渡したものは、受け取っていない", told)
+                self.assertIn(f"{more.id} は、下書きに戻してある(wiki/common/b.md を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す)。いま渡したものは、受け取っていない", told)
                 self.assertIn(f"{at}: wiki/common/b.md を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す。消し終えたかを、もう一度 `purge common/b` を行って確かめる", told)
                 self.assertState(self.a.save(text, draft=more.id), "conflict")
                 self.a.wiki("discard", more.id)
 
     def test_what_is_left_is_read_before_it_goes_out(self) -> None:
-        """残りが、審査の要らない質問だけでも、消したい中身が写っているかを読ませる前に、直しと一緒に公開しない。"""
-        for way in ("直し", "後で"):
+        """残りが、審査の要らない質問だけでも、消したい中身が写っているかを読ませる前に、渡された分と一緒に公開しない。どの渡し方でも、読ませた後は受け取る。"""
+        for way in ("直し", "後で", "ファイル", "同時", "読めない"):
             with self.subTest(way=way):
                 self.put(common__a=sound("甲の話", "甲。"), common__b=sound("乙の話", "乙。"), common__d=sound("丁の話", "丁。"))
                 a, b, d = (self.a.base(f"common/{n}") for n in "abd")
+                self.a.work = "one" if way == "ファイル" else ""
                 got = self.a.save(page("common/b", title="乙の話", body=f"**要点**: {self.SECRET}。{CITE}", base=b), section("question", "common/a", base=a, text=f"{self.SECRET} のままでよいか"))
                 token = self.a.review(got)
                 with self.cut(reached=False):
                     self.assertState(self.a.approve(got, token), "pending")
-                self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors")
+                if way != "同時":
+                    self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors")
                 self.offline(False)
-                more = section("question", "common/d", base=d, text="残すか")
-                told = self.a.save(more, draft=got.id) if way == "直し" else self.a.wiki("save", "--id", got.id, "--later", "版の範囲", stdin="")
-                self.assertIn("消したい中身が写っていれば、除いてから渡す", self.assertState(told, "errors"))
-                self.assertIn(self.SECRET, self.a.save_again(got.id))
+                more, box = section("question", "common/d", base=d, text="残すか"), self.a.home / draft.INBOX / f"wiki-{got.id}.txt"
+                if way == "後で":
+                    told = self.a.wiki("save", "--id", got.id, "--later", "版の範囲", stdin="")
+                elif way == "ファイル":
+                    box.parent.mkdir(parents=True, exist_ok=True)
+                    box.write_text(f"===== {MARK} draft あ\n{more}\n===== {MARK} end\n", encoding="utf-8")
+                    told = self.a.wiki("save", "--id", got.id, "--file", box.as_posix())
+                elif way == "同時":  # 直しを渡したコマンドが順番を待つ間に、別のセッションの purge が、先に下書きへ戻した
+                    self.a.repo.update_state(retry_after=9e9)
+                    real, before = save.withdraw, [lambda: self.a.admin("purge", "common/b", "--yes")]
+                    with mock.patch.object(save, "withdraw", lambda *args: (before and before.pop()(), real(*args))[1]):
+                        told = self.a.save(more, draft=got.id)
+                elif way == "読めない":  # 中身を出せなかった回は、読ませたことにしない
+                    with mock.patch.object(save, "_go_on", side_effect=GitError(["show"], 1, "読めない")):
+                        self.assertNotIn("のままでよいか", self.assertState(self.a.save(more, draft=got.id), "errors"))
+                    told = self.a.save(more, draft=got.id)
+                else:
+                    told = self.a.save(more, draft=got.id)
+                self.assertRegex(self.assertState(told, "errors"), f"{got.id} は、下書きに戻してある\\(.*消したい中身が写っていれば、除いてから渡す\\)。いま渡したものは、受け取っていない")
+                self.assertEqual((f"{self.SECRET} のままでよいか" in told, box.exists()), (True, False))
                 self.assertState(self.a.save(f"===== {MARK} remove question common/a", more, draft=got.id), "published")
                 self.assertEqual((self.SECRET in git("log", "-p", "main", cwd=self.world.remote), self.asked("common/d")), (False, "残すか"))
 

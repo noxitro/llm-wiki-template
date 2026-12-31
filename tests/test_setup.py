@@ -1176,6 +1176,7 @@ class PurgeWaitingTest(PurgeCase):
         self.assertIn("下書きに戻す", m.admin("purge", "common/old"))
         self.assertIn(f"{reply.id}(common/old, common/keep)は、下書きに戻した", m.admin("purge", "common/old", "--yes"))
         self.assertNotIn("wiki/common/old.md", self.world.files())
+        self.assertIn("残す事実", m.save_again(reply.id))
         self.assertState(m.approve(m.save(f"===== {MARK} remove page common/old", draft=reply.id)), "queued")
         self.assertState(m.wiki("submit"), "published")
         self.assertIn("残す事実", self.world.read("common/keep"))

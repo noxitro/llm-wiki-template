@@ -124,7 +124,8 @@ def forget_draft(repo: Repo, change: dict) -> None:
 def give_back(repo: Repo, change: dict, state: str, reason: str, owed: bool = False, without: Iterable[str] = ()) -> None:
     """出せなかった書き込みを、直して渡し直せるように、下書きに戻す。
 
-    owed は、頼まれて取り下げた文章。直しを渡されるまで、どこへも進めない(save.receive)。without は、消すページ。その区切りは戻さない。
+    owed は、頼まれて取り下げた文章。直しを渡されるまで、どこへも進めない(save.receive)。without は、消すページ。その区切りは戻さず、残りも、
+    消したい中身が写っているかもしれないので、一度読ませるまで(unseen)、直しを受け取らない。
     """
     draft = change.get("draft")
     if draft:
@@ -134,7 +135,7 @@ def give_back(repo: Repo, change: dict, state: str, reason: str, owed: bool = Fa
         # updated が 0 なら、次に探すか書いた人に、すぐ知らせる
         with drafts_lock(repo):
             # 審査に戻すなら、前の審査は使わない(同じ中身に見えても、次の審査を 1 回と数え、max_reviews で必ず止まるように)
-            write_json(draft_file(repo, draft["id"]), {**draft, **({"review": {}} if owed or state == "review" else {}), **({"owed": True} if owed else {}),
+            write_json(draft_file(repo, draft["id"]), {**draft, **({"review": {}} if owed or state == "review" else {}), **({"owed": True} if owed else {}), **({"unseen": True} if without else {}),
                                                        "tries": 0, "state": state, "reason": one_line(reason), "clashed": clashed, "updated": 0})
 
 
