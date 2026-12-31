@@ -88,12 +88,12 @@ def place_for(name: str) -> str:
 
 
 def seal(text: str) -> str:
-    """渡された下書きの、中身の印。"""
-    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+    """下書きの中身の印。前後の空白と改行は、渡し方で変わるので、見分けない。"""
+    return hashlib.sha256(text.strip().encode()).hexdigest()
 
 
 def not_passed(data: dict) -> str:
-    """この下書き(data)の続きか直しが、置いたままで、まだ渡されていなければ、そのファイル。受け取った後に消せなかったものと、要らなくなって空にしたものは、消す。"""
+    """この下書き(data)の続きか直しが、置いたままで、まだ渡されていなければ、そのファイル。前に受け取った分が残っているものと、要らなくなって空にしたものは、消す。"""
     file = home() / INBOX / f"wiki-{data['id']}.txt"
     try:
         text = decode(file.read_bytes())
@@ -101,16 +101,16 @@ def not_passed(data: dict) -> str:
         return ""
     except (OSError, WikiError):  # 直しが入っているかもしれないので、無いことにしない
         return file.as_posix()
-    if text.strip() and seal(text) != data.get("passed"):
+    if text.strip() and seal(text) not in data.get("passed", []):
         return file.as_posix()
-    clear(file)
+    clear(file, text)
     return ""
 
 
-def clear(file: Path) -> None:
-    """受け取った下書きを、置いた所から消す(根拠の写しを残さない。同じものを 2 回受け取ることも無くなる)。INBOX の外に置かれたものは、消さない。"""
-    with suppress(OSError):
-        if os.path.samefile(file.parent, home() / INBOX):
+def clear(file: Path, text: str) -> None:
+    """受け取った下書き(text)を、置いた所から消す(根拠の写しを残さない。同じものを 2 回受け取ることも無くなる)。その後に書き直されたものと、INBOX の外に置かれたものは、消さない。"""
+    with suppress(OSError, WikiError):
+        if os.path.samefile(file.parent, home() / INBOX) and decode(file.read_bytes()) == text:
             remove_file(file)
 
 

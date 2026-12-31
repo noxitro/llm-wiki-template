@@ -126,7 +126,7 @@ def run(session: Session, args: argparse.Namespace) -> str:
         text = None if args.review else draft.decode(file.read_bytes() if file else read_stdin(optional=bool(args.id)))
         reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended, bool(file), args.part)
         if file and not reply.unread:
-            draft.clear(file)
+            draft.clear(file, text)
         # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む。読めなかったときだけは、番号では、前に受け取った分の返事になる
         args.again = f"save --id {reply.draft.id}" if reply.draft and not reply.unread else ""
         return reply.render()

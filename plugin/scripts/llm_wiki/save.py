@@ -78,7 +78,7 @@ class Draft:
             raise WikiError(f"下書きの番号の形が違う: {one_line(draft_id)[:40]}", state="errors")
         waiting = Outbox(session.repo).of_draft(draft_id)
         if waiting and not take_back:
-            raise WikiError(f"{draft_id} は、もう受け取ってあり、公開を待っている。直すときは、直した区切りを渡す", state="queued" if waiting.get("held") else "pending")
+            raise WikiError(f"{draft_id} は、もう受け取ってあり、公開を待っている。直すときは、直した区切りを渡す。{_next_mark(draft_id)}", state="queued" if waiting.get("held") else "pending")
         if waiting:
             back = withdraw(session.repo, session.config, session.now, waiting, keep=True)
             session.notes += back_notes(back or [])
@@ -602,7 +602,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
                 clashed.pop(name, None)
         draft.data["sections"] = [s.as_dict() for s in merge(draft.sections, parsed)]
         more = draft.data["more"] = parsed.more
-        draft.data["passed"] = seal(text or "")  # この後で失敗して、置いたファイルが残っても、渡し済みだと分かる
+        draft.data.setdefault("passed", []).append(seal(text or ""))  # 置いたファイルが残っても(この後の失敗、ほかのプログラムが使用中)、渡し済みだと分かる
         draft.sign(True, pick is not None or answered, declared)
         draft.note_hands(parsed.sections)
         _tell_dropped(session, parsed.sections)
@@ -824,7 +824,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         record = draft.data["review"]
         same = _same(record, change, trial, outcome)
         if not review or not same or record.get("token") != review:
-            why = "" if given else "新しく渡された区切りは無い。直した分があるなら、審査を頼む前に渡す。"
+            why = "" if given else "新しく渡された区切りは無い(前に渡した分は、受け取ってある)。まだ渡していない直しがあれば、審査を頼む前に渡す。"
             if review:
                 why = "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。"
             return _ask_review(session, draft, outcome, same, why)
