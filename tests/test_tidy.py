@@ -234,7 +234,7 @@ class CloseTest(Case):
         """2 ページ以上なら、ページごとに選べる。選ばれなかったページは、そのまま残る。"""
         self.a.write(evidence("two"), page(BAR, title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
         asked = self.assertState(self.a.save(section("close", FOO, base=self.a.base(FOO), why=WHY), section("close", BAR, base=self.a.base(BAR), why="別の理由")), "ask")
-        for text in ("どれを「使わない」にしますか?」いくつでも選べる形にし、題名を選択肢に、理由をその説明にする", f"- {FOO}: foo のリンクが止まる — {WHY}\n- {BAR}: 影がちらつく — 別の理由\n", "選ばないページはそのまま残ることも、質問の文に入れる:\n",
+        for text in ("どれを「使わない」にしますか?」いくつでも選べる形にし、題名を選択肢に、理由をその説明にする", f"- {FOO}: foo のリンクが止まる — {WHY}\n- {BAR}: 影がちらつく — 別の理由\n", "選択肢の数に上限があれば、質問を分ける", "選んだページは検索・似たページ・見直しに出なくなること(本文と記録は残り、また使える)と、選ばないページはそのまま残ることも、質問の文に入れる:\n",
                      f"- 全部が選ばれたら: `save --id {asked.id} --answered`", f"- 選ばれなかったページがあれば、その全部について: `remove close <パス>` を、`save --id {asked.id} --answered` で渡す(どれも選ばれず、ほかに無ければ、`discard {asked.id}`)"):
             self.assertIn(text, asked)
         self.assertNotIn("にしてよいですか", asked)
@@ -1098,6 +1098,7 @@ class MergedLaterTest(MergingCase):
                 got = self.assertState(self.merge(self.a, both=True), "conflict")
                 self.assertIn("残す方の `page` か `seen` も", got)
                 self.assertIn(save.HOW_TO_ASK, got)
+                self.assertIn("1 つでも「分からない」なら、`remove retire common/a`", got)
                 a, b = self.a.base("common/a"), self.a.base("common/b")
                 more = [section("seen", "common/b", base=b)] if answer == "seen" else [evidence(), page("common/b", title="乙の話", body="**要点**: 甲と乙。[^log]", base=b)]
                 got = self.a.save(section("retire", "common/a", base=a, to="common/b", to_base=b), *more, draft=got.id)
