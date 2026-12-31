@@ -10,13 +10,13 @@
 | `plugin/skills/` | スキル 5 本。`allowed-tools` は 1 行の文字列で書く(一覧で書くと、Copilot がスキルごと外す) |
 | `plugin/com.github.copilot/` | Copilot が読む場所。`agents/` は、裏で書く `wiki-write` と、審査する `wiki-review` のサブエージェント(Claude Code からも、`plugin.json` の `agents` で同じファイルを指す)、`extensions/` は設定の画面を出す canvas と、それを開くコマンド(`/wiki-settings`)。名前と説明は `extension.json` にだけ書く(Copilot は、使うまで `extension.mjs` を動かさず、これを読んで一覧に出す)。`hooks/` はセッションの初めに AI への短い案内を渡すフック |
 | `plugin/mod/`・`plugin/types/` | Claude Code の中に設定の画面を出す pane(`/wiki-settings`)と、会話の初めに AI への短い案内を渡すフックと、その型 |
-| `plugin/scripts/wiki.py` | ふだんの入口(探す・読む・書く・点検)。スキルの許可はこれだけ |
+| `plugin/scripts/wiki.py` | ふだんの入口(探す・読む・書く・点検)。スキルの許可は、これと、下書きを置くフォルダ(`draft.py` の `INBOX`)への書き込みだけ |
 | `plugin/scripts/wiki_admin.py` | 設定と管理の入口(画面を出せない所と、画面に無い管理の操作)。`--yes` を付けるまで、何をするかを見せるだけ |
 | `plugin/scripts/session_guide.py` | AI への短い案内。上の 2 つのフックが動かす。渡すかどうかと中身は、`setup.py` の `session_guide` が決める |
 | `plugin/browse/` | 人がブラウザで読む画面と、設定の画面(`settings.html`)。ES モジュールと CSS だけで、ビルドもライブラリも使わない。見た目の決まりは `DESIGN.md`、だれのための画面かは `PRODUCT.md` |
 | `plugin/launcher/` | AI を使わずに開く入口。`open.pyw` は `~/.llm-wiki/` に写して使い、入っているプラグインを探して動かす |
 | `plugin/scripts/llm_wiki/browse/` | 画面に中身を渡すサーバー。`process.py`(起動・使い回し・停止)・`server.py`(HTTP と守り)・`wikis.py`(API)・`library.py`(読み込んだ wiki)・`query.py`(検索の書き方)・`find.py`(当て方と並べ方)・`views.py`・`markup.py`(Markdown の変換)・`related.py`・`history.py`・`care.py` |
-| `plugin/scripts/llm_wiki/` | 中身。`repo.py`(git)・`custom.py`(その wiki だけの決まり。ページのリポジトリの `rules` ブランチから読む)・`frontmatter.py`・`pages.py`(ページの形と状態)・`check.py`(点検)・`search.py`・`draft.py`(下書きの読み取り)・`apply.py`(変更を当てる・合わせる)・`publish.py`(公開と送り直し、コミットの文)・`save.py`(書く流れ)・`settings.py`(人ごとの設定を見せる・変える。`handle` は、設定の画面から頼まれること全部の入口。ブラウザ・canvas・pane で共用)・`manage.py`(使い始める・wiki に最初の中身や scope を入れる・`rules` ブランチを書き換える・プロジェクトで使う。画面とコマンドで共用)・`report.py`(読む・一覧・見直しの候補)・`session.py`・`setup.py`・`launcher.py`(アイコン)・`output.py`・`common.py` |
+| `plugin/scripts/llm_wiki/` | 中身。`repo.py`(git)・`custom.py`(その wiki だけの決まり。ページのリポジトリの `rules` ブランチから読む)・`frontmatter.py`・`pages.py`(ページの形と状態)・`check.py`(点検)・`search.py`・`draft.py`(下書きを置くファイルと、読み取り)・`apply.py`(変更を当てる・合わせる)・`publish.py`(公開と送り直し、コミットの文)・`save.py`(書く流れ)・`settings.py`(人ごとの設定を見せる・変える。`handle` は、設定の画面から頼まれること全部の入口。ブラウザ・canvas・pane で共用)・`manage.py`(使い始める・wiki に最初の中身や scope を入れる・`rules` ブランチを書き換える・プロジェクトで使う。画面とコマンドで共用)・`report.py`(読む・一覧・見直しの候補)・`session.py`・`setup.py`・`launcher.py`(アイコン)・`output.py`・`common.py` |
 | `plugin/wiki.config.json` | 種類の一覧、上限、日数。wiki ごとに変えられるのは、確定の条件(`custom.py` の `KEYS`)だけ |
 | `plugin/page-repo/` | ページのリポジトリの最初の中身 |
 | `examples/` | 見直しを GitHub Actions で動かす見本 |
@@ -25,6 +25,7 @@
 - github copilot app/cli, claude codeを必須サポートする
 - スクリプトは Python 3.10 以上の標準ライブラリだけで書く
 - 決まりの中身はスキルに写さない(スキルは「`guide` で決まりを読む」だけにする)。決まり・点検(`check.py`)・スキル・README は同じ変更で揃える。
+- 下書きは、Claude Code ではファイルで、Copilot では標準入力で渡させる。Claude Code は、標準入力の中身によっては(JSON やコードの、波かっこの中の引用符。全角の空白など)、許可してあるコマンドでも断る。文字を置き換えるなどして、この検査を通り抜ける仕組みは作らない。
 - 機械で検査できることは `check.py` に入れ、決まりには AI が判断することだけを書く。
 - 決まりとスキルは公開される。特定の使う場所に固有のことを書かない。
 - 1 つの項目は 1 か所でだけ決める。種類・見出し・上限・期限・タグ・手順・点検はプラグイン、確定の条件と書く方針はページのリポジトリの `rules` ブランチ。`main` には知見と根拠だけを置き、決まりを読まない。`rules` が「無い」のと「取り寄せられない」のを区別し、取り寄せられないときは、読む側だけが続ける。

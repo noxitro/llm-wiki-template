@@ -162,6 +162,11 @@ def work_mark() -> str:
     return _mark("CLAUDE_CODE_SESSION_ID")
 
 
+def in_claude_code() -> bool:
+    """Claude Code のツールから動いているか。Claude Code の中で Copilot を動かすと、両方の番号が見えるので、そのときは Copilot とみなす。"""
+    return bool(os.environ.get("CLAUDE_CODE_SESSION_ID")) and not os.environ.get("COPILOT_AGENT_SESSION_ID")
+
+
 def unattended() -> bool:
     """人が見ていない実行だと、環境から分かるか。分からない道具では False(AI の申告 `save --unattended` で補う)。
 
