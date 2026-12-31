@@ -297,8 +297,9 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
 
 
 def marks(trial: Tree, outcome: Outcome) -> dict[str, str]:
-    """審査の要るページごとの、審査する中身の印。書いた文章と確かめた文章は、当てた後の形で見る(ほかの人の直しと合わさると、変わる)。"""
-    return {**{path: "retired" for path in outcome.retired}, **{path: f"{kind}:{text_mark(load(trial, path))}" for kind, found in (("text", outcome.rewritten), ("settled", outcome.settled)) for path in found}}
+    """審査の要るページごとの、審査する中身の印。書いた文章と確かめた文章は、当てた後の形で見る(ほかの人の直しと合わさると、変わる)。知らない status を決め直すなら、審査役に見せた前の値も見る。"""
+    kinds = {**dict.fromkeys(outcome.rewritten, "text"), **dict.fromkeys(outcome.settled, "settled"), **{path: f"restored:{odd}" for path, odd in outcome.restored.items()}}
+    return {**dict.fromkeys(outcome.retired, "retired"), **{path: f"{kind}:{text_mark(load(trial, path))}" for path, kind in kinds.items()}}
 
 
 def judged(seen: object, now: dict[str, str]) -> bool:

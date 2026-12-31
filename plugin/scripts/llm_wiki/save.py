@@ -1233,12 +1233,13 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
         done, above = checked.get(op["path"]) if op["op"] == "verify" else None, op["path"] in shown
         if not done or done != "settle" and not above:  # 確定にしない記録は、上に出したページの分だけ見せる(今回の根拠が、何のためのものかが分かるように)
             continue
-        after = trial.read(op["path"]) or ""
-        out += [f"## 確かめたページ {short(op['path'])}({'この記録で確定になる' if done == 'settle' else 'この記録も足す'})", "",
-                *([] if above else shut(load(view, origins.get(op["path"], op["path"])) or Doc({}))),
-                f"文章は{'上に出した' if above else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", "",
-                *([] if above else [fence(short(op["path"]), after), ""])]
-        doc = Doc.parse(after)
+        after, came = trial.read(op["path"]) or "", None if above else origins.get(op["path"])
+        doc, old = Doc.parse(after), load(view, came or op["path"]) or Doc({})
+        out += [f"## 確かめたページ {short(op['path'])}({f'{short(came)} から移して、' if came else ''}{'この記録で確定になる' if done == 'settle' else 'この記録も足す'})", "",
+                *([] if above else shut(old)), f"文章は{'上に出した' if above else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", ""]
+        if not above:
+            fields = _changed_fields(old, doc)
+            out += [fence(short(op["path"]), after), "", *(["変わる項目:", "", fence("違い", "\n".join(fields)), ""] if fields else [])]
         beside(op["path"], doc, pages.rivals(doc.body, op["path"]))
     for op in change["ops"]:
         if op["op"] != "retire" or op["path"] not in outcome.retired:
