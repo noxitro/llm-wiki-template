@@ -16,7 +16,7 @@ from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, t
 
 ERROR, WARN = "ERROR", "WARN"
 TITLE_MAX, DESCRIPTION_MAX, KEYWORD_MAX, RECHECK_MAX, DEPTH_MAX = 120, 400, 80, 200, 4
-# 「使わない」にした理由と、人への質問の長さ
+# 直した理由・「使わない」にした理由と、人への質問の長さ
 WHY_MAX, QUESTION_MAX = 200, 300
 # 広すぎるタグ: ページ(下書きと確定)がこの数以上の wiki で、この割合を超えるページに付いているもの
 BROAD_FROM, BROAD_SHARE = 100, 0.15

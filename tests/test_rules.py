@@ -372,17 +372,18 @@ class PolicyTest(_Rules):
 
     def test_the_rest_of_a_policy_is_not_called_reading(self) -> None:
         """方針が部の切れ目にかかっても、続きに「従わない」とだけ書かない。"""
-        line, cut = "- 書かない: 見積もりと、まだ決まっていない予定。\n", set()
-        for size in (3900, 3300):  # 切れ目が、ちょうど 2 つの方針の間に来る長さがある。2 通りで試せば、決まりの長さが変わっても、どちらかは途中で切れる
+        line, names, cut = "- 書かない: 見積もりと、まだ決まっていない予定。\n", ("ingest", "maintain", "review"), set()
+        for size in (3900, 3500):  # 決まりの文章の長さによっては、切れ目が、2 つの方針のちょうど間に来る。長さを変えれば、どちらかでは、方針の途中に来る
             self.world.rules({f"rules/{name}.md": line * (size // len(line)) for name in ("common", "render")})
-            for name in ("ingest", "maintain", "review"):
+            for name in names:
                 with self.subTest(name, size=size):
                     text = self.a.guide(name)
-                    if re.search(r"\(続き\)\n- 書かない", text):
-                        cut.add(name)
-                        self.assertIn(POLICY_NOTE, text)
+                    self.assertEqual(text.count(line), size // len(line) * 2)
                     self.assertNotRegex(text, rf"{FENCE_NOTE[-20:]}\n\n<<<資料 [0-9a-f]+: この wiki の方針")
-        self.assertEqual(cut, {"ingest", "maintain", "review"})
+                    if re.search(r"\(続き\)\n- 書かない", text):
+                        self.assertIn(POLICY_NOTE, text)
+                        cut.add(name)
+        self.assertEqual(cut, {*names})
 
     def test_a_policy_with_strange_letters_is_not_shown(self) -> None:
         self.world.rules({"rules/common.md": "- 見えない\u202e文字", "rules/render.md": "x" * (custom.MAX_POLICY + 1)})
