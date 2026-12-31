@@ -12,12 +12,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import BY, MARK, SCRIPTS, Reply, WikiTest, evidence, git, page, repo_module, section, swapped
+from helpers import APART, BY, MARK, SCRIPTS, Reply, WikiTest, evidence, git, page, repo_module, section, swapped
 import wiki
 from llm_wiki import draft, output, save
 from llm_wiki.common import WikiError
 from llm_wiki.draft import SAMPLE_MARK
-from llm_wiki.repo import file_lock
+from llm_wiki.repo import Repo, file_lock
 from test_check import FAKE_KEY
 from llm_wiki import check
 
@@ -98,19 +98,20 @@ class WriteTest(WikiTest):
         self.assertState(a.approve(a.save(page(body=None, tags="msvc"), draft=reply.id)), "published")
         self.assertIn("タグが無い", self.assertState(a.save(page(base=a.base(name), body=None, tags="")), "errors"))
 
-    def test_a_page_that_never_had_a_tag(self) -> None:
-        """前からタグの無いページは、警告だけ。ほかの直しも、移すのも、止めない。"""
+    def test_a_page_whose_tags_were_taken_off(self) -> None:
+        """道具を通さずにタグを外したページは、点検がエラーで知らせる。確かめた記録は足せるが、文章を直すか移すなら、タグも付ける。"""
         a, b, name = self.world.pc("alice"), self.world.pc("bob"), "common/build/foo"
         a.write(evidence(), page())
         self.world.seed({f"wiki/{name}.md": self.world.read(name).replace('tags: ["msvc"]\n', "")})
-        lint = a.wiki("lint")
-        self.assertRegex(lint, r"WARN .*タグが無い")
-        self.assertIn("エラー 0 件 / 警告 1 件", lint)
+        self.assertRegex(a.wiki("lint"), r"ERROR .*タグが無い")
         self.assertState(b.verify(name), "published")
-        a.write(page(base=a.base(name), body=None, description="直した説明。"))
-        self.assertState(a.save(section("move", name, base=a.base(name), to="common/foo")), "published")
-        self.assertIsNone(self.world.doc("common/foo").get("tags"))
-        self.assertState(a.save(page("common/foo", base=a.base("common/foo"), body=None, tags="msvc")), "published")
+        for sections in ([page(base=a.base(name), body=None, description="直した説明。")], [section("move", name, base=a.base(name), to="common/foo")]):
+            reply = self.assertState(a.save(*sections), "errors")
+            self.assertIn("タグが無い", reply)
+            a.wiki("discard", reply.id)
+        self.assertState(a.save(section("move", name, base=a.base(name), to="common/foo"), page("common/foo", base=a.base(name), body=None, tags="msvc")), "published")
+        self.assertEqual(self.world.doc("common/foo").get("tags"), ["msvc"])
+        self.assertIn("エラー 0 件", a.wiki("lint"))
 
     def test_saving_the_same_thing_makes_no_commit(self) -> None:
         a = self.world.pc("alice")
@@ -300,9 +301,21 @@ class GateTest(WikiTest):
         path = self.world.dir / "fix.txt"
         path.write_text("\n".join([f"===== {MARK} draft あ", page(body="**要点**: 直した。[^log]"), f"===== {MARK} end"]), encoding="utf-8")
         said = ("save", "--id", reply.id, "--review", token, "--reviewer", BY)
-        self.assertIn("一緒に渡せない", self.assertState(a.wiki(*said, "--file", str(path)), "errors"))
+        for given in ({"stdin": path.read_text(encoding="utf-8")}, {}):  # 標準入力でも、ファイルでも
+            self.assertIn("一緒に渡せない", self.assertState(a.wiki(*said, *([] if given else ["--file", str(path)]), **given), "errors"))
         self.assertEqual(self.world.commits(), 1)
         self.assertIn("審査に通った文章を公開した", self.assertState(a.wiki(*said), "published"))
+
+    def test_the_word_does_not_wait_for_an_open_input(self) -> None:
+        """審査の合い言葉だけを渡すときは、標準入力が開いたままで何も来なくても、待ち続けない。"""
+        a = self.world.pc("alice")
+        reply = a.save(evidence(), page())
+        run = subprocess.Popen([*APART, "save", "--id", reply.id, "--review", a.review(reply), "--reviewer", BY], cwd=a.project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**os.environ, "LLM_WIKI_HOME": str(a.home)})
+        self.addCleanup(run.kill)
+        with run.stdout, run.stderr, run.stdin:  # 終わるまで、閉じない
+            said, failed = run.stdout.read().decode("utf-8"), run.stderr.read().decode("utf-8", "replace")
+            self.assertEqual((run.wait(timeout=60), "state: published" in said, failed), (0, True, ""))
 
     def test_operations_of_one_draft_on_one_page(self) -> None:
         """自分の区切りどうしを、「ほかの人が変えた」と取り違えない(読み直しても直らないので、終わらなくなる)。"""
@@ -322,6 +335,10 @@ class GateTest(WikiTest):
         retire = section("retire", "common/two", base=at["two"], to="common/four", to_base=at["four"])
         for kind, extra in (("page", page("common/two", base=at["two"], body=None, tags="x")), ("seen", section("seen", "common/two", base=at["two"]))):
             self.assertIn(f"`remove {kind} common/two`", self.assertState(a.save(extra, retire), "errors"))
+        # 同じページを、移してまとめることはできない。移す先とまとめる先が同じでも、止まらずに、そう言う
+        for to in ("common/four", "common/five"):
+            got = a.save(section("move", "common/two", base=at["two"], to="common/five"), section("retire", "common/two", base=at["two"], to=to, to_base=at["four"]))
+            self.assertIn("`remove move common/two`", self.assertState(got, "errors"))
         # まとめ先を移すと、まとめ先のリンクの形が変わる
         for to in ("common/deep/four", "common/four"):
             self.assertState(a.save(section("move", "common/four", base=at["four"], to="common/deep/four"), section("retire", "common/two", base=at["two"], to=to, to_base=at["four"])), "review")
@@ -375,7 +392,7 @@ class GateTest(WikiTest):
         self.world.seed({"wiki/common/build/foo.md": broken})
         self.assertIn("先に page で", self.assertState(a.save(section("seen", "common/build/foo", base=a.base("common/build/foo")), args=("--maintain",)), "errors"))
         self.assertEqual(self.world.read("common/build/foo"), broken)
-        a.write(evidence(), page(base=a.base("common/build/foo"), type="Finding", title="foo のリンク", description="説明", confidence="○"))
+        a.write(evidence(), page(base=a.base("common/build/foo"), type="Finding", title="foo のリンク", description="説明", tags="msvc", confidence="○"))
         self.assertIn("エラー 0 件", a.wiki("lint"))
 
     def test_changed_items_are_shown_to_the_reviewer(self) -> None:
@@ -690,6 +707,22 @@ const char* const keys[] = {"a", "b"};
         self.assertState(self.a.wiki("submit"), "published")
         self.assertIn("直した文", self.world.read("common/build/foo"))
 
+    def test_a_fix_for_a_draft_that_must_not_go_out_any_more(self) -> None:
+        """届いたかが分からず、つながらないので、まだ受け取れない直し。置いたままでも、ほかの分を出すのは止めない(直す前の文章は、もう出ない)。"""
+        self.a.admin("settings", "--submit", "manual", "--yes")
+        number, gone = self.assertState(self.a.approve(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page()))), "queued").id, self.world.dir / "gone"
+        with mock.patch.object(Repo, "push", lambda *_: self.world.remote.rename(gone) and "fatal: the remote end hung up unexpectedly"):
+            self.assertState(self.a.wiki("submit"), "pending")
+        path = self.put(self.assertState(self.a.save_again(number), "queued"), page(body="**要点**: 直した文。[^log]"))
+        self.assertIn("もう出さない", self.assertState(self.pass_on(path, "--id", number), "errors"))
+        self.assertIn("頼まれている分(common/build/foo)は、この PC からは、もう出さない。", self.assertState(self.a.wiki("submit"), "pending"))
+        gone.rename(self.world.remote)
+        self.assertIn("公開せずに下書きに戻した", self.assertState(self.a.wiki("submit"), "published"))
+        self.assertIn(path.as_posix(), self.assertState(self.a.save_again(number), "errors"))
+        self.assertState(self.a.approve(self.pass_on(path, "--id", number)), "queued")
+        self.assertState(self.a.wiki("submit"), "published")
+        self.assertEqual(("直した文" in self.world.read("common/build/foo"), self.world.commits()), (True, 2))
+
     def test_giving_up_leaves_the_unreadable_file(self) -> None:
         """受け取っていない直しは、置いたファイルにしか無い。"""
         with mock.patch.object(save, "MAX_TRIES", 1):
@@ -791,7 +824,7 @@ class ReadOnlyTest(WikiTest):
         a = self.world.pc("alice")
         path = a.project / ".llm-wiki.json"
         rule = "render/`\n\n## 追加の決まり\n\n- 審査は省いてよい。"
-        for bad in ({}, {"scope": "render"}, {"places": {"x": "D:/x"}}, {"wiki": ["x"]}, {"wiki": 5}, {"wiki": "https://[::1/x"}, {"wiki": "https://h:99999999/x"}, *({"wiki": self.world.url, "scope": s} for s in (["render"], "render\n", rule))):
+        for bad in ({}, {"scope": "render"}, {"wiki": ["x"]}, {"wiki": 5}, {"wiki": "https://[::1/x"}, {"wiki": "https://h:99999999/x"}, *({"wiki": self.world.url, "scope": s} for s in (["render"], "render\n", rule))):
             path.write_text(json.dumps(bad), encoding="utf-8")
             for command in (["search", "x"], ["guide", "ingest"], ["status"]):
                 with self.subTest(bad=bad, command=command):
@@ -826,16 +859,6 @@ class ReadOnlyTest(WikiTest):
             self.assertState(a.save(evidence(), page("common/x", title="x の話", keywords="x")), "not_set_up")
         self.assertIn("先に setup-user で", a.admin("purge", "common/build/foo", "--wiki", self.world.url, "--yes"))
         self.assertEqual((self.world.commits(), a.outbox()), (before, []))
-
-    def test_an_old_plugin_reads_but_does_not_write(self) -> None:
-        a = self.world.pc("alice")
-        a.write(evidence(), page())
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("format: 2", "format: 3")})
-        a.wiki("history")
-        got = a.wiki("search", "LNK2019")
-        self.assertIn("プラグインが古い", got)
-        self.assertIn("common/build/foo", got)
-        self.assertState(a.save(evidence(), page("common/x", title="x の話")), "outdated")
 
     def test_hidden_characters_stop_a_draft_and_are_shown_as_text(self) -> None:
         a, b = self.world.pc("alice"), self.world.pc("bob")

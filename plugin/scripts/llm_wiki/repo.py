@@ -895,7 +895,7 @@ class Repo:
         copy でなければ、写しと、最後に取り込んだ所の番号は残す(次に取り込むときに、履歴が書き直されていないかを比べられる)。
         ロックのファイルは残す。消すと、待っている別のセッションと、別々のロックを握ることになる。
         """
-        locks = ("lock", "drafts.lock", *(() if copy else (self.git_dir.name, self.state_file.name)))
+        locks = ("lock", "drafts.lock", "news.lock", *(() if copy else (self.git_dir.name, self.state_file.name)))
         for path in [p for p in self.dir.iterdir() if p.name not in locks]:
             if path.is_dir():
                 shutil.rmtree(path, onerror=_force_remove)

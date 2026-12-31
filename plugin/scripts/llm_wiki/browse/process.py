@@ -16,7 +16,6 @@ from __future__ import annotations
 import hashlib
 import os
 import random
-import re
 import secrets
 import shutil
 import signal
@@ -31,7 +30,7 @@ from typing import Callable, Iterator, NamedTuple
 from urllib.parse import quote
 
 from .. import manage, settings
-from ..common import NO_WINDOW, PLUGIN_ROOT, PRIVATE, WikiError, home, patiently, plugin_version, read_json, write_json
+from ..common import NO_WINDOW, PLUGIN_ROOT, PRIVATE, WikiError, home, patiently, read_json, write_json
 from ..repo import Busy, file_lock
 from . import server
 
@@ -140,18 +139,9 @@ def _in_turn() -> Iterator[None]:
         raise WikiError("ほかの起動か停止が終わらない。少し待って、もう一度動かす", state="busy") from None
 
 
-def _newer(other: str) -> bool:
-    def numbers(text: str) -> list[int]:
-        return [int(n) for n in re.findall(r"\d+", text)[:4]]
-    return numbers(other) > numbers(plugin_version())
-
-
 def _usable(state: dict) -> bool:
-    """動いているサーバーを、このまま使ってよいか。"""
-    if not (Path(str(state.get("root"))) / "wiki.config.json").is_file():
-        return False  # その版のプラグインが消えた後では、設定を読めず、正規表現でも探せない
-    # 相手の方が新しければ、そのまま使う(ハーネスごとに違う版が入っていても、互いに入れ替え合わない)
-    return state.get("build") == build() or _newer(str(state.get("version")))
+    """動いているサーバーを、このまま使ってよいか。同じ中身でも、起動した方のプラグインが消えた後では、設定を読めず、正規表現でも探せない。"""
+    return state.get("build") == build() and (Path(str(state.get("root"))) / "wiki.config.json").is_file()
 
 
 def ensure() -> dict:
@@ -262,7 +252,7 @@ def serve(asked: str) -> None:
         site.failing = lambda: shelf.failing() or cut.is_set()
         site.change = _changing(cut)
         site.open = lambda: _open_from(site)
-        state = {"instance": instance, "version": plugin_version(), "build": build(), "root": str(PLUGIN_ROOT), "pid": os.getpid(), "port": site.server_port, "usual": usual, "secret": site.secret, "env": _around(site.secret)}
+        state = {"instance": instance, "build": build(), "root": str(PLUGIN_ROOT), "pid": os.getpid(), "port": site.server_port, "usual": usual, "secret": site.secret, "env": _around(site.secret)}
         mine = os.stat(folder() / ALIVE)
 
         def keep() -> None:

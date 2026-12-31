@@ -20,9 +20,6 @@ RULES_DIR = PLUGIN_ROOT / "rules"
 CONFIG_FILE = PLUGIN_ROOT / "wiki.config.json"
 PAGE_REPO_DIR = PLUGIN_ROOT / "page-repo"
 
-# ページの形の番号。形を変えて、古い版のプラグインが書くと壊れるようになったときだけ上げる
-FORMAT = 2
-
 # ページのリポジトリの中の場所。wiki/ が OKF のバンドルのルート
 BUNDLE = "wiki"
 RAW = "raw"
@@ -54,7 +51,6 @@ X_SEEN_BY_PERSON = X + "seen-by-person"
 X_UNUSED = X + "unused"
 X_KIND = X + "kind"
 X_FROM = X + "from"
-X_FORMAT = X + "format"
 X_PURGED = X + "purged"
 X_RECHECK_WHEN = X + "recheck-when"
 X_SESSION = X + "session"
@@ -143,10 +139,23 @@ def load_config() -> dict:
     return config
 
 
-def work_mark() -> str:
-    """いまの作業(AI のセッション)を見分ける印。番号そのものは残さない。分からないハーネスでは空。"""
-    number = next((v for k in ("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID") if (v := os.environ.get(k))), "")
+def _mark(*names: str) -> str:
+    """セッションの番号(環境変数)から作る印。番号そのものは残さない。番号の無いハーネスでは空。"""
+    number = next((v for k in names if (v := os.environ.get(k))), "")
     return hashlib.sha256(number.encode("utf-8", "replace")).hexdigest()[:8] if number else ""
+
+
+def agent_mark() -> str:
+    """いま動いている AI を見分ける印。下書きの続きを、同じ AI がしているかを見る。"""
+    return _mark("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID")
+
+
+def work_mark() -> str:
+    """いまの作業(会話)を見分ける印。ページに残し、書いたときとは別の作業で確かめたかを見る。
+
+    Copilot の番号は、同じ会話の中でも、サブエージェントごとに違う。使うと、書いた直後の確かめ直しが別の作業に見えるので、分からないことにする。
+    """
+    return _mark("CLAUDE_CODE_SESSION_ID")
 
 
 def in_claude_code() -> bool:

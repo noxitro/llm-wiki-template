@@ -342,7 +342,7 @@ class PolicyTest(_Rules):
 
     def test_each_scope_is_shown_where_it_can_be_written(self) -> None:
         self.world.rules({"rules/common.md": "- 共通の方針。", "rules/render.md": "- 描画の方針。", "rules/net.md": "- 通信の方針。"})
-        for name, there in (("query", ""), ("ingest", "共通 描画"), ("review", "共通 描画"), ("maintain", "共通 描画 通信")):
+        for name, there in (("query", ""), ("delegate", "共通 描画"), ("ingest", "共通 描画"), ("review", "共通 描画"), ("maintain", "共通 描画 通信")):
             text = self.a.guide(name)
             with self.subTest(name):
                 self.assertEqual(HEADING in text, bool(there))

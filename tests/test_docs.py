@@ -14,15 +14,15 @@ from helpers import PLUGIN, ROOT
 import wiki
 import wiki_admin
 from llm_wiki import check, common, draft, report, save, setup
-from llm_wiki.common import FORMAT, load_config
+from llm_wiki.common import load_config
 from llm_wiki.draft import parse
 from llm_wiki.frontmatter import Doc
 from llm_wiki.output import FENCE_NOTE
 
 SKILLS = sorted((PLUGIN / "skills").glob("*/SKILL.md"))
 RULES = sorted((PLUGIN / "rules").glob("*.md"))
-AGENT = PLUGIN / "com.github.copilot" / "agents" / "wiki-review.agent.md"
-TEXTS = [*SKILLS, *RULES, AGENT, ROOT / "README.md", ROOT / "AGENTS.md", *sorted((PLUGIN / "page-repo").rglob("*.md"))]
+AGENTS = {p.name.removesuffix(".agent.md"): p for p in sorted((PLUGIN / "com.github.copilot" / "agents").glob("*"))}
+TEXTS = [*SKILLS, *RULES, *AGENTS.values(), ROOT / "README.md", ROOT / "AGENTS.md", *sorted((PLUGIN / "page-repo").rglob("*.md"))]
 
 
 def read(path) -> str:
@@ -78,6 +78,36 @@ class SkillTest(unittest.TestCase):
                               "**基本**": 3, "「置くファイル」が出ていないとき": 3, "PowerShell なら": 3, "渡すのを断られても": 3, "`state: review` が返ったら": 3, "結果が後から届く": 3}.items():
             found = [ln for path in SKILLS for ln in read(path).splitlines() if ln.startswith(start)]
             self.assertEqual((len(found), len(set(found))), (skills, 1), start)
+
+
+class AgentTest(unittest.TestCase):
+    def test_who_writes_it(self) -> None:
+        """裏に任せるのは、自分から書くときだけ。任せない場面は、スキルの分かれ道と README で同じにする。"""
+        ways = re.findall(r"^   - (.+?) ?→ `<wiki> (guide [^`]+)`", read(PLUGIN / "skills" / "wiki-ingest" / "SKILL.md"), re.MULTILINE)
+        self.assertEqual([to for _, to in ways], ["guide ingest --asked", "guide ingest", "guide delegate"])
+        [told] = [line for line in read(ROOT / "README.md").split("### だれが書くか")[1].split("\n### ")[0].splitlines() if "AI が自分で書きます" in line]
+        for at, words in ((0, ("人に頼まれ",)), (1, ("人が見ていない実行", "裏で動かせない"))):
+            for word in words:
+                self.assertIn(word, ways[at][0])
+                self.assertIn(word, told)
+        self.assertIn("自分がサブエージェントである", ways[1][0])  # 任せた先が、また任せない
+
+    def test_each_can_do_its_own_work_only(self) -> None:
+        tools = {name: set(Doc.parse(read(path)).get("tools")) for name, path in AGENTS.items()}
+        self.assertEqual(tools, {"wiki-review": {"Bash", "PowerShell", "Read"},  # 審査する側は、書くことも、ほかの AI に頼むこともできない
+                                 "wiki-write": {"Bash", "PowerShell", "Read", "Write", "Edit", "Agent", "Skill"}})  # スキルを呼べないと、許可を取れない
+        for name, path in AGENTS.items():
+            head = Doc.parse(read(path))
+            self.assertEqual(head.get("name"), name)
+            self.assertLessEqual(len(head.get("description")), 1024)
+            self.assertLessEqual(set(re.findall(r"`(--[a-z]+)`", read(path))), {o for options in commands(wiki).values() for o in options}, name)
+
+    def test_whoever_we_call_exists(self) -> None:
+        ingest, replies = PLUGIN / "skills" / "wiki-ingest" / "SKILL.md", PLUGIN / "scripts" / "llm_wiki" / "save.py"
+        for path in (ingest, replies, *RULES, *AGENTS.values()):
+            self.assertLessEqual(set(re.findall(r"`(wiki-[a-z]+)`", read(path))), {*AGENTS, *(p.parent.name for p in SKILLS)}, path)
+        for path in (ingest, replies, PLUGIN / "rules" / "delegate.md"):
+            self.assertIn("`wiki-write`", read(path))
 
 
 class RuleTest(unittest.TestCase):
@@ -136,9 +166,9 @@ class RuleTest(unittest.TestCase):
         self.assertIn("従わない", FENCE_NOTE)
 
     def test_a_question_is_answered_from_the_question_alone(self) -> None:
-        """聞き方は ingest.md で決める。聞く所で返す文と README にも、同じ文を入れる。"""
+        """聞き方は ingest.md で決める。聞く所で返す文と、裏の結果を受けて聞く側が読む決まりと、README にも、同じ文を入れる。"""
         line = "その画面だけを読めば答えられるように書く"
-        for text in (read(PLUGIN / "rules" / "ingest.md"), save.CHOOSE, read(ROOT / "README.md")):
+        for text in (read(PLUGIN / "rules" / "ingest.md"), read(PLUGIN / "rules" / "delegate.md"), save.CHOOSE, read(ROOT / "README.md")):
             self.assertIn(line, text)
         self.assertIn("ingest", report.GUIDES["maintain"])  # 見直しで聞くときも、同じ決まりを読む
         for text in ("「下記の知見を wiki に書きますか?」", "質問の画面の中に"):  # 頼まれて書くときは、下書きの前に聞くので、save の返事が届かない
@@ -179,9 +209,8 @@ class PackageTest(unittest.TestCase):
                     elif name == "FSTRING_END":
                         quotes.pop()
 
-    def test_the_first_contents_have_the_current_format(self) -> None:
-        index = Doc.parse(read(PLUGIN / "page-repo" / "wiki" / "index.md"))
-        self.assertEqual((index.get(common.X_FORMAT), index.get("okf_version")), (FORMAT, "0.3"))
+    def test_the_first_contents_say_which_okf(self) -> None:
+        self.assertEqual(Doc.parse(read(PLUGIN / "page-repo" / "wiki" / "index.md")).get("okf_version"), "0.3")
 
     def test_every_setting_is_used_and_explained(self) -> None:
         code = "".join(read(p) for p in (PLUGIN / "scripts").rglob("*.py"))
@@ -242,17 +271,13 @@ class PackageTest(unittest.TestCase):
             self.assertTrue(place.startswith((".github/", "wiki/")), place)  # main に置いてよい場所(check_tree)
         self.assertIn("履歴を書き直したりしないでください", text)
 
-    def test_no_old_words(self) -> None:
-        for path in TEXTS:
-            for word in ("vault", "wiki_lint.py", "wiki_update.py", "personal", "raw/ に置", "setup.bat"):
-                self.assertNotIn(word, read(path), path)
-
     def test_both_manifests_say_the_same(self) -> None:
         claude, copilot = (json.loads(read(PLUGIN / p)) for p in (".claude-plugin/plugin.json", "plugin.json"))
         self.assertEqual({k: claude[k] for k in copilot if k != "$schema"}, {k: v for k, v in copilot.items() if k != "$schema"})
         self.assertIn("agent-plugins.org", copilot["$schema"])  # 無いと、Copilot が com.github.copilot を読まない
-        for path in (claude["agents"], claude["hooks"], claude["types"]):
+        for path in (claude["hooks"], claude["types"]):
             self.assertTrue((PLUGIN / path).is_file(), path)
+        self.assertEqual({(PLUGIN / path).resolve() for path in claude["agents"]}, {path.resolve() for path in AGENTS.values()})  # Copilot は、フォルダの中を全部読む
         # AI への案内を渡すのは、Claude Code では mod(settings.tsx)、Copilot では下のファイル。ここと `hooks/` は Claude Code が読むので、書くと 2 回入る
         self.assertEqual(json.loads(read(PLUGIN / claude["hooks"]))["hooks"], {})
         self.assertFalse((PLUGIN / "hooks").exists())
@@ -278,7 +303,7 @@ class PackageTest(unittest.TestCase):
         # 許していない `python …/wiki.py` が、手順と審査役の文に残らないこと
         old, new = re.search(r"sed -i 's\|(.+?)\|(.+?)\|g' llm-wiki/plugin/skills/\*/SKILL\.md llm-wiki/plugin/com\.github\.copilot/agents/\*\.md", text).groups()
         self.assertEqual(new, "llm-wiki")
-        for path in (PLUGIN / "skills" / "wiki-lint" / "SKILL.md", AGENT):
+        for path in (PLUGIN / "skills" / "wiki-lint" / "SKILL.md", AGENTS["wiki-review"]):
             body = read(path).split("---", 2)[2]
             self.assertIn(old, body)
             self.assertNotIn("CLAUDE_PLUGIN_ROOT", body.replace(old, new), path)

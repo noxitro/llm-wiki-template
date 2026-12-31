@@ -10,10 +10,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
-from . import custom, pages, setup
+from . import custom, news, pages, setup
 from .check import WHY_MAX, check_local, check_text
 from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
-from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
+from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, STOPPED, Outbox, canceled, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
 from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, head_tip, is_page, left_urls, open_to_all, run_git, ssh_env, wiki_key
 from .save import waiting_drafts
 
@@ -44,7 +44,7 @@ def open_latest(repo: Repo, person: dict, notes: list[str], send: bool = True) -
     repo.ensure_clone()
     with repo.lock():  # ほかの AI が書いていれば、終わるのを待つ。手元の古い分だけを見て「無い」と答えない
         repo.update_state(retry_after=0)  # つながらなかった直後でも、もう一度つなぐ
-        notes += refresh(repo, load_config(), now(), send=send and setup.registered(person, repo.url) is not None, latest=True)
+        notes += [*refresh(repo, load_config(), now(), send=send and setup.registered(person, repo.url) is not None, latest=True), *news.waiting(repo)]
         waiting = not send and any(not c.get("held") for c in Outbox(repo).load())
         if waiting:  # 人に見せている間に、wiki.py のついでに、取り消すはずの書き込みを出してしまわない
             repo.update_state(retry_after=time.time() + RETRY_SECONDS)
@@ -97,9 +97,17 @@ def refuse_closed(tree: Tree, scope: str, there: dict, url: str) -> None:
         raise WikiError(f"scope「{scope}」は、使わないことにしてある({shut['closed_at'][:10]}、{shut['closed_user']} が決めた。理由: {shut['closed_why']})ので、選べない。また使うなら、先に `wiki_admin.py open-scope {scope}` で開ける。使わないなら、ほかの scope を選ぶ", state="errors")
 
 
+def _canceling(repo: Repo, path: str, mark: tuple[str, str] | None = None) -> str:
+    """その操作(mark は、閉じるか開ける操作と、その scope)が、取り消しを頼まれて、つながるのを待っているなら、その知らせ。"""
+    asked = any(canceled(c) and any(op["path"] == path and mark in (None, (op["op"], op.get("name"))) for op in c["ops"]) for c in Outbox(repo).load())
+    return f"。ただし、取り消しを頼まれている。{STOPPED}。要るなら、つながるようになってから、もう一度行う" if asked else ""
+
+
 def unsent(repo: Repo, path: str) -> str:
     tip = repo.tip()
-    return "" if tip and path in Tree(repo, tip) else "。ただし、まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
+    if tip and path in Tree(repo, tip):
+        return ""
+    return _canceling(repo, path) or "。ただし、まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
 
 
 # ---------------------------------------------------------------------------
@@ -115,7 +123,8 @@ def publish_own(repo: Repo, person: dict, notes: list[str], *ops: dict, done: st
     change = {"id": f"{moment:%Y%m%d%H%M%S}-admin{secrets.token_hex(3)}", "by": "llm-wiki/wiki_admin", "plugin": plugin_version(), "user": person["user"], "email": person["email"], "at": format_time(moment), "evidence": [], "ops": list(ops)}
     result = publish(repo, load_config(), moment, own=change)
     settle(notes, result)
-    others = "".join(f"\n- {n}" for n in result.notes(skip=change["id"]))  # できなかったときも、ほかの書き込みがどうなったかは伝える
+    notes += [n for n in news.waiting(repo) if n not in notes]
+    others = "".join(f"\n- {n}" for n in result.troubles(skip=change["id"]))  # できなかったときも、ほかの書き込みがどうなったかは伝える
     for _, outcome, problems in result.returned:
         raise WikiError(f"できなかった: {why_returned(outcome, problems)}{others}")
     for refused, reason in result.refused:
@@ -207,7 +216,7 @@ def add_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str,
     return publish_own(repo, person, notes, {"op": "scope", "path": f"{BUNDLE}/{name}/.gitkeep", "name": name, "description": scope_about(person, description), "needs": layers_of(tree).get(HOME_PAGE, [])})
 
 
-def mark_there(tree: Tree, person: dict, name: str, why: str | None) -> str:
+def mark_there(repo: Repo, tree: Tree, person: dict, name: str, why: str | None) -> str:
     """scope を閉じる(why が None なら、開ける)前の確かめ。もうそうなっていれば、その知らせ。"""
     text = started(tree).read(HOME_PAGE)
     if text is None:
@@ -218,16 +227,16 @@ def mark_there(tree: Tree, person: dict, name: str, why: str | None) -> str:
         raise WikiError(f"scope「{one_line(name)}」は無い。今あるのは: {', '.join(tree.scopes())}", state="errors")
     shut = pages.closed_scopes(text).get(name)
     if why is None:
-        return "" if shut else f"scope {name} は、閉じていない"
+        return "" if shut else f"scope {name} は、閉じていない{_canceling(repo, HOME_PAGE, ('unshut', name))}"
     if not why or len(why) > WHY_MAX:
         raise WikiError(f"理由は、1〜{WHY_MAX} 文字の 1 行で書く(今は {len(why)} 文字)", state="errors")
     _refuse_leaks("理由", why, person)
-    return f"scope {name} は、もう閉じてある(理由: {shut['closed_why']})。理由を変えるなら、`open-scope` の後に、もう一度閉じる" if shut else ""
+    return f"scope {name} は、もう閉じてある(理由: {shut['closed_why']})。理由を変えるなら、`open-scope` の後に、もう一度閉じる{_canceling(repo, HOME_PAGE, ('shut', name))}" if shut else ""
 
 
 def mark_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str, why: str | None) -> str:
     """scope ごと使わないことにする(why が None なら、また使えるようにする)。`wiki/index.md` の行に印を付けるだけで、ページは書き換えない。"""
-    return mark_there(tree, person, name, why) or publish_own(repo, person, notes, {"op": "unshut" if why is None else "shut", "path": HOME_PAGE, "name": name, "why": why or "", "needs": layers_of(tree).get(HOME_PAGE, [])})
+    return mark_there(repo, tree, person, name, why) or publish_own(repo, person, notes, {"op": "unshut" if why is None else "shut", "path": HOME_PAGE, "name": name, "why": why or "", "needs": layers_of(tree).get(HOME_PAGE, [])})
 
 
 # ---------------------------------------------------------------------------

@@ -12,7 +12,7 @@ from unittest import mock
 from helpers import MARK, Reply, WikiTest, World, evidence, git, page, repo_module, section, swapped
 from llm_wiki import manage, report, setup
 from llm_wiki.browse import wikis
-from llm_wiki.common import FORMAT, WikiError
+from llm_wiki.common import WikiError
 from llm_wiki.repo import GitError, Repo
 from test_browse_wiki import raw
 from test_check import FAKE_KEY
@@ -47,9 +47,6 @@ class EmptyTest(WikiTest):
         self.assertIn("公開した", a.admin("add-scope", "render", "--description", "描画", "--yes"))
         self.assertEqual(a.admin("scopes").split(), ["wiki:", self.world.url, "common", "render"])
         self.assertIn("render", self.world.read("wiki/index.md"))
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace(f"x-llm-wiki-format: {FORMAT}", "x-llm-wiki-format: 1")})
-        a.admin("add-scope", "net", "--description", "通信", "--yes")
-        self.assertIn(f"x-llm-wiki-format: {FORMAT}", self.world.read("wiki/index.md"), "中身を足すと、ページの形の番号も今のものになる")
         self.assertIn("まだ何も変えていない", a.admin("setup-project", "--scope", "render"))
         self.assertFalse((a.project / ".llm-wiki.json").exists())
         a.admin("setup-project", "--scope", "render", "--yes")
@@ -70,6 +67,20 @@ class EmptyTest(WikiTest):
                 (a.repo.git_dir / name).write_bytes(b"")
                 self.assertIn("公開した", a.admin("init-wiki", "--confirm-by", "self", "--yes"))
                 self.assertIn("wiki/index.md", world.files())
+
+    def test_the_answer_for_the_first_contents_does_not_come(self) -> None:
+        """最初の中身は届いたのに、サーバーの返事だけが届かなくても、ふだんと同じ返事になる。"""
+        a, real, sent = self.world.pc("alice"), Repo.push, []
+
+        def push(repo: Repo, commit: str, rules: bool = False) -> str | None:
+            reason = real(repo, commit, rules)
+            sent.append(rules)
+            return "fatal: the remote end hung up unexpectedly" if sent.count(False) == 1 and not rules else reason
+
+        with mock.patch.object(Repo, "push", push):
+            got = a.admin("init-wiki", "--confirm-by", "self", "--yes")
+        self.assertEqual(("公開した" in got, "もう公開されていた" in got, sent.count(False)), (True, False, 1), got)
+        self.assertIn("wiki/index.md", self.world.files())
 
     def test_an_empty_repository_is_explained(self) -> None:
         a = self.world.pc("alice")
@@ -444,19 +455,19 @@ class NoPermissionTest(WikiTest):
     def test_stops_before_the_draft(self) -> None:
         a, said = self.world.pc("alice"), "ERROR: Permission to acme/team-wiki.git denied to alice."
         with mock.patch.object(Repo, "unwritable", return_value=said) as asked:
-            for got in (a.wiki("guide", "ingest"), a.wiki("guide", "maintain"), a.save(evidence(), page())):
+            for got in (a.wiki("guide", "delegate"), a.wiki("guide", "ingest"), a.wiki("guide", "maintain"), a.save(evidence(), page())):
                 self.assertIn("書く権限が無いか、GitHub にログインしていない", self.assertState(got, "stopped"))
                 self.assertIn(said, got)
-            self.assertEqual(asked.call_count, 3)
+            self.assertEqual(asked.call_count, 4)
             self.assertNotIn("書く権限が無い", a.wiki("search", "x"))
-            self.assertEqual(asked.call_count, 3, "読むだけなら確かめない")
+            self.assertEqual(asked.call_count, 4, "読むだけなら確かめない")
             a.repo.update_state(retry_after=time.time() + 60)
             self.assertState(a.wiki("guide", "ingest"), "stopped")  # 出せずに休んでいる理由が、権限のこともある
-            self.assertEqual(asked.call_count, 4)
+            self.assertEqual(asked.call_count, 5)
             with mock.patch.object(Repo, "sync", return_value="通信できない"):
                 a.repo.update_state(unsynced=True)
                 self.assertNotIn("書く権限が無い", a.wiki("guide", "ingest"))
-            self.assertEqual(asked.call_count, 4, "つながらなかった直後は、確かめない")
+            self.assertEqual(asked.call_count, 5, "つながらなかった直後は、確かめない")
         self.assertEqual(list((a.repo.dir / "drafts").glob("*.json")), [])
 
     def test_a_person_who_only_asks_is_not_told_every_time(self) -> None:
@@ -464,7 +475,7 @@ class NoPermissionTest(WikiTest):
         a = self.world.pc("alice")
         a.screen(set={"write": "ask"})
         with mock.patch.object(Repo, "unwritable", return_value="ERROR: Permission to a/b denied to alice.") as asked:
-            for got in (a.wiki("guide", "ingest"), a.save(evidence(), page())):
+            for got in (a.wiki("guide", "delegate"), a.wiki("guide", "ingest"), a.save(evidence(), page())):
                 self.assertState(got, "off")
             asked.assert_not_called()
             for got in (a.wiki("guide", "ingest", "--asked"), a.save(evidence(), page(), args=("--asked",))):
@@ -752,7 +763,7 @@ class SetupTest(WikiTest):
     def test_a_broken_project_setting_can_be_made_again(self) -> None:
         a = self.world.pc("alice")
         file = a.project / ".llm-wiki.json"
-        for bad in ('<<<<<<< HEAD\n{"scope": "net"}\n', "[]", "{}", '{"scope": "net"}', '{"places": {"x": "D:/x"}}', '{"wiki": 123}', '{"wiki": ["x"]}', '{"wiki": "https://example.com:x/y"}'):
+        for bad in ('<<<<<<< HEAD\n{"scope": "net"}\n', "[]", "{}", '{"scope": "net"}', '{"wiki": 123}', '{"wiki": ["x"]}', '{"wiki": "https://example.com:x/y"}'):
             with self.subTest(bad=bad):
                 file.write_text(bad, encoding="utf-8")
                 self.assertRegex(a.wiki("search", "x"), "作り直す|bad_url")
@@ -1162,6 +1173,7 @@ class PurgeWaitingTest(PurgeCase):
         self.assertIn("下書きに戻す", m.admin("purge", "common/old"))
         self.assertIn(f"{reply.id}(common/old, common/keep)は、下書きに戻した", m.admin("purge", "common/old", "--yes"))
         self.assertNotIn("wiki/common/old.md", self.world.files())
+        self.assertIn("残す事実", m.save_again(reply.id))
         self.assertState(m.approve(m.save(f"===== {MARK} remove page common/old", draft=reply.id)), "queued")
         self.assertState(m.wiki("submit"), "published")
         self.assertIn("残す事実", self.world.read("common/keep"))
@@ -1309,7 +1321,7 @@ class MaintainTest(WikiTest):
         a = self.world.pc("alice")
         a.write(evidence(), page())
         self.world.seed({"wiki/common/build/foo.md": self.world.read("common/build/foo").replace("bar.lib が要る。[", "baz.lib が要る。[")})
-        note = "wiki: x を書く\n\nWiki-Change: 20261222000000-aaaaaaaa\nWiki-Review: pass a/b\n"
+        note = "wiki: 新しく書く「x」\n\n- 新しく書く: net/x\n\nWiki-Change: 20261222000000-aaaaaaaa\nWiki-Review: pass a/b\n"
         stream = "".join(f"commit refs/heads/main\ncommitter b <b@x.y> {1798000000 + i} +0000\ndata {len(note.encode())}\n{note}" + ("from refs/heads/main^0\n" if not i else "")
                          + f"M 100644 inline wiki/net/n{i % 9}.txt\ndata {len(str(i))}\n{i}\n\n" for i in range(700))
         git("fast-import", "--quiet", cwd=self.world.remote, data=stream.encode())

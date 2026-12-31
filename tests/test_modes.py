@@ -116,7 +116,7 @@ class DoubtTest(ProposeCase):
             self.assertNotIn("要らないものとして", self.assertState(self.a.save_again(reply.id), "ask"))
             self.assertState(self.a.wiki("save", "--id", reply.id, "--later", "範囲", stdin=""), "later")
         self.assertIn("要らないものとして", self.assertState(self.a.save_again(reply.id), "ask"))
-        self.assertEqual(json.loads(self.drafts()[0].read_text(encoding="utf-8"))["state"], "doubt")  # 前の版が、日数で消さない名前
+        self.assertEqual(json.loads(self.drafts()[0].read_text(encoding="utf-8"))["state"], "doubt")  # 日がたっても消さない
 
     def test_what_is_waiting_to_go_out_stays_when_refused(self) -> None:
         path = self.a.home / ".llm-wiki.json"
@@ -266,6 +266,33 @@ class WriteTest(ProposeCase):
         self.assertIn("- 書き方: 人に頼まれた。", self.a.guide("ingest", "--asked"))
         self.assertIn("# 頼まれて書くとき", self.a.guide("ingest", "--asked"))
 
+    def test_what_the_one_who_hands_over_has_to_read(self) -> None:
+        """任せる側が読むのは、選ぶ条件と渡し方だけ。ページの形と今の wiki の様子は、書く側が読む。"""
+        given, whole = self.a.guide("delegate"), self.a.guide("ingest")
+        for text, there in (("# 裏の `wiki-write` に任せる", (True, False)), ("# 書いてよい条件", (True, True)), ("# 書く手順", (False, True)), ("# 今の wiki", (False, True)), ("下書きの合い言葉", (False, True))):
+            self.assertEqual((text in given, text in whole), there, text)
+        self.assertLess(len(given), len(whole) / 2)
+        # 人に頼まれたときと、人が見ていないときは、任せても早くならない。自分で書く決まりが返る
+        self.assertIn("# 頼まれて書くとき", self.a.guide("delegate", "--asked"))
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+        alone = self.a.guide("delegate")
+        self.assertIn("裏には任せずに", alone)
+        self.assertIn("# 今の wiki", alone)
+        self.assertNotIn("# 裏の `wiki-write` に任せる", alone)
+
+    def test_the_writer_behind_hands_every_question_back(self) -> None:
+        """裏の書き役は人と話せない。どの形の質問でも、最初に、頼んだ側へ返すように言う。"""
+        self.setting(write="auto")
+        self.a.write(evidence(), page())
+        doubt = self.a.save(*TWO, args=("--later", "範囲"))
+        closing = self.a.save(section("close", "common/build/foo", base=self.a.base("common/build/foo"), why="もう使わない"))
+        self.setting(write="propose")
+        fresh = self.a.save(evidence("three"), page("common/three", "三つ目の話題", keywords="three", body="**要点**: 三。[^three]"))
+        for reply in (self.a.save_again(doubt.id), closing, fresh):
+            self.assertRegex(self.assertState(reply, "ask"), r"\A[^\n]+\n[^\n]+\n\n裏で書いている `wiki-write` なら、聞かずに、この返事の全部を")
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+        self.assertNotIn("wiki-write", self.assertState(self.a.save_again(fresh.id), "ask"))  # 返しても、聞ける人がいない
+
     def test_an_unfinished_page_is_asked_wherever_it_is_continued(self) -> None:
         wrong = self.assertState(self.a.save(evidence(), page(confidence="?")), "errors")
         half = self.assertState(self.a.save(evidence(), end="more"), "more")
@@ -322,7 +349,7 @@ class WriteTest(ProposeCase):
 
     def test_only_when_asked(self) -> None:
         self.setting(write="ask")
-        for reply in (self.a.wiki("guide", "ingest"), self.a.save(evidence(), page())):
+        for reply in (self.a.wiki("guide", "delegate"), self.a.wiki("guide", "ingest"), self.a.save(evidence(), page())):
             self.assertState(reply, "off")
         self.assertEqual(self.a.code, 0)
         self.assertIn("今の wiki", self.a.wiki("guide", "ingest", "--asked"))
