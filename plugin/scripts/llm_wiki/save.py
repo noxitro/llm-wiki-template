@@ -82,9 +82,11 @@ class Draft:
             raise WikiError(f"{draft_id} は、{said}", state="queued" if waiting.get("held") else "pending")
         if waiting:
             back = withdraw(session.repo, session.config, session.now, waiting, True, CHANGED)
-            session.notes += [*back_notes(back or []), *(n for n in news.waiting(session.repo) if n not in session.notes)]  # 戻したわけは、次に渡す前に読ませる
+            session.notes += [*back_notes(back or []), *(n for n in news.waiting(session.repo) if n not in session.notes)]
             if canceled(waiting) and back is not None:
                 raise WikiError(f"{draft_id} は、取り消しを頼まれていたので、公開せずに消した。いま渡したものは受け取っていない。書くなら、`--id` を付けずに、全部を新しく渡す", state="errors")
+            if back is not None and (waiting.get("stop") or {}).get("without"):  # 残りに、消したい中身が写っているかもしれない。渡された分だけを見て、残りを読まないまま公開しない
+                raise WikiError(f"{draft_id} は、下書きに戻した({waiting['stop']['reason']})。いま渡したものは、受け取っていない。`save --id {draft_id}` で中身を読み、直してから、もう一度渡す", state="errors")
             session.reload()
         data = read_json(draft_file(session.repo, draft_id))
         if isinstance(data, dict):

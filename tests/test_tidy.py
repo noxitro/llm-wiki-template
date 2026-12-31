@@ -1903,9 +1903,9 @@ class StoppedPageTest(StoppedPageCase):
                 if looked:
                     self.assertIn(f"`save --id {got.id}` を使い、中身を読み、残すページの分を渡し直す(common/b の分は、外してある)", told)
                     self.assertNotIn(self.SECRET, self.a.save_again(got.id))
+                if not looked:  # つながって最初に渡した分は、残りを読ませるために、受け取らない
+                    self.assertIn("もう一度 `purge common/b` を行って確かめる", self.assertState(self.rest(got), "errors"))
                 again = self.assertState(self.rest(got), "review")
-                if not looked:
-                    self.assertIn("もう一度 `purge common/b` を行って確かめる", again + self.a.wiki("search", "x"))
                 self.assertState(self.a.approve(again), "published")
                 self.assertEqual(("甲の直し" in self.world.read("common/a"), self.SECRET in git("log", "-p", "main", cwd=self.world.remote)), (True, False))
                 self.assertIn("消した(", self.a.admin("purge", "common/b", "--yes"))
@@ -2013,9 +2013,30 @@ class StoppedWayTest(StoppedPageCase):
                 more, text = self.above(at, title), page(at, title=title, body=f"**要点**: {self.SECRET}の言い直し。[^two]", base=self.a.base(at))
                 self.assertIn("まだ消し終えていない", self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors"))
                 self.offline(False)
-                told = self.a.save(text, draft=more.id)
+                told = self.assertState(self.a.save(text, draft=more.id), "errors")
+                self.assertIn(f"{more.id} は、下書きに戻した(wiki/common/b.md を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す)。いま渡したものは、受け取っていない", told)
                 self.assertIn(f"{at}: wiki/common/b.md を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す。消し終えたかを、もう一度 `purge common/b` を行って確かめる", told)
+                self.assertState(self.a.save(text, draft=more.id), "conflict")
                 self.a.wiki("discard", more.id)
+
+    def test_what_is_left_is_read_before_it_goes_out(self) -> None:
+        """残りが、審査の要らない質問だけでも、消したい中身が写っているかを読ませる前に、直しと一緒に公開しない。"""
+        for way in ("直し", "後で"):
+            with self.subTest(way=way):
+                self.put(common__a=sound("甲の話", "甲。"), common__b=sound("乙の話", "乙。"), common__d=sound("丁の話", "丁。"))
+                a, b, d = (self.a.base(f"common/{n}") for n in "abd")
+                got = self.a.save(page("common/b", title="乙の話", body=f"**要点**: {self.SECRET}。{CITE}", base=b), section("question", "common/a", base=a, text=f"{self.SECRET} のままでよいか"))
+                token = self.a.review(got)
+                with self.cut(reached=False):
+                    self.assertState(self.a.approve(got, token), "pending")
+                self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors")
+                self.offline(False)
+                more = section("question", "common/d", base=d, text="残すか")
+                told = self.a.save(more, draft=got.id) if way == "直し" else self.a.wiki("save", "--id", got.id, "--later", "版の範囲", stdin="")
+                self.assertIn("消したい中身が写っていれば、除いてから渡す", self.assertState(told, "errors"))
+                self.assertIn(self.SECRET, self.a.save_again(got.id))
+                self.assertState(self.a.save(f"===== {MARK} remove question common/a", more, draft=got.id), "published")
+                self.assertEqual((self.SECRET in git("log", "-p", "main", cwd=self.world.remote), self.asked("common/d")), (False, "残すか"))
 
     def test_what_was_canceled_on_top_of_the_page_to_erase(self) -> None:
         """上に重ねた分が、もう取り消しを頼まれていたら、下見でも、下書きに戻すと言わない。取り消したことは、返事に出す。"""
