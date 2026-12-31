@@ -12,12 +12,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import BY, MARK, SCRIPTS, Reply, WikiTest, evidence, git, page, repo_module, section, swapped
+from helpers import APART, BY, MARK, SCRIPTS, Reply, WikiTest, evidence, git, page, repo_module, section, swapped
 import wiki
 from llm_wiki import draft, output, save
 from llm_wiki.common import WikiError
 from llm_wiki.draft import SAMPLE_MARK
-from llm_wiki.repo import file_lock
+from llm_wiki.repo import Repo, file_lock
 from test_check import FAKE_KEY
 from llm_wiki import check
 
@@ -301,9 +301,21 @@ class GateTest(WikiTest):
         path = self.world.dir / "fix.txt"
         path.write_text("\n".join([f"===== {MARK} draft あ", page(body="**要点**: 直した。[^log]"), f"===== {MARK} end"]), encoding="utf-8")
         said = ("save", "--id", reply.id, "--review", token, "--reviewer", BY)
-        self.assertIn("一緒に渡せない", self.assertState(a.wiki(*said, "--file", str(path)), "errors"))
+        for given in ({"stdin": path.read_text(encoding="utf-8")}, {}):  # 標準入力でも、ファイルでも
+            self.assertIn("一緒に渡せない", self.assertState(a.wiki(*said, *([] if given else ["--file", str(path)]), **given), "errors"))
         self.assertEqual(self.world.commits(), 1)
         self.assertIn("審査に通った文章を公開した", self.assertState(a.wiki(*said), "published"))
+
+    def test_the_word_does_not_wait_for_an_open_input(self) -> None:
+        """審査の合い言葉だけを渡すときは、標準入力が開いたままで何も来なくても、待ち続けない。"""
+        a = self.world.pc("alice")
+        reply = a.save(evidence(), page())
+        run = subprocess.Popen([*APART, "save", "--id", reply.id, "--review", a.review(reply), "--reviewer", BY], cwd=a.project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**os.environ, "LLM_WIKI_HOME": str(a.home)})
+        self.addCleanup(run.kill)
+        with run.stdout, run.stderr, run.stdin:  # 終わるまで、閉じない
+            said, failed = run.stdout.read().decode("utf-8"), run.stderr.read().decode("utf-8", "replace")
+            self.assertEqual((run.wait(timeout=60), "state: published" in said, failed), (0, True, ""))
 
     def test_operations_of_one_draft_on_one_page(self) -> None:
         """自分の区切りどうしを、「ほかの人が変えた」と取り違えない(読み直しても直らないので、終わらなくなる)。"""
@@ -323,6 +335,10 @@ class GateTest(WikiTest):
         retire = section("retire", "common/two", base=at["two"], to="common/four", to_base=at["four"])
         for kind, extra in (("page", page("common/two", base=at["two"], body=None, tags="x")), ("seen", section("seen", "common/two", base=at["two"]))):
             self.assertIn(f"`remove {kind} common/two`", self.assertState(a.save(extra, retire), "errors"))
+        # 同じページを、移してまとめることはできない。移す先とまとめる先が同じでも、止まらずに、そう言う
+        for to in ("common/four", "common/five"):
+            got = a.save(section("move", "common/two", base=at["two"], to="common/five"), section("retire", "common/two", base=at["two"], to=to, to_base=at["four"]))
+            self.assertIn("`remove move common/two`", self.assertState(got, "errors"))
         # まとめ先を移すと、まとめ先のリンクの形が変わる
         for to in ("common/deep/four", "common/four"):
             self.assertState(a.save(section("move", "common/four", base=at["four"], to="common/deep/four"), section("retire", "common/two", base=at["two"], to=to, to_base=at["four"])), "review")
@@ -690,6 +706,22 @@ const char* const keys[] = {"a", "b"};
         self.assertState(self.a.approve(self.pass_on(path, "--id", number)), "queued")
         self.assertState(self.a.wiki("submit"), "published")
         self.assertIn("直した文", self.world.read("common/build/foo"))
+
+    def test_a_fix_for_a_draft_that_must_not_go_out_any_more(self) -> None:
+        """届いたかが分からず、つながらないので、まだ受け取れない直し。置いたままでも、ほかの分を出すのは止めない(直す前の文章は、もう出ない)。"""
+        self.a.admin("settings", "--submit", "manual", "--yes")
+        number, gone = self.assertState(self.a.approve(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page()))), "queued").id, self.world.dir / "gone"
+        with mock.patch.object(Repo, "push", lambda *_: self.world.remote.rename(gone) and "fatal: the remote end hung up unexpectedly"):
+            self.assertState(self.a.wiki("submit"), "pending")
+        path = self.put(self.assertState(self.a.save_again(number), "queued"), page(body="**要点**: 直した文。[^log]"))
+        self.assertIn("もう出さない", self.assertState(self.pass_on(path, "--id", number), "errors"))
+        self.assertIn("頼まれている分(common/build/foo)は、この PC からは、もう出さない。", self.assertState(self.a.wiki("submit"), "pending"))
+        gone.rename(self.world.remote)
+        self.assertIn("公開せずに下書きに戻した", self.assertState(self.a.wiki("submit"), "published"))
+        self.assertIn(path.as_posix(), self.assertState(self.a.save_again(number), "errors"))
+        self.assertState(self.a.approve(self.pass_on(path, "--id", number)), "queued")
+        self.assertState(self.a.wiki("submit"), "published")
+        self.assertEqual(("直した文" in self.world.read("common/build/foo"), self.world.commits()), (True, 2))
 
     def test_giving_up_leaves_the_unreadable_file(self) -> None:
         """受け取っていない直しは、置いたファイルにしか無い。"""

@@ -10,7 +10,8 @@ from helpers import BY, Pc, Reply, WikiTest, evidence, git, page, section
 from test_check import FAKE_KEY
 from llm_wiki import check
 from llm_wiki.apply import Outcome
-from llm_wiki.publish import _still, message, places
+from llm_wiki.publish import VERBS, _still, message, places
+from llm_wiki.save import DONE
 
 FOO, TITLE = "common/build/foo", "foo のリンクが止まる"
 WHY = "3.3 では bar.lib が要らなくなったので、版ごとに分けた。"
@@ -45,6 +46,10 @@ class PageTest(MessageCase):
     def test_a_new_page_says_what_it_is_about(self) -> None:
         self.a.write(evidence(), evidence("ok", title="bar.lib も足した出力"), page(body="**要点**: 止まる。[^log] bar.lib で通る。[^ok]"))
         self.assertNote(f"wiki: 新しく書く「{TITLE}」", "", "foo には bar.lib が要る。", "", f"- 新しく書く: {FOO}", "  根拠: ビルドの出力 / bar.lib も足した出力")
+
+    def test_the_answer_has_a_word_for_each(self) -> None:
+        """公開した後の返事にも、呼び名のどれにも、言い方がある。無いのは、知らせが別に言うものと、管理の操作だけ。"""
+        self.assertEqual(VERBS.keys() ^ DONE.keys(), {"leave", "question", "answered", "shut", "unshut", "scope", "init", "purge"})
 
     def test_an_edit_says_why(self) -> None:
         self.a.write(evidence(), page())
@@ -230,16 +235,20 @@ class TurnedTest(WrittenCase):
         self.assertNote(f"wiki: 見直す「{TITLE}」(ほか 1 件)", "", f"- 見直す: {FOO}「{TITLE}」", f"- 答えの済んだ質問を外す: {FOO}「{TITLE}」", "  丙は要るか")
 
     def test_an_answer_put_in_the_text(self) -> None:
-        """人の答えのとおりに文章を直すと、質問も外れる。"""
+        """人の答えのとおりに文章を直し、`seen` も渡すと、質問も外れる。直しただけなら残るので、外したとは書かない。"""
         self.ask("甲と乙の、どちらを残すか")
-        self.assertState(self.a.approve(self.a.save(section("page", FOO, base=self.a.base(FOO), description="甲だけを残した。", why="甲を残すと決めた。"))), "published")
+        self.assertState(self.a.approve(self.a.save(section("page", FOO, base=self.a.base(FOO), description="書き方を直した。", why="読みにくかった。"))), "published")
+        self.assertNote(f"wiki: 直す「{TITLE}」", "", "読みにくかった。", "", f"- 直す: {FOO}")
+        base = self.a.base(FOO)
+        self.assertState(self.a.approve(self.a.save(section("page", FOO, base=base, description="甲だけを残した。", why="甲を残すと決めた。"), section("seen", FOO, base=base))), "published")
         self.assertNote(f"wiki: 直す「{TITLE}」(ほか 1 件)", "", f"- 直す: {FOO}「{TITLE}」", "  甲を残すと決めた。", f"- 答えの済んだ質問を外す: {FOO}「{TITLE}」", "  甲と乙の、どちらを残すか")
 
     def test_an_answer_that_put_pages_together(self) -> None:
-        """まとめて無くなるページに残っていた質問も、残す方を人の答えで直したなら、外したと書く。"""
+        """まとめて無くなるページに残っていた質問も、人の答えが出てまとめたなら、外したと書く。"""
         self.a.write(evidence("two"), page("common/two", body="**要点**: 影。[^two]", **SHADOW))
         self.ask("foo とまとめるか", "common/two")
-        self.a.write(page(base=self.a.base(FOO), body=f"**要点**: bar.lib が要る。[^{self.stem()}] 影も同じ。[^{self.stem('common/two')}]", why="影の話を足した。"), section("retire", "common/two", base=self.a.base("common/two"), to=FOO))
+        two = self.a.base("common/two")
+        self.a.write(page(base=self.a.base(FOO), body=f"**要点**: bar.lib が要る。[^{self.stem()}] 影も同じ。[^{self.stem('common/two')}]", why="影の話を足した。"), section("retire", "common/two", base=two, to=FOO), section("seen", "common/two", base=two))
         self.assertNote(f"wiki: 直す「{TITLE}」(ほか 2 件)", "", f"- 直す: {FOO}「{TITLE}」", "  影の話を足した。", f"- まとめる: common/two → {FOO}「影がちらつく」", "- 答えの済んだ質問を外す: common/two「影がちらつく」", "  foo とまとめるか")
 
     def test_an_answer_and_another_question(self) -> None:
@@ -251,6 +260,16 @@ class TurnedTest(WrittenCase):
         self.assertState(self.a.approve(self.a.save(section("retire", "common/two", base=two, to=FOO, to_base=foo), section("seen", FOO, base=foo), maintain=True)), "published")
         self.assertIn("丙は要るか", self.world.read(FOO))
         self.assertNote("wiki: まとめる「影がちらつく」(ほか 2 件)", "", f"- まとめる: common/two → {FOO}「影がちらつく」", f"- 答えの済んだ質問を外す: {FOO}「{TITLE}」", "  甲と乙の、どちらを残すか", f"- 見直す: {FOO}「{TITLE}」")
+
+    def test_answers_to_both_questions(self) -> None:
+        """両方のページの質問に答えてまとめたら、それぞれのページの質問を外したと書く。"""
+        self.a.write(evidence("two"), page("common/two", body="**要点**: 影。[^two]", **SHADOW))
+        self.ask("甲と乙の、どちらを残すか")
+        self.ask("foo とまとめるか", "common/two")
+        foo, two = self.a.base(FOO), self.a.base("common/two")
+        self.assertState(self.a.approve(self.a.save(section("retire", "common/two", base=two, to=FOO, to_base=foo), section("seen", "common/two", base=two), section("seen", FOO, base=foo), maintain=True)), "published")
+        self.assertNote("wiki: まとめる「影がちらつく」(ほか 3 件)", "", f"- まとめる: common/two → {FOO}「影がちらつく」", "- 答えの済んだ質問を外す: common/two「影がちらつく」", "  foo とまとめるか",
+                        f"- 見直す: {FOO}「{TITLE}」", f"- 答えの済んだ質問を外す: {FOO}「{TITLE}」", "  甲と乙の、どちらを残すか")
 
     def test_a_question_that_only_moves(self) -> None:
         """残す方に質問が無ければ、まとめる方の質問が移ってきても、外した質問は無い。"""
@@ -429,12 +448,13 @@ class WhyTest(WrittenCase):
 class MissedTest(unittest.TestCase):
     def test_what_did_not_go_in(self) -> None:
         """入れなかった操作も、しようとしたことの名前で書く。入っていても何も変わらなかったものは、書かない。"""
-        for given, draft, expected in (({"op": "verify"}, {}, "確かめる"), ({"op": "seen", "question": {"text": "甲か乙か"}}, {"maintain": True}, "見直す"),
-                                       ({"op": "seen", "question": {"text": "甲か乙か"}}, {}, "答えの済んだ質問を外す"), ({"op": "seen", "question": {}}, {}, None)):
-            with self.subTest(given=given, draft=draft):
+        asked, answered = ({"op": "seen", "question": {"text": "甲か乙か"}, "attended": person} for person in (False, True))
+        for given, more, expected in (({"op": "verify"}, {}, "確かめる"), (answered, {"draft": {"maintain": True}}, "見直す"), (answered, {}, "答えの済んだ質問を外す"),
+                                      ({**answered, "question": {}}, {}, None), (asked, {}, None), (answered, {"unattended": True}, None)):  # 人のいない実行の `seen` では、質問は外れない
+            with self.subTest(given=given, more=more):
                 outcome = Outcome()
                 outcome.did, outcome.dropped = [{"op": "page", "did": "tags", "path": "wiki/common/one.md"}], [{**given, "path": "wiki/common/two.md"}]
-                told = message({"id": "1", "by": BY, "plugin": "", "ops": [], "draft": draft}, outcome, Pages()).split("\n\nWiki-Change: ")[0]
+                told = message({"id": "1", "by": BY, "plugin": "", "ops": [], **more}, outcome, Pages()).split("\n\nWiki-Change: ")[0]
                 self.assertEqual(told.split("\n\n")[2:], [f"今のページに合わず、入れなかった操作: {expected} common/two"] if expected else [])
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import threading
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import quote
@@ -38,6 +39,24 @@ def read_stdin(optional: bool = False) -> bytes:
     return sys.stdin.buffer.read()
 
 
+def anything_given(wait: float = 2) -> bool:
+    """標準入力に、何か渡されているか。開いたままで何も来ない標準入力のために、いつまでも待たない。"""
+    if sys.stdin is None or sys.stdin.isatty():
+        return False
+    stream, found = getattr(sys.stdin.buffer, "raw", sys.stdin.buffer), []  # 緩衝の付いた方で待つと、待ったまま終わるときに Python が落ちる
+
+    def look() -> None:
+        with suppress(OSError):
+            while data := stream.read(65536):
+                if data.strip():
+                    found.append(data)
+                    return
+    reader = threading.Thread(target=look, daemon=True)
+    reader.start()
+    reader.join(wait)
+    return bool(found)
+
+
 def stdin_lines() -> list[str]:
     lines = [ln.strip() for ln in draft.decode(read_stdin()).split("\n") if ln.strip()]
     # Windows PowerShell 5.1 は、既定では、ASCII に無い字を 1 字ずつ `?` に替えて渡す
@@ -57,9 +76,9 @@ UNASKED = ("search", "show", "guide", "save")
 def open_session(args: argparse.Namespace) -> Session:
     command, part = args.command, args.part
     # 探す・読むは待たせない(少し前に取り込んでいれば、それを使う)。ほかは、いつも最新から始める。
-    # 審査は手元の分だけを読む(送り直しの知らせが、審査役にだけ出て、書いた AI に届かなくなるため)
+    # 審査は手元の分だけを読む(送り直しの知らせと、人に聞くことが残っているという知らせが、審査役にだけ出て、書いた AI に届かなくなるため)
     # 続きの部も手元の分だけを読み、初めの部と同じものを見せる(間にほかの人が書くと、行がずれて、どの部にも出ない行ができる)
-    return Session(latest=command not in ("search", "show", "guide", "status", "packet"), local=command == "packet" or command in READS and part > 1,
+    return Session(latest=command not in ("search", "show", "guide", "status", "packet"), local=command == "packet" or command == "show" and args.quiet or command in READS and part > 1,
                    url=setup.named_wiki(setup.load_person(), args.wiki) if args.wiki else "", asked=args.asked or command not in UNASKED)
 
 
@@ -114,22 +133,23 @@ def run(session: Session, args: argparse.Namespace) -> str:
             close = search.close_tags(index, tags) if tags and not hits else []
         return report.with_heading(session, search.render(hits, total, words, not (session.absent or session.hidden_pages), bool(tags), close) + report.forgotten(session), listed=bool(hits))
     if args.command == "show":
-        return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages, args.quiet)
+        return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages)
     if args.command == "guide":
         return report.guide(session, args.name, args.asked)
     if args.command == "status":
         return report.status(session)
     if args.command == "save":
-        if args.review and args.file:  # 黙って無視すると、直しも公開したつもりになる
+        if args.review and (args.file or anything_given()):  # 黙って無視すると、直しも公開したつもりになる
             raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
         file = find_file(args.file) if args.file else None
         placed = draft.stamp(file) if file else None
-        text = None if args.review else draft.decode(file.read_bytes() if file else read_stdin(optional=bool(args.id)))
+        text = "" if args.review else draft.decode(file.read_bytes() if file else read_stdin(optional=bool(args.id)))
         reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended, placed, args.part)
         if file and not reply.unread:
             draft.clear(file, placed)
         # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む。読めなかったときだけは、番号では、前に受け取った分の返事になる
         args.again = f"save --id {reply.draft.id}" if reply.draft and not reply.unread else ""
+        args.shown = reply.shown
         return reply.render()
     if args.command == "packet":
         return save.packet(session, args.id, args.part)
@@ -163,7 +183,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--top", type=int)
     p = add("show", "ページか根拠を読む")
     p.add_argument("pages", nargs="+", help="common/build/foo の形。`-` なら標準入力から読む")
-    p.add_argument("--quiet", action="store_true", help="人に聞くことが残っていても、知らせない(審査するとき)")
+    p.add_argument("--quiet", action="store_true", help="手元の分だけを読み、ほかの書き込みのことも、人に聞くことも知らせない(審査するとき)")
     p = add("guide", "決まりと、今の wiki の様子を読む")
     p.add_argument("name", choices=sorted(report.GUIDES))
     add("status", "設定と、出していない書き込みを見る")
@@ -225,7 +245,7 @@ def keep_words(argv: list[str]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     setup_streams()
     args = parser().parse_args(keep_words(sys.argv[1:] if argv is None else argv))
-    args.again = ""
+    args.again, args.shown = "", lambda: None
     session = None
     launcher.remember()
     try:
@@ -241,7 +261,8 @@ def main(argv: list[str] | None = None) -> int:
                 if session.picked:
                     session.notes.append(f"この後に動かすコマンドにも、`{session.picked.strip()}` を付ける")
                 text = run(session, args)
-        emit(text, args.part, args.again, session.notes if session else [])
+        if emit(text, args.part, args.again, session.notes if session else [], session.told if session else []):
+            args.shown()
         return 0
     except WikiError as e:
         # 途中で止まっても、ほかの書き込みがどうなったかは伝える(もう一度は出ない)
