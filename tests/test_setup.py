@@ -12,7 +12,7 @@ from unittest import mock
 from helpers import Reply, WikiTest, World, evidence, git, page, repo_module, section, swapped
 from llm_wiki import manage, report, setup
 from llm_wiki.browse import wikis
-from llm_wiki.common import FORMAT, WikiError
+from llm_wiki.common import WikiError
 from llm_wiki.repo import GitError, Repo
 from test_browse_wiki import raw
 from test_check import FAKE_KEY
@@ -47,9 +47,6 @@ class EmptyTest(WikiTest):
         self.assertIn("公開した", a.admin("add-scope", "render", "--description", "描画", "--yes"))
         self.assertEqual(a.admin("scopes").split(), ["wiki:", self.world.url, "common", "render"])
         self.assertIn("render", self.world.read("wiki/index.md"))
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace(f"x-llm-wiki-format: {FORMAT}", "x-llm-wiki-format: 1")})
-        a.admin("add-scope", "net", "--description", "通信", "--yes")
-        self.assertIn(f"x-llm-wiki-format: {FORMAT}", self.world.read("wiki/index.md"), "中身を足すと、ページの形の番号も今のものになる")
         self.assertIn("まだ何も変えていない", a.admin("setup-project", "--scope", "render"))
         self.assertFalse((a.project / ".llm-wiki.json").exists())
         a.admin("setup-project", "--scope", "render", "--yes")
@@ -751,7 +748,7 @@ class SetupTest(WikiTest):
     def test_a_broken_project_setting_can_be_made_again(self) -> None:
         a = self.world.pc("alice")
         file = a.project / ".llm-wiki.json"
-        for bad in ('<<<<<<< HEAD\n{"scope": "net"}\n', "[]", "{}", '{"scope": "net"}', '{"places": {"x": "D:/x"}}', '{"wiki": 123}', '{"wiki": ["x"]}', '{"wiki": "https://example.com:x/y"}'):
+        for bad in ('<<<<<<< HEAD\n{"scope": "net"}\n', "[]", "{}", '{"scope": "net"}', '{"wiki": 123}', '{"wiki": ["x"]}', '{"wiki": "https://example.com:x/y"}'):
             with self.subTest(bad=bad):
                 file.write_text(bad, encoding="utf-8")
                 self.assertRegex(a.wiki("search", "x"), "作り直す|bad_url")
@@ -984,7 +981,7 @@ class MaintainTest(WikiTest):
         a = self.world.pc("alice")
         a.write(evidence(), page())
         self.world.seed({"wiki/common/build/foo.md": self.world.read("common/build/foo").replace("bar.lib が要る。[", "baz.lib が要る。[")})
-        note = "wiki: x を書く\n\nWiki-Change: 20261222000000-aaaaaaaa\nWiki-Review: pass a/b\n"
+        note = "wiki: 新しく書く「x」\n\n- 新しく書く: net/x\n\nWiki-Change: 20261222000000-aaaaaaaa\nWiki-Review: pass a/b\n"
         stream = "".join(f"commit refs/heads/main\ncommitter b <b@x.y> {1798000000 + i} +0000\ndata {len(note.encode())}\n{note}" + ("from refs/heads/main^0\n" if not i else "")
                          + f"M 100644 inline wiki/net/n{i % 9}.txt\ndata {len(str(i))}\n{i}\n\n" for i in range(700))
         git("fast-import", "--quiet", cwd=self.world.remote, data=stream.encode())

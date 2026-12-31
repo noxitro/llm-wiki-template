@@ -85,14 +85,11 @@ class ProcessTest(_Home):
         self.assertTrue(process._gone(10))
         self.assertNotEqual(process.ensure()["pid"], first["pid"])
 
-    def test_changed_program_is_replaced_but_newer_is_kept(self) -> None:
+    def test_changed_program_is_replaced(self) -> None:
         first = process.ensure()
+        self.assertTrue(process._usable(first))
+        self.assertFalse(process._usable({**first, "root": str(self.dir / "gone")}), "起動した方のプラグインが、もう無い")
         with mock.patch.object(process, "build", return_value="another"):
-            state = {**first, "version": "999.0.0"}
-            write_json(process.folder() / process.STATE, state)
-            self.assertEqual(process.ensure(), state, "相手の方が新しければ、入れ替えない")
-            self.assertFalse(process._usable({**state, "root": str(self.dir / "gone")}), "その版のプラグインが、もう無い")
-            write_json(process.folder() / process.STATE, first)
             second = process.ensure()
         self.assertNotEqual(second["pid"], first["pid"])
 
@@ -456,7 +453,7 @@ class OpenerTest(unittest.TestCase):
 
     def test_nothing_usable(self) -> None:
         self.assertFinds(None)
-        self.in_claude(self.cached("0.9.0", browse=False))
+        self.in_claude(self.cached("1.1.0", browse=False))  # 同じ名前の、別のプラグイン
         self.assertFinds(None)
 
     def test_broken_records(self) -> None:

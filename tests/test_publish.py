@@ -1067,18 +1067,6 @@ class ResendTest(PublishCase):
         self.offline(False)
         self.assertState(b.approve(b.save_again(reply.id)), "published")
 
-    def test_an_old_plugin_does_not_send(self) -> None:
-        a = self.world.pc("alice")
-        reply = a.save(evidence(), page())
-        self.offline(True)
-        self.assertState(a.approve(reply), "pending")
-        self.offline(False)
-        self.retry_now(a)
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("x-llm-wiki-format: 2", "x-llm-wiki-format: 99")})
-        self.assertIn("プラグインが古い", a.wiki("search", "x"))
-        self.assertNotIn("wiki/common/build/foo.md", self.world.files())
-        self.assertEqual(len(a.outbox()), 1)
-
 
 class LayerTest(PublishCase):
     """まだ公開していない書き込みが重なった文章を読んで、書いたとき。"""
@@ -1375,7 +1363,7 @@ class RefusedTest(PublishCase):
             told = self.assertState(a.approve(good), "published")
         self.assertIn("下書きに戻した: common/bad", told)
         self.assertNotIn("この PC に残してある", told)  # 始めに試したときの知らせは、もう古い
-        self.assertLessEqual(len(tried), 7)  # 前は、先を越されたと取り違えて、毎回 push_attempts の回数まで出し直していた
+        self.assertLessEqual(len(tried), 7)  # 先を越されたと取り違えて、毎回 push_attempts の回数まで出し直したりしない
         self.assertIn(f"{bad.id}(errors): common/bad — サーバーが受け取らなかった", a.wiki("status"))
 
     def test_what_came_back_before_the_new_one_went_out_is_told(self) -> None:

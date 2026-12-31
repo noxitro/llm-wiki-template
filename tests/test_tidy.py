@@ -879,27 +879,6 @@ class KeptQuestionTest(QuestionCase):
                 self.assertState(self.a.approve(self.a.save(more, draft=got.id)), "published")
                 self.assertEqual(self.asked(), left)
 
-    def test_what_an_older_version_left(self) -> None:
-        """前の版の下書きと、ためた分には、だれが渡したかが無い。落ちずに、質問を残す。"""
-        def older(data: dict) -> dict:
-            data.pop("attended", None)
-            for op in data.get("ops") or []:
-                op.pop("attended", None), op.pop("question", None) if op["op"] == "page" else None
-            return {**data, "draft": older(data["draft"])} if data.get("draft") else data
-
-        got = self.fix(self.a, self.a.base("common/a"))
-        file = self.a.repo.dir / "drafts" / f"{got.id}.json"
-        file.write_text(json.dumps(older(json.loads(file.read_text(encoding="utf-8")))), encoding="utf-8")
-        self.assertIn(self.KEPT, self.assertState(self.a.approve(self.a.save_again(got.id)), "published"))
-        base = self.b.base("common/a")
-        self.offline(True)
-        self.assertState(self.b.approve(self.fix(self.b, base, "丙。")), "pending")
-        for file in self.b.outbox():
-            file.write_text(json.dumps(older(json.loads(file.read_text(encoding="utf-8")))), encoding="utf-8")
-        self.offline(False)
-        self.assertIn(self.KEPT, self.b.wiki("search", "x"))
-        self.assertEqual((self.asked(), "丙。" in self.world.read("common/a")), ("どちらを使うか", True))
-
     def test_the_other_ways_to_touch_a_page(self) -> None:
         done = self.assertState(self.a.save(section("move", "common/a", base=self.a.base("common/a"), to="common/z")), "published")
         self.assertIn(self.KEPT + "common/z", done)

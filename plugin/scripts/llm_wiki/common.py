@@ -20,9 +20,6 @@ RULES_DIR = PLUGIN_ROOT / "rules"
 CONFIG_FILE = PLUGIN_ROOT / "wiki.config.json"
 PAGE_REPO_DIR = PLUGIN_ROOT / "page-repo"
 
-# ページの形の番号。形を変えて、古い版のプラグインが書くと壊れるようになったときだけ上げる
-FORMAT = 2
-
 # ページのリポジトリの中の場所。wiki/ が OKF のバンドルのルート
 BUNDLE = "wiki"
 RAW = "raw"
@@ -54,7 +51,6 @@ X_SEEN_BY_PERSON = X + "seen-by-person"
 X_UNUSED = X + "unused"
 X_KIND = X + "kind"
 X_FROM = X + "from"
-X_FORMAT = X + "format"
 X_RECHECK_WHEN = X + "recheck-when"
 X_SESSION = X + "session"
 X_AUTO = X + "auto"

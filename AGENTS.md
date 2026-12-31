@@ -31,7 +31,6 @@
 - 1 つの項目は 1 か所でだけ決める。種類・見出し・上限・期限・タグ・手順・点検はプラグイン、確定の条件と書く方針はページのリポジトリの `rules` ブランチ。`main` には知見と根拠だけを置き、決まりを読まない。`rules` が「無い」のと「取り寄せられない」のを区別し、取り寄せられないときは、読む側だけが続ける。
 - ページのリポジトリに残すコミットの文は、`publish.message` で組み立てる。AI に書かせるのは、直した理由(`why`)だけ。公開した後は直せないので、実際に変わったこと(`apply.Outcome.did`)だけを並べ、点検や審査を通していない文字と、消すものの題名を入れない。1 行目や場所の並べ方を変えるときは、それを読む `publish.places` と `plugin/browse/changes.js` の `called` も直す。
 - 書く方針は、置かないのがふつうの使い方。無いことを知らせたり、決めるよう促したりしない。
-- ページの形を、古い版が読み書きできない形に変えるときは、`common.py` の `FORMAT` と `plugin/page-repo/wiki/index.md` の `x-llm-wiki-format` を上げる。
 - 閲覧の画面は読むだけにする。変えられるのは、設定の画面(`/api/settings`)だけで、できることは `settings.py` の `handle` に並べたものだけ: 人ごとの設定、wiki の登録と、外すこと、最初の中身と scope、確定の条件と方針(`rules` ブランチ)、プロジェクトの設定のファイル、アイコン、書き直された履歴に合わせること。履歴を合わせるのは、人がブラウザか canvas の画面で押したときだけで、コマンドや pane からの頼みは断る(AI が代わりに認める道を作らない)。ページと根拠は、画面からは変えない。公開したものを消す機能は作らない(リポジトリに書ける人が、git で消す)。
 - 設定は、画面だけで済むようにする(AI のトークンを使わせない)。設定のためのスキルは作らず、AI は `/wiki-settings` を案内するだけにする。画面を出せない所では、人が `wiki_admin.py` を打つ。スキルに、画面のコマンドと同じ名前(`wiki-settings`)を付けない(Claude Code がコマンドの方を登録しなくなる)。
 - 枠の中に出せるのは、設定の画面だけ(そこから読む画面へは、`/api/open` で、いつものブラウザに開く)。画面とサーバーは、HTML の文字列を作らず、外のファイルを読まない(CSP と Trusted Types で止まる)。`plugin/browse/` を直したら、`wiki.py browse` をもう一度動かすと、新しいサーバーに入れ替わる。
@@ -41,3 +40,4 @@
 - テスト: `python tests/run.py`(同時に動かす。語を渡すと、名前に含むものだけ)。マニフェストの検査: `claude plugin validate .` と `claude plugin validate plugin`。pane のテスト: `claude plugin test plugin`
 - `main` にマージする条件にするテストは、`test.yml` の `passed` 1 つだけ(GitHub の設定で必須にする)。ジョブを足したら、`passed` の `needs` と判定にも足す。`passed` の名前は変えず、`test.yml` に `paths` の絞り込みを付けない(検査が始まらず、マージできないまま待ち続ける)。
 - 機能を変えたら README.md(日本語)を同じ変更で直す。
+- PR を作ったら、`~/.config/nox/github-templates/docs/pr-review.md` の手順で独立した審査をする。無ければ[同じファイル](https://github.com/noxitro/github-templates/blob/main/docs/pr-review.md)を読む。

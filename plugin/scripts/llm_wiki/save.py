@@ -172,7 +172,7 @@ def waiting_drafts(repo: Repo, older_than: float = 0) -> list[dict]:
 
 # 新しいページを選んでもらうのを待っている下書き(日がたつと消す)
 CANDIDATE = ("ask", "later")
-# 書くことは決まっていて、迷った所の答えだけを待っている下書き。前の版は CANDIDATE の分を日数で消すので、別の名前にする
+# 書くことは決まっていて、迷った所の答えだけを待っている下書き(日がたっても消さない)
 DOUBT = "doubt"
 
 
@@ -354,7 +354,7 @@ class Builder:
 
     def _asked(self, s: Section, doc: Doc | None) -> dict:
         """読んだ時に付いていた質問と、この区切りを、人がいる作業が渡したか(apply._answered が見る)。"""
-        return {"question": pages.question_of(doc) if doc else {}, "attended": " ".join(s.key) in (self.draft.data.get("attended") or [])}
+        return {"question": pages.question_of(doc) if doc else {}, "attended": " ".join(s.key) in self.draft.data["attended"]}
 
     def _ids(self, text: str) -> str:
         """下書きの中の短い名前を、根拠のファイルの名前に置き換える。"""
@@ -628,7 +628,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         if done:
             return done
     # 新しいページを選んでもらうかは、書き始めた所の書き方で決める。続きをする所の書き方や、頼まれた印では変えない
-    draft.data.setdefault("propose", session.write == "propose" and not (asked or draft.data.get("asked") or draft.data["maintain"]))
+    draft.data.setdefault("propose", session.write == "propose" and not (asked or draft.data["maintain"]))
     if answered:
         draft.data.pop("unsure", None)
     # 選んでもらうのを待つだけで、迷った所が無ければ、今あるページの直しは待たせない(_wait)
