@@ -141,6 +141,16 @@ class RuleTest(unittest.TestCase):
         for text in (read(PLUGIN / "rules" / "ingest.md"), save.CHOOSE, read(ROOT / "README.md")):
             self.assertIn(line, text)
         self.assertIn("ingest", report.GUIDES["maintain"])  # 見直しで聞くときも、同じ決まりを読む
+        for text in ("「下記の知見を wiki に書きますか?」", "質問の画面の中に"):  # 頼まれて書くときは、下書きの前に聞くので、save の返事が届かない
+            self.assertIn(text, read(PLUGIN / "rules" / "asked.md"))
+
+    def test_a_question_left_on_a_page_is_asked_in_one_way(self) -> None:
+        """ページに残った質問は、読んだとき・見直し・画面からの頼みの、どこから聞いても、どのページのことかが分かり、分からないと答えられる。"""
+        how = "ページは、パスでなく題名で質問の文に書き、「分からない」も選べるようにする"
+        for text in (read(PLUGIN / "rules" / "query.md"), read(PLUGIN / "rules" / "maintain.md"), save.HOW_TO_ASK, read(PLUGIN / "browse" / "care.js")):
+            self.assertIn(how, text)
+        for name, text in (("rules/query.md", "「分からない」なら、何もせずに続ける"), ("rules/maintain.md", "人にも分からなければ、`seen` を付けずに残す"), ("browse/care.js", "「分からない」なら、何も変えないで")):
+            self.assertIn(text, read(PLUGIN / name))
 
     def test_guides_are_real_files(self) -> None:
         self.assertEqual({"asked", *(n for names in report.GUIDES.values() for n in names)}, {p.stem for p in RULES})

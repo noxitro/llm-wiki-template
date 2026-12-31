@@ -252,6 +252,14 @@ class TurnedTest(WrittenCase):
         self.assertIn("丙は要るか", self.world.read(FOO))
         self.assertNote("wiki: まとめる「影がちらつく」(ほか 2 件)", "", f"- まとめる: common/two → {FOO}「影がちらつく」", f"- 答えの済んだ質問を外す: {FOO}「{TITLE}」", "  甲と乙の、どちらを残すか", f"- 見直す: {FOO}「{TITLE}」")
 
+    def test_a_question_that_only_moves(self) -> None:
+        """残す方に質問が無ければ、まとめる方の質問が移ってきても、外した質問は無い。"""
+        self.a.write(evidence("two"), page("common/two", body="**要点**: 影。[^two]", **SHADOW))
+        self.ask("丙は要るか", "common/two")
+        self.assertState(self.a.approve(self.a.save(section("retire", "common/two", base=self.a.base("common/two"), to=FOO, to_base=self.a.base(FOO)), maintain=True)), "published")
+        self.assertIn("丙は要るか", self.world.read(FOO))
+        self.assertNote("wiki: まとめる「影がちらつく」", "", f"- まとめる: common/two → {FOO}")
+
     def test_a_question_that_was_not_put(self) -> None:
         """前の質問が残っていれば、新しい質問はページに入らず、見直しの作業で、見直した印だけが付く。"""
         for text in ("甲と乙の、どちらを残すか", "丙は要るか"):
