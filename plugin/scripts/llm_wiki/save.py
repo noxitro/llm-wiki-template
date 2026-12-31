@@ -1003,6 +1003,8 @@ def _unmerge(draft: Draft, change: dict, source: str) -> str:
 
 def _conflict(draft: Draft, change: dict, outcome: Outcome) -> Reply:
     lines = ["ほかの人の書き込みとぶつかった。次のページを show で読み直し、今の文章を生かして書き直す。base は、新しく出た番号にする。前に渡した項目と本文は、1 回で全部渡し直す。", ""]
+    if draft.data.get("owed"):
+        lines = [f"公開せずに下書きに戻した理由: {draft.data['reason']}", "", *lines]
     for c in outcome.conflicts:
         lines.append(f"- {c.describe()}")
         if c.reason == "stay":

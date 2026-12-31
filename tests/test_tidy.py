@@ -1848,8 +1848,8 @@ class StoppedPurgeTest(StoppedCase):
                     self.a.wiki("discard", got.id)
 
 
-class StoppedPageTest(StoppedCase):
-    SECRET = "消したい中身"
+class StoppedPageCase(StoppedCase):
+    SECRET = "合い鍵は 77312"
 
     def both(self, tried: bool):
         """a と b を 1 回で直した分が、公開を待っている。b の新しい文が、消したい中身。"""
@@ -1869,6 +1869,25 @@ class StoppedPageTest(StoppedCase):
         """返事のとおりに、残すページの分だけを渡し直す。"""
         return self.a.save(page("common/a", title="甲の話", body="**要点**: 甲の直し。[^log]", base=self.base), draft=got.id)
 
+    def went(self, way: str, tried: bool, more: bool = False):
+        """消すページの文章を、ほかのページにまとめたか移した分が、公開を待っている。more なら、関わりの無いページ(common/d)も、一緒に直してある。"""
+        self.put(common__a=sound("甲の話", "甲。"), common__b=sound("乙の話", "乙。"), common__c=None, common__d=sound("丁の話", "丁。"))
+        a, b = self.a.base("common/a"), self.a.base("common/b")
+        at, title = ("common/a", "甲の話") if way == "まとめる" else ("common/c", "乙の話")
+        how = section("retire", "common/b", base=b, to="common/a", to_base=a) if way == "まとめる" else section("move", "common/b", base=b, to="common/c")
+        got = self.a.save(evidence(), how, page(at, title=title, body=f"**要点**: {self.SECRET}。[^log]", base=a if way == "まとめる" else b), *([page("common/d", title="丁の話", body="**要点**: 丁の直し。[^log]", base=self.a.base("common/d"))] if more else []), maintain=True)
+        token = self.a.review(got)
+        if tried:
+            with self.cut(reached=False):
+                self.assertState(self.a.approve(got, token), "pending")
+        else:
+            self.offline(True)
+            self.assertState(self.a.approve(got, token), "pending")
+        self.offline(False)
+        return got, at, title
+
+
+class StoppedPageTest(StoppedPageCase):
     def test_what_a_person_wants_to_erase_is_not_handed_in_again(self) -> None:
         """返事のとおりに、残すページの分を渡し直しても、消すページの分は公開されない。つながらない間に、続けて直しを渡していても同じ。"""
         for tried, hasty, looked in ((False, False, True), (True, False, True), (True, True, True), (True, True, False)):
@@ -1890,39 +1909,6 @@ class StoppedPageTest(StoppedCase):
                 self.assertState(self.a.approve(again), "published")
                 self.assertEqual(("甲の直し" in self.world.read("common/a"), self.SECRET in git("log", "-p", "main", cwd=self.world.remote)), (True, False))
                 self.assertIn("消した(", self.a.admin("purge", "common/b", "--yes"))
-
-    def test_where_the_page_to_erase_went(self) -> None:
-        """消すページの文章をまとめたか移した先も、下書きに残さない。それしか無ければ、書き込みごと取り消す。"""
-        for way, tried in (("まとめる", True), ("まとめる", False), ("移す", True), ("移す", False)):
-            with self.subTest(way=way, tried=tried):
-                self.put(common__a=sound("甲の話", "甲。"), common__b=sound("乙の話", "乙。"), common__c=None, common__d=sound("丁の話", "丁。"))
-                a, b, d = (self.a.base(f"common/{n}") for n in "abd")
-                went = [section("retire", "common/b", base=b, to="common/a", to_base=a), page("common/a", title="甲の話", body=f"**要点**: 甲と{self.SECRET}。[^log]", base=a)] if way == "まとめる" else \
-                    [section("move", "common/b", base=b, to="common/c"), page("common/c", title="乙の話", body=f"**要点**: {self.SECRET}。[^log]", base=b)]
-                rest = page("common/d", title="丁の話", body="**要点**: 丁の直し。[^log]", base=d)
-                for alone in (False, True):
-                    got = self.a.save(evidence(), *went, *([] if alone else [rest]), maintain=True)
-                    token = self.a.review(got)
-                    if tried:
-                        with self.cut(reached=False):
-                            self.a.approve(got, token)
-                        self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors")
-                        self.offline(False)
-                        told = self.a.wiki("search", "x")
-                    else:
-                        self.offline(True)
-                        self.assertState(self.a.approve(got, token), "pending")
-                        told = self.a.admin("purge", "common/b", "--yes")
-                        self.offline(False)
-                    if alone:
-                        self.assertEqual(("取り消した" in told, got.id in self.a.wiki("status")), (True, False))
-                        continue
-                    self.assertIn(f"(common/b、common/{'a' if way == 'まとめる' else 'c'} の分は、外してある。消すページの文章が入った先も外した", told)
-                    self.assertNotIn(self.SECRET, self.a.save_again(got.id))
-                    self.assertState(self.a.approve(self.assertState(self.a.save(rest, draft=got.id), "review") and self.a.save_again(got.id)), "published")
-                    d = self.a.base("common/d")
-                    rest = page("common/d", title="丁の話", body="**要点**: 丁の続き。[^log]", base=d)
-                self.assertEqual(("丁の直し" in self.world.read("common/d"), self.SECRET in git("log", "-p", "main", cwd=self.world.remote)), (True, False))
 
     def test_how_to_make_sure_it_is_erased(self) -> None:
         """消すように頼んだ後、つながってすぐに、同じ下書きの直しか取り消しを渡しても、消し終えたかの確かめ方は伝わる。"""
@@ -1988,6 +1974,49 @@ class StoppedPageTest(StoppedCase):
             self.a.admin("close-scope", "again", "--why", "使わない", "--yes")
         self.assertState(self.a.wiki("discard", next(f.stem for f in self.a.outbox())), "errors")
         self.assertIn("取り消しを頼まれている。この PC からは、もう出さない。", self.a.admin("close-scope", "again", "--why", "使わない", "--yes"))
+        self.a.admin("open-scope", "again", "--yes")
+        self.assertNotIn("取り消しを頼まれている", self.a.admin("open-scope", "again", "--yes"))
+
+
+class StoppedWayTest(StoppedPageCase):
+    def test_where_the_page_to_erase_went(self) -> None:
+        """消すページをまとめるか移す書き込みは、消したい中身がほかのページにも入っているので、一緒に書いたページの分も、下書きに戻さずに取り消す。"""
+        for way, tried in (("まとめる", True), ("まとめる", False), ("移す", True), ("移す", False)):
+            with self.subTest(way=way, tried=tried):
+                got, *_ = self.went(way, tried, more=True)
+                told = self.a.admin("purge", "common/b", "--yes") + self.a.wiki("search", "x")
+                self.assertEqual(("取り消した" in told, got.id in self.a.wiki("status"), self.a.outbox(), "wiki/common/b.md" in self.world.files()), (True, False, [], False))
+                self.assertNotIn(self.SECRET, git("log", "-p", "main", cwd=self.world.remote))
+
+    def test_what_was_written_on_top_of_where_it_went(self) -> None:
+        """まとめた先か移した先を、続けて直した別の書き込みは、消したい中身が写っているかもしれないと伝えて、下書きに戻す。"""
+        for way, tried in (("まとめる", True), ("まとめる", False), ("移す", True), ("移す", False)):
+            with self.subTest(way=way, tried=tried):
+                _, at, title = self.went(way, tried)
+                self.offline(True)
+                more = self.a.save(evidence("two", "> build\nもう一度"), page(at, title=title, body=f"**要点**: {self.SECRET}の続き。[^two]", base=self.a.base(at)))
+                self.assertState(self.a.approve(more), "pending")
+                told = self.a.admin("purge", "common/b", "--yes")
+                self.offline(False)
+                told += self.a.admin("purge", "common/b", "--yes")
+                self.assertIn("を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す", told)
+                self.assertIn("公開せずに下書きに戻した理由: wiki/common/b.md を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す", self.assertState(self.a.save_again(more.id), "conflict"))
+                self.assertEqual((self.a.outbox(), "wiki/common/b.md" in self.world.files()), ([], False))
+                self.a.wiki("discard", more.id)
+
+    def test_two_pages_to_erase(self) -> None:
+        """同じ書き込みの 2 ページを、続けて消すように頼まれたら、残るページは無いので取り消す。1 ページ目の確かめ方も、消えない。"""
+        for online in (False, True):
+            with self.subTest(online=online):
+                self.both(True)
+                self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors")
+                if online:
+                    self.offline(False)
+                told = self.a.admin("purge", "common/a", "--yes")
+                if not online:
+                    self.offline(False)
+                told += self.a.wiki("search", "x")
+                self.assertEqual(("取り消した" in told, "もう一度 `purge common/b` を行って確かめる" in told, self.a.outbox(), "書きかけ" in self.a.wiki("status")), (True, True, [], False))
 
 
 class MergingCase(QuestionCase):

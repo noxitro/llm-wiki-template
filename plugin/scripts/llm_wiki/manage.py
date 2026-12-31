@@ -97,9 +97,9 @@ def refuse_closed(tree: Tree, scope: str, there: dict, url: str) -> None:
         raise WikiError(f"scope「{scope}」は、使わないことにしてある({shut['closed_at'][:10]}、{shut['closed_user']} が決めた。理由: {shut['closed_why']})ので、選べない。また使うなら、先に `wiki_admin.py open-scope {scope}` で開ける。使わないなら、ほかの scope を選ぶ", state="errors")
 
 
-def _canceling(repo: Repo, path: str, name: str = "") -> str:
-    """その操作(name は、閉じるか開ける scope)が、取り消しを頼まれて、つながるのを待っているなら、その知らせ。"""
-    asked = any(canceled(c) and any(op["path"] == path and name in ("", op.get("name")) for op in c["ops"]) for c in Outbox(repo).load())
+def _canceling(repo: Repo, path: str, mark: tuple[str, str] | None = None) -> str:
+    """その操作(mark は、閉じるか開ける操作と、その scope)が、取り消しを頼まれて、つながるのを待っているなら、その知らせ。"""
+    asked = any(canceled(c) and any(op["path"] == path and mark in (None, (op["op"], op.get("name"))) for op in c["ops"]) for c in Outbox(repo).load())
     return f"。ただし、取り消しを頼まれている。{STOPPED}。要るなら、つながるようになってから、もう一度行う" if asked else ""
 
 
@@ -227,11 +227,11 @@ def mark_there(repo: Repo, tree: Tree, person: dict, name: str, why: str | None)
         raise WikiError(f"scope「{one_line(name)}」は無い。今あるのは: {', '.join(tree.scopes())}", state="errors")
     shut = pages.closed_scopes(text).get(name)
     if why is None:
-        return "" if shut else f"scope {name} は、閉じていない{_canceling(repo, HOME_PAGE, name)}"
+        return "" if shut else f"scope {name} は、閉じていない{_canceling(repo, HOME_PAGE, ('unshut', name))}"
     if not why or len(why) > WHY_MAX:
         raise WikiError(f"理由は、1〜{WHY_MAX} 文字の 1 行で書く(今は {len(why)} 文字)", state="errors")
     _refuse_leaks("理由", why, person)
-    return f"scope {name} は、もう閉じてある(理由: {shut['closed_why']})。理由を変えるなら、`open-scope` の後に、もう一度閉じる{_canceling(repo, HOME_PAGE, name)}" if shut else ""
+    return f"scope {name} は、もう閉じてある(理由: {shut['closed_why']})。理由を変えるなら、`open-scope` の後に、もう一度閉じる{_canceling(repo, HOME_PAGE, ('shut', name))}" if shut else ""
 
 
 def mark_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str, why: str | None) -> str:
