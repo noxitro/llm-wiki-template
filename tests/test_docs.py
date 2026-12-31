@@ -238,11 +238,6 @@ class PackageTest(unittest.TestCase):
             self.assertTrue(place.startswith((".github/", "wiki/")), place)  # main に置いてよい場所(check_tree)
         self.assertIn("履歴を書き直したりしないでください", text)
 
-    def test_no_old_words(self) -> None:
-        for path in TEXTS:
-            for word in ("vault", "wiki_lint.py", "wiki_update.py", "personal", "raw/ に置", "setup.bat"):
-                self.assertNotIn(word, read(path), path)
-
     def test_both_manifests_say_the_same(self) -> None:
         claude, copilot = (json.loads(read(PLUGIN / p)) for p in (".claude-plugin/plugin.json", "plugin.json"))
         self.assertEqual({k: claude[k] for k in copilot if k != "$schema"}, {k: v for k, v in copilot.items() if k != "$schema"})

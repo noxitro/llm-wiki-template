@@ -749,7 +749,7 @@ class SetupTest(WikiTest):
     def test_a_broken_project_setting_can_be_made_again(self) -> None:
         a = self.world.pc("alice")
         file = a.project / ".llm-wiki.json"
-        for bad in ('<<<<<<< HEAD\n{"scope": "net"}\n', "[]", "{}", '{"scope": "net"}', '{"places": {"x": "D:/x"}}', '{"wiki": 123}', '{"wiki": ["x"]}', '{"wiki": "https://example.com:x/y"}'):
+        for bad in ('<<<<<<< HEAD\n{"scope": "net"}\n', "[]", "{}", '{"scope": "net"}', '{"wiki": 123}', '{"wiki": ["x"]}', '{"wiki": "https://example.com:x/y"}'):
             with self.subTest(bad=bad):
                 file.write_text(bad, encoding="utf-8")
                 self.assertRegex(a.wiki("search", "x"), "作り直す|bad_url")

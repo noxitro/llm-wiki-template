@@ -453,7 +453,7 @@ class OpenerTest(unittest.TestCase):
 
     def test_nothing_usable(self) -> None:
         self.assertFinds(None)
-        self.in_claude(self.cached("0.9.0", browse=False))
+        self.in_claude(self.cached("1.1.0", browse=False))  # 同じ名前の、別のプラグイン
         self.assertFinds(None)
 
     def test_broken_records(self) -> None:

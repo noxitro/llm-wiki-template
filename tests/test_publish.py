@@ -1364,7 +1364,7 @@ class RefusedTest(PublishCase):
             told = self.assertState(a.approve(good), "published")
         self.assertIn("下書きに戻した: common/bad", told)
         self.assertNotIn("この PC に残してある", told)  # 始めに試したときの知らせは、もう古い
-        self.assertLessEqual(len(tried), 7)  # 前は、先を越されたと取り違えて、毎回 push_attempts の回数まで出し直していた
+        self.assertLessEqual(len(tried), 7)  # 先を越されたと取り違えて、毎回 push_attempts の回数まで出し直したりしない
         self.assertIn(f"{bad.id}(errors): common/bad — サーバーが受け取らなかった", a.wiki("status"))
 
     def test_what_came_back_before_the_new_one_went_out_is_told(self) -> None:

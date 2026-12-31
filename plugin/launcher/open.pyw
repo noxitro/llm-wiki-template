@@ -15,7 +15,7 @@ import webbrowser
 from pathlib import Path
 
 # 中身を変えたら上げる。手元の写しは、番号が大きいものにだけ置き換わる(ハーネスごとに違う版が入っていても、互いに書き戻さない)
-OPENER = 1
+OPENER = 2
 
 NAME = "llm-wiki"
 HERE = Path(__file__).resolve().parent
@@ -30,7 +30,7 @@ def load(path):
 
 
 def version(root):
-    """閲覧できるプラグインの版。同じ名前の別のプラグインや、閲覧が入る前の版なら None。"""
+    """プラグインの版。同じ名前の、別のプラグインなら None。"""
     manifest = load(root / ".claude-plugin" / "plugin.json")
     if manifest["name"] != NAME or not (root / "scripts" / "llm_wiki" / "browse" / "__init__.py").is_file():
         return None
@@ -129,7 +129,7 @@ def main():
     root = find()
     if root is None:
         tell("LLM Wiki のプラグインが見つかりません",
-             "Claude Code か GitHub Copilot に、プラグイン llm-wiki(1.1.0 以上)を入れてください。\n"
+             "Claude Code か GitHub Copilot に、プラグイン llm-wiki を入れてください。\n"
              "入れてあるのにこの画面が出るときは、AI に「wiki をブラウザで開いて」と一度頼むと、場所を覚え直します。")
         return 1
     print("使うプラグイン:", root)
