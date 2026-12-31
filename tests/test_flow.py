@@ -617,6 +617,8 @@ const char* const keys[] = {"a", "b"};
         for when, owner, name in (("読んだすぐ後", draft, "decode"), ("受け取った後", save, "_go_on"), ("ほかのプログラムが閉じて、消せるようになるのを待つ間", Path, "unlink")):
             with self.subTest(when=when):
                 path, real, written = self.put(reply, page(body="**要点**: 一つ目の直し。[^log]")), getattr(owner, name), []
+                earlier = path.stat().st_mtime_ns - 60 * 10**9
+                os.utime(path, ns=(earlier, earlier))  # 更新時刻の刻みが粗い PC で、すぐ後に書く、同じ大きさの次の直しと、同じ時刻にならないように
 
                 def meanwhile(*args: object, **kwargs: object) -> object:
                     if not written and (owner is not Path or args[0].name == path.name):
@@ -727,9 +729,14 @@ const char* const keys[] = {"a", "b"};
 
     def test_who_can_open_the_folder(self) -> None:
         """Windows では、許可を絞らない(管理者として動かした回が作ると、ふだんの回が入れない)。"""
-        self.a.guide("ingest")
+        def icacls(path: Path, *args: str) -> bytes:
+            return subprocess.run(["icacls", str(path), *args], capture_output=True, check=True).stdout
+        self.box.parent.mkdir(exist_ok=True)
         if os.name == "nt":
-            self.assertIn(b"(I)", subprocess.run(["icacls", str(self.box)], capture_output=True, check=True).stdout)  # 親から引き継いだ許可
+            icacls(self.box.parent, "/grant", "*S-1-5-11:(OI)(CI)(RX)")
+        self.a.guide("ingest")
+        if os.name == "nt":  # 親に足した許可が付いているかで見る(引き継いだ印の `(I)` は、Windows Server 2025 では付かないことがある)
+            self.assertIn(b"(RX)", icacls(self.box))
         else:
             self.assertEqual(self.box.stat().st_mode & 0o777, 0o700)
 
