@@ -1106,13 +1106,29 @@ class MergedLaterTest(MergingCase):
                 self.assertEqual((self.asked("common/a"), self.asked("common/b")), ("", ""))
 
     def test_giving_up_a_merge_takes_back_what_was_added(self) -> None:
-        """答えが出ずにまとめるのをやめたら、残す方に足した中身も、公開されない。"""
+        """答えが出ずにまとめるのをやめたら、残す方に足した中身も、見直した印も、公開されない。"""
         self.a.env = ALONE
-        got = self.assertState(self.merge(self.a, "page", both=True), "conflict")
-        self.assertIn("`remove retire common/a` と `remove page common/b` で、まとめるのをやめる", got)
-        before = self.b.base("common/b")
-        self.assertNotIn(self.a.save(section("remove", "retire common/a"), section("remove", "page common/b"), draft=got.id, maintain=True).state, ("review", "published", "conflict"))
-        self.assertEqual((self.b.base("common/b"), self.asked("common/a"), self.asked("common/b")), (before, "どちらを使うか", "残すか"))
+        for answer in ("page", "seen"):
+            with self.subTest(answer=answer):
+                got = self.assertState(self.merge(self.a, answer, both=True), "conflict")
+                self.assertIn(f"`remove retire common/a` と `remove {answer} common/b` で、まとめるのをやめる", got)
+                before = self.b.base("common/b")
+                left = self.assertState(self.a.save(section("remove", "retire common/a"), section("remove", f"{answer} common/b"), draft=got.id, maintain=True), "errors")
+                self.assertIn(f"`discard {got.id}`", left)
+                self.assertEqual((self.b.base("common/b"), self.asked("common/a"), self.asked("common/b")), (before, "どちらを使うか", "残すか"))
+
+    def test_giving_up_one_of_the_merges(self) -> None:
+        """残す方を移しながらまとめるときも、残す方が分かる。ほかのページもまとめるなら、その分の中身は残す。"""
+        self.a.env = ALONE
+        self.put(common__a=sound("甲の話", "甲。", status="draft", verified="[]", x_llm_wiki_question=self.ask()), common__c=sound("丙の話", "丙。", status="draft", verified="[]"),
+                 common__b=sound("乙の話", "乙。", x_llm_wiki_question=self.ask("残すか")))
+        a, b, c = (self.a.base(f"common/{name}") for name in "abc")
+        merged = {at: page(at, title="乙の話", body="**要点**: 甲と乙と丙。[^log]", base=b) for at in ("common/b", "common/z")}
+        retire = section("retire", "common/a", base=a, to="common/b")
+        for more, told in (((section("move", "common/b", base=b, to="common/z"), merged["common/z"]), "`remove retire common/a` と `remove page common/z` で、"),
+                           ((section("retire", "common/c", base=c, to="common/b"), merged["common/b"]), "`remove retire common/a` と、common/a から足した分を除いた `page common/b`(項目と本文の全部) で、")):
+            with self.subTest(told=told):
+                self.assertIn(told, self.assertState(self.a.save(evidence(), retire, *more, maintain=True), "conflict"))
 
     def test_merging_with_a_question_nobody_had_read(self) -> None:
         """読んだ後に、廃止する方に付いた質問は、残す方の質問に答えていても、消えずに移る。"""

@@ -802,7 +802,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         return _again(draft, "errors", ["直す所がある。直した区切りだけを渡し直す。", "", *(f"- {p}" for p in dict.fromkeys(builder.problems)), *(kept or _written(draft, builder.stale))])
     trial, outcome, problems = _try(session, view, change)
     if outcome.conflicts:
-        return _conflict(draft, outcome)
+        return _conflict(draft, change, outcome)
     if problems:
         return _again(draft, "errors", ["点検で直す所が見つかった。直した区切りだけを渡し直す。", "", *_found(problems), *kept])
     if not trial.changes:  # 書いた本人の verify だけ、など。ためも出しもせずに終える
@@ -909,22 +909,26 @@ def _undo(sections: list[Section], refused: Refusal) -> str:
     return f"この下書きの分は、{' と '.join(f'`remove {s.kind} {short(s.name)}`' for s in sections if (s.kind, s.name) in refused.undo)} で取り消す"
 
 
-def _unmerge(draft: Draft, source: str) -> str:
+def _unmerge(draft: Draft, change: dict, source: str) -> str:
     """まとめるのをやめるときに、取り消すもの。残す方に足した中身も外す(残すと、2 つのページの中身が重なる)。"""
-    into = {page_path(s.head["to"]) for s in draft.sections if s.key == ("retire", source) and s.head.get("to")}
-    return " と ".join([f"`remove retire {short(source)}`", *(f"`remove page {short(s.name)}`" for s in draft.sections if s.kind == "page" and s.name in into)])
+    into = {op["path"]: op["to"] for op in change["ops"] if op["op"] == "retire"}  # 残す方の、今の場所(同じ下書きで移すなら、移した先)
+    given = {s.kind for s in draft.sections if s.name == into.get(source)}
+    shared = "page" in given and list(into.values()).count(into[source]) > 1  # ほかのページもまとめるなら、その分の中身は要る
+    undo = [("retire", source), *((kind, into[source]) for kind in ("page", "seen") if kind in given and not (shared and kind == "page"))]
+    text = " と ".join(f"`remove {kind} {short(path)}`" for kind, path in undo)
+    return text + (f" と、{short(source)} から足した分を除いた `page {short(into[source])}`(項目と本文の全部)" if shared else "")
 
 
-def _conflict(draft: Draft, outcome: Outcome) -> Reply:
+def _conflict(draft: Draft, change: dict, outcome: Outcome) -> Reply:
     lines = ["ほかの人の書き込みとぶつかった。次のページを show で読み直し、今の文章を生かして書き直す。base は、新しく出た番号にする。前に渡した項目と本文は、1 回で全部渡し直す。", ""]
     for c in outcome.conflicts:
         lines.append(f"- {c.describe()}")
         if c.reason == "stay":
             lines.append(f"  {_undo(draft.sections, c.refused)}")
         elif c.reason == "asked":
-            lines.append(f"  2 つの質問を show で読み、{HOW_TO_ASK}。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `page` か `seen` も、新しい base で同じ下書きに入れる。聞けないか、1 つでも答えが無いか「分からない」なら、{_unmerge(draft, c.source)} で、まとめるのをやめる")
+            lines.append(f"  2 つの質問を show で読み、{HOW_TO_ASK}。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `page` か `seen` も、新しい base で同じ下書きに入れる。聞けないか、1 つでも答えが無いか「分からない」なら、{_unmerge(draft, change, c.source)} で、まとめるのをやめる")
         elif c.reason == "closed" and c.kind == "retire" and c.source != c.path:
-            lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら {_unmerge(draft, c.source)} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
+            lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら {_unmerge(draft, change, c.source)} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
         elif c.reason == "closed":
             lines.append(f"  人が、使わないと決めたページ。要らなければ `remove {c.kind} {short(c.path)}` で取り消す。また使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
         elif c.done:
@@ -1052,7 +1056,7 @@ def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Rep
     for returned, outcome, problems in result.returned:
         if returned["id"] == change["id"]:
             if outcome.conflicts:
-                return _conflict(draft, outcome)
+                return _conflict(draft, change, outcome)
             return _again(draft, "errors", ["最新に合わせると、点検に落ちた。", "", *_found(problems)])
     for unjudged, outcome in result.unjudged:
         if unjudged["id"] == change["id"]:
