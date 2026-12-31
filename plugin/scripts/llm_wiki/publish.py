@@ -200,7 +200,7 @@ class Result:
         out: list[str] = []
         for change, outcome in self.published:
             if change["id"] != skip:
-                went = [op for op in change["ops"] if op not in outcome.dropped]
+                went = [op for op in change["ops"] if op not in outcome.dropped] if outcome.idle else [it for it in outcome.did if it["did"] != "leave"]
                 out += [f"前に出せなかった分{f'は、{NOTHING}' if outcome.idle else 'を出した'}: {names_of({'ops': went})}"] if went else []
                 out += outcome.notes
         return out + self.troubles(skip)

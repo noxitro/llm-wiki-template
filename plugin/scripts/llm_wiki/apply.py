@@ -71,7 +71,7 @@ class Outcome:
         # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)。確定のままの延長は入らない
         self.settled: list[str] = []
         self.evidence: list[str] = []
-        # 実際に変わったこと。操作に、呼び名(`did`。publish.VERBS のどれか)を添えたもの。頼まれたのと違う所に入れたら、場所もその方。コミットの文には、これだけを並べる
+        # 実際に変わったこと。操作に、呼び名(`did`。publish.VERBS のどれか)を添えたもの。頼まれたのと違う所に入れたら、場所もその方。コミットの文と、公開した後の返事には、これだけを並べる
         self.did: list[dict] = []
         self.conflicts: list[Conflict] = []
         # 送り直しで外した操作(確かめた記録と、見直した印)
@@ -198,9 +198,9 @@ class Applier:
                     self.borrowed.setdefault(text_of(entry.get("id")), entry)
 
     def run(self) -> Outcome:
-        now = self.now
+        now, same = self.now, []
         for op in self.change["ops"]:
-            self.now, before = self.times.get(op["path"], now), dict(self.tree.changes)
+            self.now, before, told = self.times.get(op["path"], now), dict(self.tree.changes), len(self.outcome.notes)
             try:
                 if op["path"] in self.give_up:
                     raise Conflict("text", op["path"])
@@ -220,6 +220,10 @@ class Applier:
             if self.tree.changes != before:
                 first, *more = done or [{}]
                 self.outcome.did += [{**op, "did": op["op"], **first}, *({"op": op["op"], "path": op["path"], **it} for it in more)]
+            elif op["op"] == "page" and len(self.outcome.notes) == told:
+                same.append(f"{short(op['path'])}: 変わるものが無かった")
+        if self.outcome.did:  # 何も変わらなかったときは、まとめて 1 回だけ言う(publish.NOTHING)
+            self.outcome.notes += same
         self._tell_asked()
         return self.outcome
 
@@ -239,14 +243,16 @@ class Applier:
                    and self._as_read(op, doc) and self._answered(op, doc) for op in self.change["ops"])
 
     def _tell_asked(self) -> None:
-        """外した質問と、直した後も残っている質問を、返事に出す。この変更で付けた質問は、付けたと、別に出る。"""
+        """外した質問・付けた質問・直した後も残っている質問を、返事に出す。"""
         for path, text in self.outcome.answered:  # 見直しの `seen` は見終えた印でもあるので、まだ聞いていない質問まで外すことがある
             home = self._live(path)
             left = pages.question_of(load(self.tree, home, soft=True) or Doc({}))
             wait = "(1 ページに 1 つしか残せないので、いま残っている質問に答えが出てから)" if left else ""
             self.outcome.asks.append(f"外す: {short(path)}「{text}」(人の答えがまだなら、`remove seen {short(path)}` で取り消す)")
             self.outcome.notes.append(f"人への質問を外した: {short(path)}「{text}」。`seen` で、答えが出たとみなした。まだなら、`show {short(home)}` で読み直して、同じ文の `question {short(home)}` を渡す{wait}")
-        put = {it["path"] for it in self.outcome.did if it["did"] == "question"}
+        put = {it["path"]: question_text(it) for it in self.outcome.did if it["did"] == "question"}
+        self.outcome.notes += [f"人への質問を付けた: {short(path)}「{text}」" for path, text in put.items()]
+        unheard, later = ("(人が見ていない実行の `seen` は、答えとみなさない)", "人がいる作業で、") if self.change.get("unattended") else ("", "")
         touched = [self._live(op.get("to") or op["path"]) for op in self.change["ops"] if op["op"] in (*TEXT_OPS, "verify", "seen", "question")]
         for path in dict.fromkeys(touched):
             doc = load(self.tree, path, soft=True) if path not in put else None
@@ -256,7 +262,7 @@ class Applier:
             if not shut:
                 self.outcome.asks.append(f"残す: {said}({self._to_answer(path, asked)})")
             if path not in self.kept:  # 上書きしなかったと、もう出ている
-                self.outcome.notes.append(f"人への質問を残した: {said}。" + ("また使うようにしたときに、もう一度聞くことになる" if shut else "この直しでは、答えが出たことにしていない。人の答えが出ているなら、`show` で読み直して、`seen` を渡す(答えで文章も変わるなら、`page` と一緒に)"))
+                self.outcome.notes.append(f"人への質問を残した: {said}。" + ("また使うようにしたときに、もう一度聞くことになる" if shut else f"この直しでは、答えが出たことにしていない{unheard}。人の答えが出ているなら、{later}`show` で読み直して、`seen` を渡す(答えで文章も変わるなら、`page` と一緒に)"))
 
     def _to_answer(self, path: str, asked: dict) -> str:
         """path に残る質問への、人の答えを伝える方法。まとめて移ってきた質問なら、元のページで答える。"""
@@ -543,7 +549,7 @@ class Applier:
             self.outcome.settled.append(path)
             return [{"did": "settle"}]
         if auto and not settled:
-            self.outcome.notes.append(f"{short(path)}: 確かめた記録を足した。ただし、自動の見直しの分は 1 人分なので、期限は、残りの人が確かめると延びる")
+            self.outcome.notes.append(f"{short(path)}: 自動の見直しの分は 1 人分なので、期限は、残りの人が確かめると延びる")
         return None
 
     def _move(self, op: dict) -> None:

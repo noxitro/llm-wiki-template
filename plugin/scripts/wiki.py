@@ -57,9 +57,9 @@ UNASKED = ("search", "show", "guide", "save")
 def open_session(args: argparse.Namespace) -> Session:
     command, part = args.command, args.part
     # 探す・読むは待たせない(少し前に取り込んでいれば、それを使う)。ほかは、いつも最新から始める。
-    # 審査は手元の分だけを読む(送り直しの知らせが、審査役にだけ出て、書いた AI に届かなくなるため)
+    # 審査は手元の分だけを読む(送り直しの知らせと、人に聞くことが残っているという知らせが、審査役にだけ出て、書いた AI に届かなくなるため)
     # 続きの部も手元の分だけを読み、初めの部と同じものを見せる(間にほかの人が書くと、行がずれて、どの部にも出ない行ができる)
-    return Session(latest=command not in ("search", "show", "guide", "status", "packet"), local=command == "packet" or command in READS and part > 1,
+    return Session(latest=command not in ("search", "show", "guide", "status", "packet"), local=command == "packet" or command == "show" and args.quiet or command in READS and part > 1,
                    url=setup.named_wiki(setup.load_person(), args.wiki) if args.wiki else "", asked=args.asked or command not in UNASKED)
 
 
@@ -114,17 +114,17 @@ def run(session: Session, args: argparse.Namespace) -> str:
             close = search.close_tags(index, tags) if tags and not hits else []
         return report.with_heading(session, search.render(hits, total, words, not (session.absent or session.hidden_pages), bool(tags), close) + report.forgotten(session), listed=bool(hits))
     if args.command == "show":
-        return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages, args.quiet)
+        return report.show(session, stdin_lines() if args.pages == ["-"] else args.pages)
     if args.command == "guide":
         return report.guide(session, args.name, args.asked)
     if args.command == "status":
         return report.status(session)
     if args.command == "save":
-        if args.review and args.file:  # 黙って無視すると、直しも公開したつもりになる
-            raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
-        file = find_file(args.file) if args.file else None
+        file = find_file(args.file) if args.file and not args.review else None
         placed = draft.stamp(file) if file else None
-        text = None if args.review else draft.decode(file.read_bytes() if file else read_stdin(optional=bool(args.id)))
+        text = draft.decode(file.read_bytes() if file else read_stdin(optional=bool(args.id)))
+        if args.review and (args.file or text.strip()):  # 黙って無視すると、直しも公開したつもりになる
+            raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
         reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended, placed, args.part)
         if file and not reply.unread:
             draft.clear(file, placed)
@@ -163,7 +163,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--top", type=int)
     p = add("show", "ページか根拠を読む")
     p.add_argument("pages", nargs="+", help="common/build/foo の形。`-` なら標準入力から読む")
-    p.add_argument("--quiet", action="store_true", help="人に聞くことが残っていても、知らせない(審査するとき)")
+    p.add_argument("--quiet", action="store_true", help="手元の分だけを読み、ほかの書き込みのことも、人に聞くことも知らせない(審査するとき)")
     p = add("guide", "決まりと、今の wiki の様子を読む")
     p.add_argument("name", choices=sorted(report.GUIDES))
     add("status", "設定と、出していない書き込みを見る")

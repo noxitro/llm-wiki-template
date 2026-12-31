@@ -10,7 +10,8 @@ from helpers import BY, Pc, Reply, WikiTest, evidence, git, page, section
 from test_check import FAKE_KEY
 from llm_wiki import check
 from llm_wiki.apply import Outcome
-from llm_wiki.publish import _still, message, places
+from llm_wiki.publish import VERBS, _still, message, places
+from llm_wiki.save import DONE
 
 FOO, TITLE = "common/build/foo", "foo のリンクが止まる"
 WHY = "3.3 では bar.lib が要らなくなったので、版ごとに分けた。"
@@ -45,6 +46,10 @@ class PageTest(MessageCase):
     def test_a_new_page_says_what_it_is_about(self) -> None:
         self.a.write(evidence(), evidence("ok", title="bar.lib も足した出力"), page(body="**要点**: 止まる。[^log] bar.lib で通る。[^ok]"))
         self.assertNote(f"wiki: 新しく書く「{TITLE}」", "", "foo には bar.lib が要る。", "", f"- 新しく書く: {FOO}", "  根拠: ビルドの出力 / bar.lib も足した出力")
+
+    def test_the_answer_has_a_word_for_each(self) -> None:
+        """公開した後の返事にも、呼び名のどれにも、言い方がある。無いのは、知らせが別に言うものと、管理の操作だけ。"""
+        self.assertEqual(VERBS.keys() ^ DONE.keys(), {"leave", "question", "answered", "shut", "unshut", "scope", "init", "purge"})
 
     def test_an_edit_says_why(self) -> None:
         self.a.write(evidence(), page())

@@ -12,6 +12,8 @@ from .common import WikiError, home, one_line, read_json, reveal, write_json
 # Copilot CLI は 20,480 バイト、Claude Code は約 30,000 文字を超えると、そのまま見せない
 PART_BYTES = 16000
 NOTE_BYTES = 3000
+# 知らせの 1 件を縮めるときの下限
+NOTE_LEAST = 300
 OPEN_RE = re.compile(r"^<<<資料 ([0-9a-f]{8}): .*$")
 
 
@@ -22,20 +24,24 @@ def setup_streams() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
 
 
+def _bytes(text: str) -> int:
+    return len(text.encode("utf-8", "replace"))
+
+
 def split_parts(text: str, limit: int = PART_BYTES) -> list[str]:
     """行の切れ目で、limit バイトまでの塊に分ける。長すぎる行だけは途中で分ける。"""
     parts: list[str] = []
     current: list[str] = []
     size = 0
     for line in text.split("\n"):
-        while len(line.encode("utf-8", "replace")) > limit:
+        while _bytes(line) > limit:
             head = line.encode("utf-8", "replace")[:limit].decode("utf-8", "ignore")
             if current:
                 parts.append("\n".join(current))
                 current, size = [], 0
             parts.append(head)
             line = line[len(head):]
-        length = len(line.encode("utf-8", "replace")) + 1
+        length = _bytes(line) + 1
         if current and size + length > limit:
             parts.append("\n".join(current))
             current, size = [], 0
@@ -63,11 +69,14 @@ def emit(text: str, part: int = 1, again: str = "", notes: Iterable[str] = ()) -
 
 
 def _told(notes: Iterable[str]) -> list[str]:
-    out, size, left = [], 0, [f"- {one_line(n)}" for n in dict.fromkeys(notes)]
-    while left and (not out or size + len(left[0].encode("utf-8", "replace")) <= NOTE_BYTES):
-        out.append(split_parts(left.pop(0), NOTE_BYTES)[0])
-        size += len(out[-1].encode("utf-8", "replace"))
-    return ["知らせ:", *out, *([f"- ほか {len(left)} 件(`status` で見る)"] if left else [])] if out else []
+    rows, limit = [f"- {one_line(n)}" for n in dict.fromkeys(notes)], NOTE_BYTES
+    # どれかを丸ごと省く前に、長いものから縮める。ページから外した質問のように、ほかでは伝えないものがある
+    while limit > NOTE_LEAST and sum(min(_bytes(row), limit) for row in rows) > NOTE_BYTES:
+        limit = limit * 3 // 4
+    rows = [row if _bytes(row) <= limit else split_parts(row, limit - _bytes("…"))[0] + "…" for row in rows]
+    count = next((n for n in range(1, len(rows)) if sum(map(_bytes, rows[:n + 1])) > NOTE_BYTES), len(rows))
+    more = [f"- ほか {len(rows) - count} 件(まだ出していない分は `status`、出した分は `history` で見る)"] if rows[count:] else []
+    return ["知らせ:", *rows[:count], *more] if rows else []
 
 
 def _reopened(parts: list[str], part: int) -> list[str]:

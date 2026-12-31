@@ -38,8 +38,7 @@ def forgotten(session: Session) -> str:
 # 1 ページを見せる
 # ---------------------------------------------------------------------------
 
-def show(session: Session, names: list[str], quiet: bool = False) -> str:
-    """quiet なら、人に聞くことが残っていても、知らせない(審査役は人に聞けない。知らせたと覚えると、書いた AI には、しばらく出なくなる)。"""
+def show(session: Session, names: list[str]) -> str:
     tree = session.open()
     out = [FENCE_NOTE, ""]
 
@@ -54,7 +53,7 @@ def show(session: Session, names: list[str], quiet: bool = False) -> str:
             text = tree.read(path)
             out += [f"# 根拠 {short(path)}", "", fence(short(path), text) if text is not None else UNREADABLE if path in tree or path in session.hidden else "無い", ""]
             continue
-        out += [*_show_page(session, tree, path, rivals, quiet), ""]
+        out += [*_show_page(session, tree, path, rivals), ""]
     return with_heading(session, "\n".join(out))
 
 
@@ -89,7 +88,7 @@ def _person(user: str) -> str:
     return user if USER_RE.match(user) else "(名前として読めない)"
 
 
-def _show_page(session: Session, tree: Tree, path: str, rivals: Callable[[], dict[str, list[str]]], quiet: bool) -> list[str]:
+def _show_page(session: Session, tree: Tree, path: str, rivals: Callable[[], dict[str, list[str]]]) -> list[str]:
     def read(p: str) -> Doc | None:
         text = tree.read(p)
         try:
@@ -133,7 +132,7 @@ def _show_page(session: Session, tree: Tree, path: str, rivals: Callable[[], dic
     if against := rivals().get(path):
         head.append(f"⚠️ 決着していない矛盾: {pointed_out(against)}")
     question = "" if closed or shut else one_line(text_of(pages.question_of(doc).get("text")))
-    if question and not quiet:
+    if question:
         _remind(session, path)
     if odd := pages.odd_status(doc):
         head.append(f"status に、この wiki が知らない値「{odd[:40]}」が書いてある。確定とみなさない")

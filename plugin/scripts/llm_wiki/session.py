@@ -51,6 +51,7 @@ class Session:
         self.url = mine or setup.foreign_url(url)
         self.repo = Repo(self.url)
         self.notes: list[str] = []
+        self.sending = True  # 読む前に、出せていなかった分を出すか
         self.picked = ""  # 人が指した wiki と、頼まれた印(審査する AI に渡すコマンドにも付ける)
         self.absent: list[str] = []  # 索引を作るときに、中身を取り寄せられなかったページ
         self._tree: Tree | None = None
@@ -80,7 +81,7 @@ class Session:
             else:
                 if self.registered and not self.manual:
                     release(self.repo)
-                self.notes += refresh(self.repo, self.config, self.now, send=self.registered, latest=self.latest)
+                self.notes += refresh(self.repo, self.config, self.now, send=self.registered and self.sending, latest=self.latest)
             self.reload()
         return self._tree
 

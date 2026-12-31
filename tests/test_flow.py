@@ -300,7 +300,8 @@ class GateTest(WikiTest):
         path = self.world.dir / "fix.txt"
         path.write_text("\n".join([f"===== {MARK} draft あ", page(body="**要点**: 直した。[^log]"), f"===== {MARK} end"]), encoding="utf-8")
         said = ("save", "--id", reply.id, "--review", token, "--reviewer", BY)
-        self.assertIn("一緒に渡せない", self.assertState(a.wiki(*said, "--file", str(path)), "errors"))
+        for given in ({"stdin": path.read_text(encoding="utf-8")}, {}):  # 標準入力でも、ファイルでも
+            self.assertIn("一緒に渡せない", self.assertState(a.wiki(*said, *([] if given else ["--file", str(path)]), **given), "errors"))
         self.assertEqual(self.world.commits(), 1)
         self.assertIn("審査に通った文章を公開した", self.assertState(a.wiki(*said), "published"))
 

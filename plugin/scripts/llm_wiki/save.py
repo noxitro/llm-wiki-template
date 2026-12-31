@@ -14,7 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from . import pages
-from .apply import TEXT_FIELDS, TEXT_OPS, Outcome, canonical, load, merge_rule, question_text, same_question, snapshot, text_mark
+from .apply import TEXT_FIELDS, Outcome, canonical, load, merge_rule, question_text, same_question, snapshot, text_mark
 from .check import ERROR, QUESTION_MAX, WHY_MAX, Finding, Refusal, check_local, check_text, repeats_folder, scope_problem, tag_key
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, agent_mark, format_time, one_line, page_path,
                      plugin_version, read_json, resource_of, scope_of, short, some_of, unattended, work_mark, write_json)
@@ -487,7 +487,8 @@ class Builder:
 
     def _retire(self, s: Section) -> dict | None:
         if not self.draft.data["maintain"]:
-            self.problems.append(f"retire {short(s.name)}: ページをまとめるのは、見直しのときだけ。`remove retire {short(s.name)}` で取り消し、片方を直すか、確かめた記録を足すだけにする(人にまとめるよう頼まれたのなら、`discard {self.draft.id}` でこの下書きを消し、`guide maintain` を読んで、新しい下書きを `save --maintain` で渡す)")
+            answers = "".join(f" と `remove seen {short(o.name)}`" for o in self.sections if o.kind == "seen" and o.name in (s.name, self._kept(s)))  # そのとおりに直さないのに、質問だけが消える
+            self.problems.append(f"retire {short(s.name)}: ページをまとめるのは、見直しのときだけ。`remove retire {short(s.name)}`{answers} で取り消し、片方を直すか、確かめた記録を足すだけにする(人にまとめるよう頼まれたのなら、`discard {self.draft.id}` でこの下書きを消し、`guide maintain` を読んで、新しい下書きを `save --maintain` で渡す)")
             return None
         doc, target = self._base(s), self._kept(s)
         self._merges(s.name, target)
@@ -561,13 +562,15 @@ IN_PLACE = "渡し方: 置いたファイルの中で、直す所だけを直し
 def receive(session: Session, text: str | None, draft_id: str | None, by: str, maintain: bool = False, review: str = "", reviewer: str = "",
             asked: bool = False, pick: list[str] | None = None, later: str | None = None, answered: bool = False, declared: bool = False, placed: list[int] | None = None, part: int = 1) -> Reply:
     """asked: 人に頼まれた。pick: 人が選んだ新しいページ(空なら、どれも選ばなかった)。later: 人が答えられないので、答えをもらうまで残す(中身は、次に聞く、迷った所。無ければ空)。answered: 迷った所の答えをもらった。declared: 人が見ていない実行だという、AI の申告。placed: 下書きをファイルで渡したなら、そのファイルの印。part: 返事の何番目の部を読むか。"""
+    given = bool(text and text.strip())
+    # 公開を待っている分の直しなら、直す前の文章のまま、先に出さない。待っているほかの分は、次に出すときに、一緒に出る
+    session.sending = not (given and draft_id and Outbox(session.repo).of_draft(draft_id))
     session.require_writable()
     if session.write == "ask" and not (asked or maintain or draft_id):
         raise WikiError(ONLY_ASKED, state="off")
     session.require_permission()
     if (pick is not None or answered) and not draft_id:
         raise WikiError("--pick と --answered は、`save --id <番号>` と一緒に使う", state="errors")
-    given = bool(text and text.strip())
 
     def only_people(data: dict) -> None:
         """人の答えを、AI が代わりに決めない。公開待ちから戻したり、区切りを入れたりする前に断る。"""
@@ -1000,6 +1003,8 @@ def _conflict(draft: Draft, change: dict, outcome: Outcome) -> Reply:
             lines.append(f"  同じことを、ほかの人がもう済ませている。`remove {c.kind} {short(c.path)}` で取り消す")
         elif c.target != c.path:
             lines.append(f"  `{c.kind} {short(c.target)}` として書き直し、`remove {c.kind} {short(c.path)}` も渡す")
+        if c.kind == "retire" and c.reason not in ("stay", "asked", "closed") and not c.done:
+            lines.append(f"  まとめるのをやめるなら {_unmerge(draft, change, c.source)} で取り消す")
     lines += ["", f"相手の文章で足りているなら、その区切りを `remove <種類> <場所>` で取り消す。ほかに書くものが無ければ、`discard {draft.id}` で終える。"]
     paths = {c.path for c in outcome.conflicts}
     for section in draft.sections:
@@ -1103,26 +1108,22 @@ def _hold(session: Session, draft: Draft, change: dict, outcome: Outcome) -> Rep
     Outbox(session.repo).save({**change, "held": True})
     refresh_view(session.repo, session.config, session.now)
     forget_draft(session.repo, change)
-    return Reply("queued", ["この PC にためた。この人は、頼んだときだけ出す設定にしている。人が「出して」と言ったら wiki-submit スキルを使う。", *_summary(change, outcome)], draft)
+    return Reply("queued", ["この PC にためた。この人は、頼んだときだけ出す設定にしている。人が「出して」と言ったら wiki-submit スキルを使う。", *_summary(outcome)], draft)
 
 
 def _nothing(outcome: Outcome) -> list[str]:
     return [f"{NOTHING}。これで終わり。", *(f"- {n}" for n in outcome.notes)]
 
 
-def _summary(change: dict, outcome: Outcome) -> list[str]:
-    done = {"page": "書いた", "verify": "確かめた記録を足した", "move": "移した", "retire": "まとめた", "seen": "見直した", "spared": "使わない根拠の印を外した", "close": "「使わない」にした", "reopen": "また使えるようにした",
-            "question": "人に聞くことを残した"}
-    noted = {n.split(":", 1)[0] for n in outcome.notes}
+# 返事で言う、したこと(outcome.did の `did`)。ここに無いものと、頼まれても変わらなかったことは、知らせ(outcome.notes)が言う
+DONE = {
+    "new": "書いた", "page": "書いた", "links": "リンクを直した", "tags": "タグや日数を直した", "status": "状態を決め直した", "restore": "状態を決め直して、確定にした", "term": "期限を決め直した", "tidy": "書き方をそろえた",
+    "verify": "確かめた記録を足した", "settle": "確かめた記録を足して、確定にした", "move": "移した", "retire": "まとめた", "close": "「使わない」にした", "reopen": "また使えるようにした", "seen": "見直した", "spared": "使わない根拠の印を外した",
+}
 
-    def said(op: dict) -> str:
-        """決まった文で言うこと。足さなかった・付けなかった操作は、知らせが別に出る。"""
-        if op["op"] in ("seen", "question"):  # 質問の答えを伝えただけの `seen` や、文章も直したページの `seen` では、見直した印は付かない
-            return next((done[it["did"]] for it in outcome.did if (it["op"], it["path"]) == (op["op"], op["path"]) and it["did"] in (op["op"], "spared")), "")
-        if op["op"] == "page" and op["path"] in outcome.relinked:
-            return "リンクを直した"
-        return done[op["op"]] if op["op"] in TEXT_OPS or op["op"] == "verify" and short(op["path"]) not in noted else ""
-    return [*(f"- {short(op['path'])}: {word}" for op in change["ops"] if (word := said(op))), *(f"- {n}" for n in outcome.notes)]
+
+def _summary(outcome: Outcome) -> list[str]:
+    return [*(f"- {short(it['path'])}: {DONE[it['did']]}" for it in outcome.did if it["did"] in DONE), *(f"- {n}" for n in outcome.notes)]
 
 
 def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Reply:
@@ -1144,7 +1145,7 @@ def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Rep
         if published["id"] == change["id"] and outcome.idle:
             return Reply("published", _nothing(outcome))
         if published["id"] == change["id"]:
-            return Reply("published", ["公開した。" if not change.get("reviewer") else "審査に通った文章を公開した。" if outcome.rewritten or outcome.retired else "審査に通ったので、公開した。", *_summary(change, outcome)])
+            return Reply("published", ["公開した。" if not change.get("reviewer") else "審査に通った文章を公開した。" if outcome.rewritten or outcome.retired else "審査に通ったので、公開した。", *_summary(outcome)])
     for stuck, reason in result.stuck:
         if stuck["id"] == change["id"]:
             return Reply("pending", [f"push が通らなかったので、この PC に残した。{refused_hint(change)}。", "", f"通らなかった理由: {reason}"], draft)
@@ -1171,7 +1172,7 @@ def submit(session: Session) -> Reply:
     result = publish(session.repo, session.config, session.now, held=True)
     lines: list[str] = []
     for change, outcome in result.published:
-        lines += [f"- {names_of(change)}: {NOTHING}", *(f"- {n}" for n in outcome.notes)] if outcome.idle else _summary(change, outcome)
+        lines += [f"- {names_of(change)}: {NOTHING}", *(f"- {n}" for n in outcome.notes)] if outcome.idle else _summary(outcome)
     back = [f"- {change['draft']['id']}: {names_of(change)} — {one_line(why_returned(outcome, problems))}" for change, outcome, problems in result.returned]
     settle(session.notes, result)
     session.notes += result.troubles()
