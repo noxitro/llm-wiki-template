@@ -116,6 +116,13 @@ class LeftOutTest(MessageCase):
         self.a.repo.update_state(retry_after=0)
         self.a.wiki("search", "x")
 
+    def leaves_alone(self, told: str, kind: str, **fields: str) -> None:
+        """手で直したページに、することの無い操作を渡しても、項目の並びをそろえるだけのコミットは作らない。"""
+        self.world.seed({f"wiki/{FOO}.md": re.sub(r"(?s)^---\n(.+?\n)(.*?)---\n", r"---\n\2\1---\n", self.world.read(FOO))})
+        before = self.world.commits()
+        self.assertIn(told, self.a.save(section(kind, FOO, base=self.a.base(FOO), **fields)))
+        self.assertEqual(self.world.commits(), before)
+
     def test_a_check_that_did_not_count(self) -> None:
         """数えなかった確かめた記録は、したことにも、根拠にも書かない。その根拠は置かれず、点検も通っていない。"""
         self.assertState(self.b.verify(FOO), "published")
@@ -157,29 +164,29 @@ class LeftOutTest(MessageCase):
         self.ask("甲と乙の、どちらを残すか")
         self.assertState(self.a.save(section("seen", FOO, base=self.a.base(FOO))), "published")
         self.assertNote(f"wiki: 答えの済んだ質問を外す「{TITLE}」", "", "甲と乙の、どちらを残すか", "", f"- 答えの済んだ質問を外す: {FOO}")
-        # 外す質問が無ければ、手で直したページの書き方をそろえるだけのコミットも作らない
-        self.world.seed({f"wiki/{FOO}.md": self.world.read(FOO).replace(f'title: "{TITLE}"', f"title: {TITLE}")})
-        before = self.world.commits()
-        self.assertIn("質問は付いていない", self.a.save(section("seen", FOO, base=self.a.base(FOO))))
-        self.assertEqual(self.world.commits(), before)
+        self.leaves_alone("質問は付いていない", "seen")
 
     def test_a_status_put_right(self) -> None:
         """この wiki が知らない status を、記録から決め直しただけの直し。"""
-        def put_right() -> Reply:
+        def put_right(tags: str = "msvc") -> Reply:
             self.world.seed({f"wiki/{FOO}.md": re.sub(r"(?m)^status: .*$", 'status: "on-hold"', self.world.read(FOO))})
-            return self.a.save(section("page", FOO, base=self.a.base(FOO), tags="msvc", why="だれも見ない理由。"))
+            return self.a.save(section("page", FOO, base=self.a.base(FOO), tags=tags, why="だれも見ない理由。"))
         self.assertState(put_right(), "published")
         self.assertNote(f"wiki: 状態を決め直す「{TITLE}」", "", f"- 状態を決め直す: {FOO}")
         self.assertState(self.b.verify(FOO), "published")
         self.assertState(self.a.approve(put_right()), "published")
         self.assertNote(f"wiki: 状態を決め直して、確定にする「{TITLE}」", "", f"- 状態を決め直して、確定にする: {FOO}")
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}  # 人が見ていない実行は、知らない status を残す
+        self.assertState(put_right("linker"), "published")
+        self.assertNote(f"wiki: タグや日数を直す「{TITLE}」", "", f"- タグや日数を直す: {FOO}")
 
     def test_a_question_that_was_not_put(self) -> None:
-        """前の質問が残っていれば、新しい質問はページに入らず、見直した印だけが付く。"""
+        """前の質問が残っていれば、新しい質問はページに入らず、見直しの作業で、見直した印だけが付く。"""
         for text in ("甲と乙の、どちらを残すか", "丙は要るか"):
             self.assertState(self.a.save(section("question", FOO, base=self.a.base(FOO), text=text), maintain=True), "published")
             self.a.now = "2026-12-23T10:00:00Z"
         self.assertNote(f"wiki: 見直す「{TITLE}」", "", f"- 見直す: {FOO}")
+        self.leaves_alone("上書きしていない", "question", text="丁は要るか")
 
     def test_a_reason_nobody_reviewed(self) -> None:
         """理由を書くのは、文章を直したページの分だけ。タグだけの直しに付いた理由は、審査役に見せていない。"""
@@ -326,7 +333,7 @@ class StillTest(unittest.TestCase):
 
     def test_the_rest_of_gitlab_is_not_touched(self) -> None:
         """GitLab が、触れたという記録を残す、MR・epic・別のリポジトリのコミット。"""
-        for text, expected in (("!12 で直った", "! 12 で直った"), ("acme/app!34 で直り、acme/app#56 で戻った", "acme/app! 34 で直り、acme/app# 56 で戻った"), ("&12 の分", "& 12 の分"), ("acme&amp;34", "acme&amp; 34"), ("[epic:12]", "[epic: 12]"),
+        for text, expected in (("!12 で直った", "! 12 で直った"), ("#012 と !007", "# 012 と ! 007"), ("acme/app!34 で直り、acme/app#56 で戻った", "acme/app! 34 で直り、acme/app# 56 で戻った"), ("&12 の分", "& 12 の分"), ("acme&amp;34", "acme&amp; 34"), ("[epic:12]", "[epic: 12]"),
                                ("https://gitlab.com/groups/acme/-/epics/12", "https://gitlab.com/groups/acme/-/epics/ 12"), ("acme/app@1a2b3c4 で直った", "acme/app@ 1a2b3c4 で直った"),
                                ("https://gitlab.com/acme/app/-/commit/1a2b3c4d", "https://gitlab.com/acme/app/-/commit/ 1a2b3c4d"), ("https://git.example.com/acme/app/commit/1a2b3c4dの直し", "https://git.example.com/acme/app/commit/ 1a2b3c4dの直し"),
                                (f"acme/app@{'1a2b3c4d' * 8}", f"acme/app@ {'1a2b3c4d' * 8}"),
