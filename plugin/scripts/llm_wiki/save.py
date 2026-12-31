@@ -21,7 +21,7 @@ from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CON
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, parse
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, explained, forget_draft, is_published, judged, layers_of, left_on_pc, marks, names_of, publish, read_base, refers, refresh_view,
+from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, explained, forget_draft, judged, layers_of, left_on_pc, marks, names_of, publish, published_as, read_base, refers, refresh_view,
                       refused_hint, settle, why_returned, withdraw)
 from .repo import Busy, GitError, Repo, Tree, Unreadable, is_page
 from .search import similar, used_tags
@@ -86,8 +86,8 @@ class Draft:
             draft = cls(session, data)
             draft.known = copy.deepcopy(data)
             return draft
-        if is_published(session.repo, draft_id):
-            raise WikiError(f"{draft_id} は、もう公開されている。これで終わり(直すなら、ページを show で読み、base を付けて新しく渡す)", state="published")
+        if told := published_as(session.repo, draft_id):
+            raise WikiError(f"{draft_id} は、もう公開されている。これで終わり(直すなら、ページを show で読み、base を付けて新しく渡す)。変わったこと:\n\n{FENCE_NOTE}\n\n{fence('コミットの文', told)}", state="published")
         raise WikiError(f"下書き {draft_id} が無い(消したか、番号が違う)。--id を付けずに、全部を渡し直す", state="errors")
 
     @property
@@ -101,6 +101,11 @@ class Draft:
     @property
     def unattended(self) -> bool:
         return bool(self.data.get("unattended"))
+
+    @property
+    def deaf(self) -> bool:
+        """いま区切りを渡しても、人の答えとみなさない下書きか(人のいない実行か、そう申告した AI が続けている。sign)。"""
+        return unattended() or self.data.get("declared") == (agent_mark() or "?")
 
     def sign(self, given: bool, answered: bool, declared: bool) -> None:
         """どの作業が、人のいる所で書いたかを、区切りを受け取った時(given)に残す。後で決めると、審査した AI や、後から出した人のことになる。
@@ -150,7 +155,7 @@ def discard(session: Session, draft_id: str) -> str:
         back = withdraw(session.repo, session.config, session.now, waiting, keep=False) if waiting else None
         if back is not None:
             return "\n".join([f"まだ公開していない書き込み {draft_id} を取り消した。{left_on_pc(session.repo)}", *back_notes(back)])
-        if not DRAFT_ID_RE.match(draft_id) and is_published(session.repo, draft_id):
+        if not DRAFT_ID_RE.match(draft_id) and published_as(session.repo, draft_id):
             raise WikiError(f"{draft_id} は、もう公開されている。これで終わり", state="published")
         forget_draft(session.repo, {"draft": Draft.load(session, draft_id).data})
     return f"下書き {draft_id} を消した"
@@ -324,7 +329,8 @@ class Builder:
             page, home = short(op["path"]), kept.get(op["path"], op["path"])
             answered = question_text(op["question"]) if op["attended"] and not self.draft.unattended else ""
             if op["path"] in kept and not answered:
-                out.append(f"seen {page}: この下書きで廃止するページなので、見直した印は要らない。`remove seen {page}` で取り消す(人への質問が残っていれば、残す方へ移る)")
+                unheard, way_back = (f"。{NOT_HEARD}", self.draft.way_back) if op["question"] and self.draft.deaf else ("", "")
+                out.append(f"seen {page}: この下書きで廃止するページなので、見直した印は要らない{unheard}。`remove seen {page}` で取り消す(人への質問が残っていれば、残す方へ移る){way_back}")
             if same_question(again.get(home, ""), answered):
                 out.append(f"question {short(home)}: {page} に残っている質問と同じ文。`seen {page}` は、その質問に人の答えが出たという意味なので、一緒には渡せない。答えが出たなら `remove question {short(home)}`、まだなら `remove seen {page}` で取り消す(質問は、何も渡さなくても残る)")
         return out
@@ -541,6 +547,7 @@ UNSURE_MAX = 500
 CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。質問は、その画面だけを読めば答えられるように書く。"
 # ページに残った質問の聞き方
 HOW_TO_ASK = "選択肢を出して人に聞く(ページは、パスでなく題名で質問の文に書き、「分からない」も選べるようにする)"
+NOT_HEARD = "人が見ていない実行の下書きなので、`seen` を渡しても、質問に人の答えが出たとはみなさない"
 LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
 HAND_BACK = "裏で書いている `wiki-write` なら、聞かずに、この返事の全部を、頼んだ側に返して終わる。この質問への人の答えが届いたら(もう渡されていれば、返さずに)、下のとおりに続ける。"
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
@@ -957,7 +964,9 @@ def _conflict(draft: Draft, change: dict, outcome: Outcome) -> Reply:
         elif c.reason == "asked":
             came = {page_path(s.head["to"]): s.name for s in draft.sections if s.kind == "move" and s.head.get("to")}
             read, give = " ".join(short(came.get(p, p)) for p in (c.source, c.other)), "・".join(f"`seen {short(p)}`" for p in (c.source, c.other))
-            lines.append(f"  2 つの質問を `show {read}` で読み、{HOW_TO_ASK}。答えが出た方の {give} を、そこで出た base で、この下書きに足す(片方だけでも、まとめられる。もう一方の質問は、残す方へ移る)。聞けないか、どちらの答えも無いか「分からない」なら、{_unmerge(draft, change, c.source)} で、まとめるのをやめる")
+            stop = f"{_unmerge(draft, change, c.source)} で、まとめるのをやめる"
+            lines.append(f"  {NOT_HEARD}。{stop}{draft.way_back}" if draft.deaf else
+                         f"  2 つの質問を `show {read}` で読み、{HOW_TO_ASK}。答えが出た方の {give} を、そこで出た base で、この下書きに足す(片方だけでも、まとめられる。もう一方の質問は、残す方へ移る)。聞けないか、どちらの答えも無いか「分からない」なら、{stop}")
         elif c.reason == "closed" and c.kind == "retire" and c.source != c.path:
             lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら {_unmerge(draft, change, c.source)} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
         elif c.reason == "closed":
@@ -1077,17 +1086,18 @@ def _nothing(outcome: Outcome) -> list[str]:
 
 
 def _summary(change: dict, outcome: Outcome) -> list[str]:
-    done = {"page": "書いた", "verify": "確かめた記録を足した", "move": "移した", "retire": "まとめた", "seen": "見直した", "close": "「使わない」にした", "reopen": "また使えるようにした", "question": "人に聞くことを残した"}
-    noted, maintain = {n.split(":", 1)[0] for n in outcome.notes}, (change.get("draft") or {}).get("maintain")
+    done = {"page": "書いた", "verify": "確かめた記録を足した", "move": "移した", "retire": "まとめた", "seen": "見直した", "spared": "使わない根拠の印を外した", "close": "「使わない」にした", "reopen": "また使えるようにした",
+            "question": "人に聞くことを残した"}
+    noted = {n.split(":", 1)[0] for n in outcome.notes}
 
-    def said(op: dict) -> bool:
-        """決まった文で言うか。足さなかった・付けなかった操作は、知らせが別に出る。"""
-        if op["op"] == "question":
-            return op["path"] in outcome.raised
-        if op["op"] == "seen":  # ふだんの作業と、まとめて廃止するページでは、質問の答えを伝えるだけ(印は付かない)
-            return bool(maintain) and op["path"] not in outcome.retired and op not in outcome.dropped
-        return op["op"] in TEXT_OPS or op["op"] == "verify" and short(op["path"]) not in noted
-    return [*(f"- {short(op['path'])}: {'リンクを直した' if op['op'] == 'page' and op['path'] in outcome.relinked else done[op['op']]}" for op in change["ops"] if said(op)), *(f"- {n}" for n in outcome.notes)]
+    def said(op: dict) -> str:
+        """決まった文で言うこと。足さなかった・付けなかった操作は、知らせが別に出る。"""
+        if op["op"] in ("seen", "question"):  # 質問の答えを伝えただけの `seen` や、文章も直したページの `seen` では、見直した印は付かない
+            return next((done[it["did"]] for it in outcome.did if (it["op"], it["path"]) == (op["op"], op["path"]) and it["did"] in (op["op"], "spared")), "")
+        if op["op"] == "page" and op["path"] in outcome.relinked:
+            return "リンクを直した"
+        return done[op["op"]] if op["op"] in TEXT_OPS or op["op"] == "verify" and short(op["path"]) not in noted else ""
+    return [*(f"- {short(op['path'])}: {word}" for op in change["ops"] if (word := said(op))), *(f"- {n}" for n in outcome.notes)]
 
 
 def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Reply:

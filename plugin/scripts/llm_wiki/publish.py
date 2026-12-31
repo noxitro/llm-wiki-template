@@ -383,7 +383,7 @@ def message(change: dict, outcome: Outcome, tree: Tree) -> str:
     head = VERBS["init"] if first["did"] == "init" else f"{_name(first)} を{VERBS[first['did']]}" if untitled else f"{VERBS[first['did']]}「{called(first)}」"
     lines = [f"wiki: {head}" + ("" if alone else f"(ほか {len(outcome.did) - 1} 件)"), ""]
     if alone and (told := _told(first)):
-        lines += [f" {told}" if told.startswith(("Wiki-", "- ")) else told, ""]  # 行の頭の `Wiki-` は末尾の記録、`- ` は場所と読まれる(is_published・places)
+        lines += [f" {told}" if told.startswith(("Wiki-", "- ")) else told, ""]  # 行の頭の `Wiki-` は末尾の記録、`- ` は場所と読まれる(published_as・places)
     for op in [] if alone and untitled else outcome.did:  # 題名を書かない操作が 1 つだけなら、場所は 1 行目にある
         lines.append(f"- {VERBS[op['did']]}: {_name(op)}" + (f" → {visible(short(op['to']))}" if op.get("to") else "") + ("" if alone or op["did"] in UNTITLED else f"「{called(op)}」"))
         if not alone and (told := _told(op)):
@@ -445,18 +445,33 @@ def why_returned(outcome: Outcome, problems: dict[str, list]) -> str:
     return " / ".join([*(c.describe() for c in outcome.conflicts), *(f"{f.where}: {f.message}" for found in problems.values() for f in found)]) or "今のページに合わない"
 
 
-def _already_in(repo: Repo, queue: list[dict]) -> set[str]:
-    """前に push を試した変更のうち、実は main に入っていたもの(返事が届く前に落ちた、など)。"""
+def _already_in(repo: Repo, queue: list[dict]) -> dict[str, str]:
+    """前に push を試した変更のうち、実は main に入っていたもの(返事が届く前に落ちた、など)の番号と、入る前のコミット(最初の 1 つなら空)。"""
     tried = [c for c in queue if c.get("tried")]
     tip = repo.tip()
     if not tried or not tip:
-        return set()
-    form = "--format=%(trailers:key=Wiki-Change,valueonly)"
-    found: set[str] = set()
+        return {}
+
+    def read(*args: str, **more: dict[str, str]) -> dict[str, str]:
+        rows = [row.partition("\t") for row in repo.log("--format=%(trailers:key=Wiki-Change,valueonly,separator=%x20)%x09%P", *args, **more).splitlines()]
+        return {number: before.partition(" ")[0] for numbers, _, before in rows for number in numbers.split()}
+
+    found: dict[str, str] = {}
     for since in {c.get("since") or "" for c in tried}:
         # since は、書き直されて捨てられた履歴のものかもしれない。無ければ、サーバーから取り寄せずに、最近の分を見る
-        found |= set(repo.log(form, "-n", "2000", f"{since}..{tip}" if since else tip, env={"GIT_NO_LAZY_FETCH": "1"}).split()) or set(repo.log(form, "-n", "500", tip).split())
+        found |= read("-n", "2000", f"{since}..{tip}" if since else tip, env={"GIT_NO_LAZY_FETCH": "1"}) or read("-n", "500", tip)
     return found
+
+
+def _arrived(repo: Repo, before: str, change: dict, config: dict, now: datetime, lost: dict) -> Outcome:
+    """もう main に入っていた変更の、当てた結果。まだだれにも伝えていないので、入る前(before)の木に、もう一度当てて調べる。"""
+    with contextlib.suppress(WikiError):  # 調べられなくても、公開は済んでいるので、止まらない
+        outcome = build(Tree(repo, before), change, custom.config_in(custom.read(repo), config), now, deferred=True, lost=lost)[1]
+        if not outcome.unfit:
+            return outcome
+    outcome = Outcome()
+    outcome.notes.append(f"{names_of(change)}: もう公開されていた。変わったこと: {one_line(published_as(repo, change['id']))}")
+    return outcome
 
 
 def publish(repo: Repo, config: dict, now: datetime, own: dict | None = None, held: bool = False) -> Result:
@@ -502,7 +517,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
     while True:
         inside = _already_in(repo, queue)
         for change in [c for c in queue if c["id"] in inside]:
-            finish(change, Outcome())
+            finish(change, _arrived(repo, inside[change["id"]], change, config, now, lost))
         # 断られた書き込みの上に重ねた分は、その行き先が決まるまで待つ
         waiting = {*refused, *(c["id"] for c in on_top_of(refused, queue, links=True))}
         batch, tip = [c for c in queue if c["id"] not in waiting], repo.tip()
@@ -727,7 +742,7 @@ def read_view(repo: Repo) -> tuple[Tree, list[str]]:
             break
         time.sleep(wait)
     # 取り消した分は外す。公開したばかりで、まだ読む位置に無い分は残す
-    waiting = [n for n in skipped if (repo.outbox / f"{n}.json").is_file() or is_published(repo, n)] if at == commit else []
+    waiting = [n for n in skipped if (repo.outbox / f"{n}.json").is_file() or published_as(repo, n)] if at == commit else []
     return Tree(repo, commit), sorted({p for n in waiting for p in skipped[n]})
 
 
@@ -780,11 +795,12 @@ def release(repo: Repo) -> None:
             pass  # 次に使うときに行う
 
 
-def is_published(repo: Repo, number: str) -> bool:
-    """その番号の下書きか、管理の操作が、もう公開されているか。"""
+def published_as(repo: Repo, number: str) -> str:
+    """その番号の下書きか、管理の操作を公開したコミットの文(末尾の記録は除く)。まだ公開していなければ空。"""
     tip = repo.tip()
-    return bool(tip and re.fullmatch(r"([0-9]{14}-)?[0-9a-f]{8}|[0-9]{14}-admin[0-9a-f]+", number)
-                and repo.log("-n1", "--format=%H", "--extended-regexp", f"--grep=^Wiki-Change: ([0-9]+-)?{number}$", tip).strip())
+    if not tip or not re.fullmatch(r"([0-9]{14}-)?[0-9a-f]{8}|[0-9]{14}-admin[0-9a-f]+", number):
+        return ""
+    return repo.log("-n1", "--format=%B", "--extended-regexp", f"--grep=^Wiki-Change: ([0-9]+-)?{number}$", tip).partition("\nWiki-Change: ")[0].strip()
 
 
 def _resting(repo: Repo) -> bool:

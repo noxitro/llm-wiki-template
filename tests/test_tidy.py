@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from unittest import mock
 
 from helpers import MARK, NOW, WikiTest, evidence, git, page, section, swapped
-from llm_wiki import check, pages, save, search, settings
+from llm_wiki import check, pages, publish, save, search, settings
 from llm_wiki.browse import find, views
 from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library
@@ -1168,6 +1168,20 @@ class AnswerWithOthersTest(QuestionCase):
                 self.assertEqual(self.asked(), "残すか")
                 self.assertEqual([told in done for told in ("- common/a: 人に聞くことを残した\n", "- common/a: 見直した\n", "`seen common/a` では、何も変えていない。質問は付いていない")], [True, maintain, not maintain])
 
+    def test_a_mark_that_is_not_put(self) -> None:
+        """見直しでも、文章を直したページには、見直した印が付かない。付けたとは言わず、使わない根拠の印を外しただけなら、そう言う。"""
+        self.world.seed({"wiki/raw/2026/12/03/more-33333333.md": PROOF % "ほかの環境"})
+        for fixed in (False, True):
+            for unused in (False, True):
+                with self.subTest(fixed=fixed, unused=unused):
+                    self.put(common__a=sound("甲の話", "甲。", **({"x_llm_wiki_unused": '["/raw/2026/12/03/more-33333333.md"]'} if unused else {})))
+                    base = self.a.base("common/a")
+                    got = self.fix(self.a, base, answered=True, maintain=True) if fixed else self.a.save(section("seen", "common/a", base=base), maintain=True)
+                    done = self.assertState(self.a.approve(got) if fixed else got, "published")
+                    doc = self.world.doc("common/a")
+                    self.assertEqual((bool(doc.get(X_SEEN)), doc.get(X_UNUSED)), (not fixed, None))
+                    self.assertEqual([told in done for told in ("- common/a: 書いた", "- common/a: 見直した", "- common/a: 使わない根拠の印を外した")], [fixed, not fixed, fixed and unused])
+
     def test_someone_else_took_the_question_away(self) -> None:
         base = self.b.base("common/a")
         self.assertState(self.a.save(section("seen", "common/a", base=self.a.base("common/a"))), "published")
@@ -1187,6 +1201,81 @@ class AnswerWithOthersTest(QuestionCase):
         self.assertIn("1 回に扱えるのは 5 ページまで(今は 6)", got)
         self.assertState(self.a.save(section("remove", "seen common/u"), draft=got.id), "published")
         self.assertEqual([self.asked(name) for name in names], [""] * 5 + ["u を残すか"])
+
+
+class UnheardTest(QuestionCase):
+    """公開はできたのに、その返事が、道具か AI に届かなかったとき。外した質問は、次に動かしたコマンドの返事に出る。"""
+
+    TOLD = "人への質問を外した: common/a「どちらを使うか」"
+
+    @contextmanager
+    def cut(self, stop: bool):
+        """push は届く。その返事だけが届かないか(1 回だけ)、そこで落ちる。"""
+        real, calls = Repo.push, []
+
+        def push(repo: Repo, commit: str) -> str | None:
+            reason = real(repo, commit)
+            calls.append(reason)
+            if stop:
+                raise KeyboardInterrupt
+            return reason or ("fatal: the remote end hung up unexpectedly" if len(calls) == 1 else None)
+
+        with mock.patch.object(Repo, "push", push):
+            yield
+
+    def ready(self, fixed: bool):
+        """質問の答えを渡す所まで進め、公開するところを返す。"""
+        self.put(common__a=sound("甲の話", "甲。", x_llm_wiki_question=self.ask()))
+        base = self.a.base("common/a")
+        if not fixed:
+            return lambda: self.a.save(section("seen", "common/a", base=base))
+        got = self.fix(self.a, base, answered=True)
+        token = self.a.review(got)
+        return lambda: self.a.approve(got, token)
+
+    def test_the_answer_of_the_server(self) -> None:
+        for fixed in (False, True):
+            with self.subTest(fixed=fixed):
+                go = self.ready(fixed)
+                with self.cut(stop=False):
+                    done = self.assertState(go(), "published")
+                self.assertEqual((self.TOLD in done, "審査に通った文章を公開した。" in done, self.asked()), (True, fixed, ""))
+        with self.subTest("付けた"):
+            base = self.a.base("common/a")
+            with self.cut(stop=False):
+                self.assertIn("- common/a: 人に聞くことを残した", self.assertState(self.a.save(section("question", "common/a", base=base, text="残すか")), "published"))
+
+    def test_the_answer_of_the_tool(self) -> None:
+        for fixed in (False, True):
+            with self.subTest(fixed=fixed):
+                go = self.ready(fixed)
+                with self.cut(stop=True), self.assertRaises(KeyboardInterrupt):
+                    go()
+                got = self.b.wiki("search", "x") + self.a.wiki("search", "x")
+                self.assertEqual((got.count("前に出せなかった分を出した: common/a"), got.count(self.TOLD), self.asked()), (1, 1, ""))
+
+    def test_the_same_command_again(self) -> None:
+        """もう公開されていたと言うときは、公開したコミットの文を見せる。片付けまで済んでから落ちたときも同じ。"""
+        real = publish.Outbox.remove
+
+        def tidied(outbox: publish.Outbox, change: dict) -> None:
+            real(outbox, change)
+            raise KeyboardInterrupt
+
+        for when, stop in (("届いた直後", self.cut(stop=True)), ("片付けた後", mock.patch.object(publish.Outbox, "remove", tidied))):
+            with self.subTest(when=when):
+                go = self.ready(True)
+                with stop, self.assertRaises(KeyboardInterrupt):
+                    go()
+                got = self.assertState(go(), "published")
+                self.assertRegex(got, r"もう公開されている。(?:.*\n)+<<<資料 \w+: コミットの文\nwiki: 直す「甲の話」\(ほか 1 件\)\n(?:.*\n)+- 答えの済んだ質問を外す: common/a「甲の話」\n  どちらを使うか\n資料 \w+>>>")
+                self.assertNotIn("Wiki-Change", got)
+
+    def test_what_was_there_before_cannot_be_read(self) -> None:
+        go, real = self.ready(False), publish._already_in
+        with self.cut(stop=False), mock.patch.object(publish, "_already_in", lambda *args: dict.fromkeys(real(*args), "0" * 40)):
+            done = self.assertState(go(), "published")
+        self.assertIn("- common/a: もう公開されていた。変わったこと: wiki: 答えの済んだ質問を外す「甲の話」 どちらを使うか", done)
 
 
 class MergingCase(QuestionCase):
@@ -1310,6 +1399,19 @@ class AnsweredLaterTest(MergingCase):
                 self.answer(self.b, got, "common/a", "common/b", "common/z")
 
 
+    def test_an_answer_that_was_not_one(self) -> None:
+        """公開した後で、答えがまだだったと分かったら、返事のとおりに付け直せる。残す方に別の質問があれば、先にそちらを聞く。"""
+        for both in (False, True):
+            with self.subTest(both=both):
+                done = self.assertState(self.a.approve(self.merge(self.a, "a", both)), "published")
+                told = re.search(r"common/a「どちらを使うか」。.*まだなら、`show (\S+)` で読み直して、同じ文の `question (\S+)` を渡す(.*)", done)
+                self.assertEqual(told.groups(), ("common/b", "common/b", "(1 ページに 1 つしか残せないので、いま残っている質問に答えが出てから)" if both else ""))
+                if both:
+                    self.assertState(self.a.save(section("seen", "common/b", base=self.a.base("common/b"))), "published")
+                self.assertState(self.a.save(section("question", told[2], base=self.a.base(told[1]), text="どちらを使うか")), "published")
+                self.assertEqual(self.asked("common/b"), "どちらを使うか")
+
+
 class AloneThenPersonTest(QuestionCase):
     """人のいない実行が書いた下書きを、同じ会話のまま、人が続ける。"""
 
@@ -1393,6 +1495,38 @@ class MergedLaterTest(MergingCase):
                     self.assertState(self.a.approve(got), "published")
                     self.assertEqual((self.asked("common/a"), self.asked("common/b")), ("", left))
 
+    def test_a_draft_that_takes_no_answers(self) -> None:
+        """人のいない実行だと申告した下書きには、答えを足すように言わない。足しても数えないので、まとめるのをやめるか、申告を付けずに渡し直す。"""
+        for work in ("one", ""):  # 番号の無い道具どうしは、同じ AI とみなす
+            for person in (False, True):
+                with self.subTest(work=work, person=person):
+                    self.a.work = work
+                    self.put(common__a=sound("甲の話", "甲。", status="draft", verified="[]", x_llm_wiki_question=self.ask()), common__b=sound("乙の話", "乙。", x_llm_wiki_question=self.ask("残すか")))
+                    merge = section("retire", "common/a", base=self.a.base("common/a"), to="common/b", to_base=self.a.base("common/b"))
+                    got = self.assertState(self.a.save(merge, maintain=True, args=("--unattended",)), "conflict")
+                    stop = f"  {save.NOT_HEARD}。`remove retire common/a` で、まとめるのをやめる"
+                    self.assertIn(f"{stop}\n", got)
+                    self.assertNotIn(save.HOW_TO_ASK, got)
+                    back = f"。人が、いまここで答えられるなら、`discard {got.id}` で消し、`--unattended` を付けずに、もう一度全部を渡す\n"
+                    wrong = self.assertState(self.a.save(self.seen("common/a"), draft=got.id), "errors")
+                    self.assertRegex(wrong, rf"{save.NOT_HEARD}。`remove seen common/a` で取り消す.*{back}")
+                    self.assertIn(stop + back, self.assertState(self.a.save(section("remove", "seen common/a"), draft=got.id), "conflict"))
+                    if person:
+                        self.a.wiki("discard", got.id)
+                        self.assertState(self.a.approve(self.a.save(merge, self.seen("common/a"), maintain=True)), "published")
+                    else:
+                        self.assertIn(f"`discard {got.id}`", self.assertState(self.a.save(section("remove", "retire common/a"), draft=got.id), "errors"))
+                    self.assertEqual((self.asked("common/a"), self.asked("common/b")), ("" if person else "どちらを使うか", "残すか"))
+
+    def test_pages_that_cannot_be_merged(self) -> None:
+        """決まりに合わず、両方を残すなら、答えも取り消すように言う。まとめる向きが逆なだけなら、答えは生かす。"""
+        for one, two, undo in (("render", "net", "`remove retire render/a` と `remove seen render/a` と `remove seen net/b` で取り消す"), ("common", "common", "`remove retire common/a` で取り消す")):
+            with self.subTest(one=one, two=two):
+                a, b = f"{one}/a", f"{two}/b"
+                self.put(**{f"{one}__a": sound("甲の話", "甲。", x_llm_wiki_question=self.ask()), f"{two}__b": sound("乙の話", "乙。", status="draft", verified="[]", x_llm_wiki_question=self.ask("残すか"))})
+                got = self.a.save(section("retire", a, base=self.a.base(a), to=b, to_base=self.a.base(b)), self.seen(a), self.seen(b), maintain=True)
+                self.assertIn(f"この下書きの分は、{undo}", self.assertState(got, "errors"))
+
     def test_giving_up_a_merge_takes_back_what_was_added(self) -> None:
         """答えが出ずにまとめるのをやめたら、残す方に足した中身も、見直した印も、公開されない。"""
         self.a.env = ALONE
@@ -1442,7 +1576,7 @@ class MergedLaterTest(MergingCase):
                     self.assertState(self.a.save(move, maintain=True), "published")
                 self.a.env = ALONE
                 got = self.a.save(evidence(), section("retire", "common/a", base=a, to="common/b"), self.merged("common/z", self.a.base("common/z") if before else b), *([] if before else [move]), maintain=True)
-                self.assertIn("なら、`remove retire common/a` と `remove page common/z` で、まとめるのをやめる", self.assertState(got, "conflict"))
+                self.assertIn("`remove retire common/a` と `remove page common/z` で、まとめるのをやめる", self.assertState(got, "conflict"))
 
     def test_giving_up_one_of_the_merges(self) -> None:
         """何ページかをまとめるとき、どれをやめても、全部やめても、足した中身の外し方が分かる。"""

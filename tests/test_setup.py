@@ -71,6 +71,20 @@ class EmptyTest(WikiTest):
                 self.assertIn("公開した", a.admin("init-wiki", "--confirm-by", "self", "--yes"))
                 self.assertIn("wiki/index.md", world.files())
 
+    def test_the_answer_for_the_first_contents_does_not_come(self) -> None:
+        """最初の中身は届いたのに、サーバーの返事だけが届かなくても、ふだんと同じ返事になる。"""
+        a, real, sent = self.world.pc("alice"), Repo.push, []
+
+        def push(repo: Repo, commit: str, rules: bool = False) -> str | None:
+            reason = real(repo, commit, rules)
+            sent.append(rules)
+            return "fatal: the remote end hung up unexpectedly" if sent.count(False) == 1 and not rules else reason
+
+        with mock.patch.object(Repo, "push", push):
+            got = a.admin("init-wiki", "--confirm-by", "self", "--yes")
+        self.assertEqual(("公開した" in got, "もう公開されていた" in got, sent.count(False)), (True, False, 1), got)
+        self.assertIn("wiki/index.md", self.world.files())
+
     def test_an_empty_repository_is_explained(self) -> None:
         a = self.world.pc("alice")
         got = a.wiki("search", "x")
