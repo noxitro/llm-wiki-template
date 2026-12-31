@@ -16,8 +16,8 @@ from typing import Iterable
 
 from . import pages
 from .check import QUESTION_MAX, Refusal, merge_problem
-from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, HOME_PAGE, INDEX, X, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_READ,
-                     X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, one_line, parse_time, resource_of, scope_of, short)
+from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, INDEX, X, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_QUESTION, X_READ,
+                     X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, one_line, parse_time, resource_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, Unreadable, run_git
 
@@ -35,7 +35,6 @@ REASONS = {
     "moved": "ページが移っている",
     "gone": "ページが無くなっている",
     "closed": "「使わない」にしたページ。直すか、また使うなら、人に聞いて、`reopen` の区切りを一緒に渡す",
-    "shut": "「使わない」にした scope なので、新しいページを置くことも、ここへまとめることもできない。ほかの場所にするか、人に聞く(`wiki_admin.py open-scope` で、また使える)",
     "stay": "今の記録では、このまとめ方が決まりに合わない",
     "asked": "まとめる 2 つのページの両方に、答えの出ていない、人への質問が残っている。1 つのページには、1 つしか残せない",
     "needs": "読んだ時に重なっていた、まだ公開していない書き込みが、今は無い(下書きに戻したか、取り消した)",
@@ -374,7 +373,7 @@ class Applier:
         known = next((e for e in dicts_of(doc.get("sources")) if text_of(e.get("id")) == stem), None) or self.borrowed.get(stem)
         if known and text_of(known.get("title")) != stem:
             return known
-        # 前に読んだ文章にしか無い項目は、題名が古い。その後で、根拠の中身を消していることがある
+        # 前に読んだ文章にしか無い項目は、題名が古い。その後で、根拠の題名を、git で書き換えていることがある
         known = known or next((e for e in (base or {}).get("sources") or [] if text_of(e.get("id")) == stem), None)
         # すでに wiki にある根拠は、ファイルの名前で引用できる。loose で付けた仮の題名が残っていれば、ここで本当の題名にする
         for path in self.tree.paths():
@@ -488,18 +487,12 @@ class Applier:
             did.append("term")
         return [{"did": name} for name in did or ["tidy"]]
 
-    def _welcome(self, path: str) -> None:
-        """使わないことにした scope には、文章を増やさない。書いた後、出すまでの間に閉じられていることもある。"""
-        if scope_of(path) in pages.closed_scopes(self.tree.read(HOME_PAGE) or ""):
-            raise Conflict("shut", path)
-
     def _in_term(self, doc: Doc) -> bool:
         """確定していて、期限内か。"""
         status, stale_after = pages.expected_status(doc, self.config)
         return status == "stable" and not pages.is_stale(stale_after, self.now)
 
     def _new_page(self, op: dict) -> None:
-        self._welcome(op["path"])
         fields = op["fields"]
         doc = Doc({"type": fields["type"], "title": fields["title"], "description": fields["description"], "status": "draft"})
         doc.set("generated", self._signed(doc, self.now, set()))
@@ -559,8 +552,6 @@ class Applier:
         doc = self._open(op)
         if target in self.tree:
             raise Conflict("exists", target)
-        if scope_of(target) != scope_of(path):
-            self._welcome(target)
         moved = Doc(doc.fields, pages.rewrite_links(doc.body, target, self.tree.__contains__, old_source=path), doc.raw)
         pages.settle(moved, self.config)  # 確定の条件が後から変わっていると、書いてある状態が、今の決まりに合わない
         self._write(target, moved)
@@ -577,7 +568,6 @@ class Applier:
             raise Conflict("closed", target)
         if new is None or target == path or text_of(new.get("status")) == "deprecated":
             raise Conflict("gone", op["to"])
-        self._welcome(target)
         if op.get("to_read") is not None and op["to_read"] != text_mark(new):
             raise Conflict("text", target)
         if refused := self.refused[path]:
@@ -683,11 +673,6 @@ class Applier:
         """「使わない」をやめる。"""
         path = op["path"]
         doc = load(self.tree, path)
-        shut = pages.closed_scopes(self.tree.read(HOME_PAGE) or "")
-        # 同じ変更で、閉じていない scope へ移す・まとめるなら、移した先は検索に出る
-        leaving = any(o["op"] in ("move", "retire") and o["path"] == path and scope_of(o["to"]) not in shut for o in self.change["ops"])
-        if (shut := shut.get(scope_of(path))) and not leaving:
-            self.outcome.notes.append(f"{short(path)}: scope {scope_of(path)} ごと閉じてある({shut['closed_at'][:10]}、{shut['closed_user']} が決めた)ので、このページだけを戻しても、検索には出ない。scope を開けるのは人(`wiki_admin.py open-scope`)")
         if doc is None or not pages.closed(doc):
             self._open(op)
             self.outcome.vain.append(op)
@@ -697,7 +682,7 @@ class Applier:
             raise Conflict("text", path)
         self._write(path, pages.reopened(doc, self.config))
 
-    # -- 使い始めと後始末(wiki_admin.py と設定の画面からだけ)
+    # -- 使い始め(wiki_admin.py と設定の画面からだけ)
 
     def _scope(self, op: dict) -> None:
         name, index = op["name"], f"{BUNDLE}/{INDEX}"
@@ -713,52 +698,12 @@ class Applier:
         self.tree.write(index, doc.render())
         self.outcome.touched += [op["path"], index]
 
-    def _shut(self, op: dict) -> None:
-        """scope を閉じる(why が空なら、開け直す)。wiki/index.md の行に印を付けるだけで、ページは書き換えない。"""
-        name, doc = op["name"], load(self.tree, HOME_PAGE)
-        if doc is None or name not in self.tree.scopes():
-            raise Conflict("gone", HOME_PAGE if doc is None else f"{BUNDLE}/{name}")
-        why = op["why"]
-        if bool(why) == (name in pages.closed_scopes(doc.body)):
-            self.outcome.notes.append(f"scope {name} は、もう{'閉じてある' if why else '開いている'}")
-            return
-        doc.body = pages.mark_scope(doc.body, name, {"closed_at": format_time(self.saved_at), "closed_user": self.change["user"], "closed_why": why} if why else None)
-        self.tree.write(HOME_PAGE, doc.render())
-        self.outcome.touched.append(HOME_PAGE)
-
-    _unshut = _shut
 
     def _init(self, op: dict) -> None:
         for path, text in op["files"].items():
             if path not in self.tree:
                 self.tree.write(path, text)
                 self.outcome.touched.append(path)
-
-    def _purge(self, op: dict) -> None:
-        path = op["path"]
-        if path not in self.tree:
-            raise Conflict("gone", path)
-        if not is_evidence(path) or not pages.EVIDENCE_RESOURCE_RE.match(resource_of(path)):
-            self.tree.remove(path)
-        else:
-            # ページからの参照が切れないように、ファイルは残して中身だけを差し替える
-            doc = Doc({"type": EVIDENCE_TYPE, "title": "(中身を消した根拠)", "generated": {"by": self.change["by"], "at": format_time(self.now), X_USER: self.change["user"]},
-                       X_KIND: "file", X_PURGED: True}, "このファイルの中身は消した。")
-            self.tree.write(path, doc.render(EVIDENCE_ORDER))
-            for page, text in self.tree.read_all(self.tree.pages(), "引用しているページに写った題名を、全部は消せない。").items():
-                if path.rsplit("/", 1)[-1] in text:
-                    self._forget_title(page, resource_of(path))
-        self.outcome.touched.append(path)
-
-    def _forget_title(self, page: str, resource: str) -> None:
-        """根拠の題名は、ページの sources と脚注にも写っている。"""
-        doc = load(self.tree, page)
-        entries = [{**e, "title": "(中身を消した根拠)"} if pages.source_at(page, text_of(e.get("resource"))) == resource else e for e in dicts_of(doc.get("sources"))]
-        if entries:
-            doc.set("sources", entries)
-            title = text_of(doc.get("title"))
-            doc.body = pages.build_body(title, pages.clean_text(doc.body, title), entries)
-            self._write(page, doc)
 
 
 def question_text(asked: dict) -> str:

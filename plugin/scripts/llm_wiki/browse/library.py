@@ -4,7 +4,6 @@
 """
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import re
@@ -43,7 +42,6 @@ class Page:
         self.readable = bool(found)
         self.meta, self.doc = found or ({**dict.fromkeys(("type", "description", "stale_after", "superseded_by", "confidence", "updated", "user", "created", "seen", "recheck_when", "closed_at", "closed_user", "closed_why", "odd"), ""), "title": self.name.rsplit("/", 1)[-1],
                                          "tags": [], "keywords": [], "authors": [], "unused": [], "rivals": [], "contradictions": 0, "question": False, "status": "unchecked"}, Doc())
-        self.own = self.meta  # ファイルに書いてあるとおりの項目。meta は、閉じた scope にあると読み替わる(within)
         self.body = reveal(pages.clean_text(pages.inline_references(self.doc.body), text_of(self.doc.get("title"))))
         prose = pages.prose(self.body)
         links = [m[3] for m in pages.LINK_RE.finditer(prose)]
@@ -56,15 +54,6 @@ class Page:
         self.sources = {i: (pages.source_at(path, text_of(s.get("resource"))), one_line(text_of(s.get("title")))) for n, s in enumerate(dicts_of(self.doc.get("sources")), 1) if (i := text_of(s.get("id")) or f"({n})")}
         names = {text_of(e.get(X_USER)).lower(): one_line(text_of(e.get(X_USER))) for e in dicts_of(self.doc.get("verified"))}
         self.checkers = sorted(names[user] for user in pages.confirmed(self.doc, config))
-
-    def within(self, shut: dict[str, dict]) -> "Page":
-        """閉じた scope(shut)にあるなら、「使わない」ページと同じに読んだもの。このページは前の Library も使っているので、書き換えずに写しを返す。"""
-        meta = pages.as_closed(self.own, shut.get(scope_of(self.path)))
-        if meta == self.meta:
-            return self
-        page = copy.copy(self)
-        page.meta = meta
-        return page
 
     @property
     def deprecated(self) -> bool:
@@ -100,18 +89,17 @@ class Library:
         kept = {p: old[p] for p in paths if p in old and old[p].oid == self.tree.oids[p] and old[p].source is not None and before.config == self.config}
         texts = self.tree.read_many(p for p in paths if p not in kept)
         self.index = self.tree.read(HOME_PAGE)
-        self.shut = pages.closed_scopes(self.index or "")
         self.pages: dict[str, Page] = {}
         for i, p in enumerate(paths):
             page = kept.get(p) or Page(p, self.tree.oids[p], texts.get(p), self.config)
             if page.readable or page.source is None or pages.is_page_text(page.source):
-                self.pages[p] = page.within(self.shut)
+                self.pages[p] = page
             if tell and i % 100 == 0:
                 tell(i, len(paths))
         # この PC で書いて、まだ公開していないのに、今の wiki に重ねて読めないもの。ページは、中身を取り寄せられなかったものとして見せる
         self.hidden = {p for p in session.hidden if p not in self.tree}
         self.behind = {p for p in session.hidden if p in self.tree}  # こちらは、公開済みの、前の文章が見えている
-        self.pages |= {p: Page(p, "", None, self.config).within(self.shut) for p in sorted(self.hidden) if is_page(p)}
+        self.pages |= {p: Page(p, "", None, self.config) for p in sorted(self.hidden) if is_page(p)}
         self.pending = set(layers_of(self.tree))
 
         # 中身を取り寄せられなかったもの
@@ -127,7 +115,7 @@ class Library:
         self.version = hashlib.sha256(json.dumps([self.tree.commit, sorted(self.states.items()), sorted(self.absent), self.heading, session.registered, session.user, [self.config[k] for k in KEYS]]).encode()).hexdigest()[:12]
 
     def _state(self, page: Page) -> str:
-        if page.source is None and not page.deprecated:  # 閉じた scope のページは、中身が無くても、使わないと分かる
+        if page.source is None:
             return "away"
         status = page.meta["status"]
         return "stale" if status == "stable" and pages.is_stale(page.meta["stale_after"], self.now) else status
@@ -167,11 +155,11 @@ class Library:
 
     @cached_property
     def scopes(self) -> list[dict]:
-        """scope の名前と説明と、閉じてあれば、その日・人・理由。common のほかは、`wiki/index.md` に足した順(後から増えても、色が変わらない)。"""
+        """scope の名前と説明。common のほかは、`wiki/index.md` に足した順(後から増えても、色が変わらない)。"""
         listed = pages.scope_rows(self.index or "")
         there = {*self.tree.scopes(), *(scope_of(p) for p in self.hidden if not is_evidence(p))}
         names = [n for n in dict.fromkeys([COMMON, *listed, *sorted(there)]) if n in there]
-        return [{"name": n, "description": listed.get(n, ("", None))[0], "closed": closing_of(self.shut.get(n))} for n in names]
+        return [{"name": n, "description": listed.get(n, "")} for n in names]
 
     @cached_property
     def against(self) -> dict[str, list[str]]:
@@ -238,11 +226,6 @@ class Library:
 
     def used_by(self, evidence: str) -> list[str]:
         return list(dict.fromkeys(self.users.get(evidence, [])))
-
-
-def closing_of(info: dict | None) -> dict | None:
-    """「使わない」にした日・人・理由を、画面に渡す形で。"""
-    return {"at": info["closed_at"], "user": info["closed_user"], "why": info["closed_why"]} if info else None
 
 
 def parse(text: str) -> Doc | None:

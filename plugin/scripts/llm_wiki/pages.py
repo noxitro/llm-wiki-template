@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from urllib.parse import quote as url_quote, unquote
 
-from .common import (BUNDLE, COMMON, MAX_LINE, RAW, RESERVED, SLUG_RE, STATUSES, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_QUESTION, X_READ, X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
+from .common import (BUNDLE, MAX_LINE, RAW, RESERVED, SLUG_RE, STATUSES, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_KEYWORDS, X_QUESTION, X_READ, X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, days, format_time,
                      one_line, parse_time, resource_of)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, text_of
 
@@ -35,10 +35,8 @@ FENCE_RE = re.compile(r"^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$")
 # 始まりの囲みは、箇条書きの印と同じ行にも書ける(`- ```text`)
 FENCE_START_RE = re.compile(r"^\s*(?:(?:>|[-*+]\s|\d{1,9}[.)]\s)\s*)*(`{3,}|~{3,})(.*)$")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-# wiki/index.md にある、scope の行(`* [render](render/) - 描画まわり`)と、閉じた scope の行の終わりに付ける印
+# wiki/index.md にある、scope の行(`* [render](render/) - 描画まわり`)
 _SCOPE_RE = re.compile(r"^\s*[*+-]\s+\[([^\]]+)\]\(([^)]*)\)(?:\s*[-–—:]\s*(.*))?$")
-SHUT = "**使わない**"
-_SHUT_RE = re.compile(rf"\s*{re.escape(SHUT)}\((\d{{4}}-\d{{2}}-\d{{2}}(?:T[\d:]+Z)?) (\S+): (.*)\)\s*$")
 
 
 # ---------------------------------------------------------------------------
@@ -674,42 +672,12 @@ def source_entry(path: str, title: str) -> dict:
 # scope の一覧(wiki/index.md)
 # ---------------------------------------------------------------------------
 
-def _scope_row(line: str) -> tuple[str, str, dict[str, str] | None] | None:
-    """scope の行を、(名前, 説明, 閉じた印)に分ける。"""
-    m = _SCOPE_RE.match(line)
-    name = next((n for n in (m[1].strip("/"), m[2].strip("/")) if SLUG_RE.match(n)), "") if m else ""
-    if not name:
-        return None
-    text = m[3] or ""
-    shut = _SHUT_RE.search(text) if name != COMMON else None
-    return name, one_line(text[:shut.start()] if shut else text), {"closed_at": shut[1], "closed_user": shut[2], "closed_why": one_line(shut[3])} if shut else None
-
-
-def scope_rows(index: str) -> dict[str, tuple[str, dict[str, str] | None]]:
-    """scope の名前 → (説明, 閉じた日・人・理由。閉じていなければ None)。"""
-    out: dict[str, tuple[str, dict[str, str] | None]] = {}
+def scope_rows(index: str) -> dict[str, str]:
+    """scope の名前 → 説明。"""
+    out: dict[str, str] = {}
     for line in index.split("\n"):
-        if row := _scope_row(line):
-            out.setdefault(row[0], row[1:])
+        m = _SCOPE_RE.match(line)
+        name = next((n for n in (m[1].strip("/"), m[2].strip("/")) if SLUG_RE.match(n)), "") if m else ""
+        if name:
+            out.setdefault(name, one_line(m[3] or ""))
     return out
-
-
-def closed_scopes(index: str) -> dict[str, dict[str, str]]:
-    """閉じた scope と、その日・人・理由。"""
-    return {name: shut for name, (_, shut) in scope_rows(index).items() if shut}
-
-
-def mark_scope(index: str, name: str, shut: dict[str, str] | None) -> str:
-    """scope の行の、閉じた印を付け替える(None なら外す)。行が無ければ足す。"""
-    lines, end = index.rstrip("\n").split("\n"), f"{SHUT}({shut['closed_at']} {shut['closed_user']}: {shut['closed_why']})" if shut else ""
-    at = next((i for i, line in enumerate(lines) if (row := _scope_row(line)) and row[0] == name), None)
-    if at is None:
-        return "\n".join([*lines, f"* [{name}]({name}/) - {end}" if end else f"* [{name}]({name}/)", ""])
-    line = _SHUT_RE.sub("", lines[at]).rstrip()
-    lines[at] = f"{line}{' ' if _SCOPE_RE.match(line)[3] is not None else ' - '}{end}" if end else re.sub(r"\s+-$", "", line)
-    return "\n".join([*lines, ""])
-
-
-def as_closed(meta: dict, shut: dict[str, str] | None) -> dict:
-    """閉じた scope(shut)にあるページの項目を、「使わない」ページと同じに読む。ほかのページへの案内は、そのまま。"""
-    return meta if shut is None or meta["status"] == "deprecated" else {**meta, "status": "deprecated", "stale_after": "", "superseded_by": "", **shut}

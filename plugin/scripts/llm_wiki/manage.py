@@ -5,15 +5,14 @@ import hashlib
 import json
 import os
 import secrets
-import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
-from . import custom, news, pages, setup
-from .check import WHY_MAX, check_local, check_text
+from . import custom, news, setup
+from .check import check_local, check_text
 from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
-from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, STOPPED, Outbox, canceled, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
+from .publish import NOT_FETCHED, RACE_RE, STOPPED, Outbox, canceled, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
 from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, head_tip, is_page, left_urls, open_to_all, run_git, ssh_env, wiki_key
 from .save import waiting_drafts
 
@@ -39,21 +38,16 @@ def reach(url: str, timeout: float = 30) -> tuple[bool, str]:
     return all(ln.endswith(f"\trefs/heads/{RULES_BRANCH}") for ln in done.text().splitlines()), head_tip(done.text())  # 決まりだけがあっても、ページはまだ無い
 
 
-def open_latest(repo: Repo, person: dict, notes: list[str], send: bool = True) -> Tree:
-    """最新を取り込む。notes には、ついでに送り直した書き込みがどうなったかを足す。send でなければ、送り直さず、少しの間は wiki.py からも出させない。"""
+def open_latest(repo: Repo, person: dict, notes: list[str]) -> Tree:
+    """最新を取り込む。notes には、ついでに送り直した書き込みがどうなったかを足す。"""
     repo.ensure_clone()
     with repo.lock():  # ほかの AI が書いていれば、終わるのを待つ。手元の古い分だけを見て「無い」と答えない
         repo.update_state(retry_after=0)  # つながらなかった直後でも、もう一度つなぐ
-        notes += [*refresh(repo, load_config(), now(), send=send and setup.registered(person, repo.url) is not None, latest=True), *news.waiting(repo)]
-        waiting = not send and any(not c.get("held") for c in Outbox(repo).load())
-        if waiting:  # 人に見せている間に、wiki.py のついでに、取り消すはずの書き込みを出してしまわない
-            repo.update_state(retry_after=time.time() + RETRY_SECONDS)
+        notes += [*refresh(repo, load_config(), now(), send=setup.registered(person, repo.url) is not None, latest=True), *news.waiting(repo)]
         if repo.rewritten():
-            if not send:  # 消すのは、取り込み直せるようになってから。途中まで取り消さない
-                raise WikiError(HALTED, state="rewritten")
             notes.append(f"注意: {HALTED}")
-        if repo.unsure() and not repo.tip():  # 公開済みかどうかが分からないまま、「無い」「公開していない」と答えない
-            raise WikiError(NOT_FETCHED + ("\n\nまだ公開していない書き込みがある。それを消したいなら、先に `wiki.py` の `status` で番号を見て、`discard <番号>` で取り消す(`search` や `show` を使うと、公開されることがある)" if waiting else ""), state="git_error")
+        if repo.unsure() and not repo.tip():  # 公開済みかどうかが分からないまま、「無い」と答えない
+            raise WikiError(NOT_FETCHED, state="git_error")
         return Tree(repo, repo.view())
 
 
@@ -85,21 +79,9 @@ def scopes(repo: Repo, tree: Tree) -> list[str]:
     return sorted({*tree.scopes(), *(p.split("/")[1] for p in read_view(repo)[1] if p.endswith("/.gitkeep"))})
 
 
-def closed(tree: Tree) -> dict[str, dict[str, str]]:
-    """使わないことにした scope と、その日・人・理由。"""
-    return pages.closed_scopes(tree.read(HOME_PAGE) or "")
-
-
-def refuse_closed(tree: Tree, scope: str, there: dict, url: str) -> None:
-    """使わないことにした scope を、プロジェクトに新しく選ばせない(選んでも、ページを置けない)。前からそうなっているプロジェクトの、ほかの設定を変えるのは止めない。"""
-    shut = closed(tree).get(scope)
-    if shut and not (there.get("scope") == scope and isinstance(there.get("wiki"), str) and wiki_key(there["wiki"]) == wiki_key(url)):
-        raise WikiError(f"scope「{scope}」は、使わないことにしてある({shut['closed_at'][:10]}、{shut['closed_user']} が決めた。理由: {shut['closed_why']})ので、選べない。また使うなら、先に `wiki_admin.py open-scope {scope}` で開ける。使わないなら、ほかの scope を選ぶ", state="errors")
-
-
-def _canceling(repo: Repo, path: str, mark: tuple[str, str] | None = None) -> str:
-    """その操作(mark は、閉じるか開ける操作と、その scope)が、取り消しを頼まれて、つながるのを待っているなら、その知らせ。"""
-    asked = any(canceled(c) and any(op["path"] == path and mark in (None, (op["op"], op.get("name"))) for op in c["ops"]) for c in Outbox(repo).load())
+def _canceling(repo: Repo, path: str) -> str:
+    """そのファイルを足す操作が、取り消しを頼まれて、つながるのを待っているなら、その知らせ。"""
+    asked = any(canceled(c) and any(op["path"] == path for op in c["ops"]) for c in Outbox(repo).load())
     return f"。ただし、取り消しを頼まれている。{STOPPED}。要るなら、つながるようになってから、もう一度行う" if asked else ""
 
 
@@ -114,13 +96,13 @@ def unsent(repo: Repo, path: str) -> str:
 # wiki を変える
 # ---------------------------------------------------------------------------
 
-def publish_own(repo: Repo, person: dict, notes: list[str], *ops: dict, done: str = "公開した") -> str:
+def publish_own(repo: Repo, person: dict, notes: list[str], op: dict) -> str:
     if not person.get("user") or setup.registered(person, repo.url) is None:
         raise WikiError("先に setup-user で、この wiki を登録する")
     if repo.rewritten():
         raise WikiError(HALTED, state="rewritten")
     moment = now()
-    change = {"id": f"{moment:%Y%m%d%H%M%S}-admin{secrets.token_hex(3)}", "by": "llm-wiki/wiki_admin", "plugin": plugin_version(), "user": person["user"], "email": person["email"], "at": format_time(moment), "evidence": [], "ops": list(ops)}
+    change = {"id": f"{moment:%Y%m%d%H%M%S}-admin{secrets.token_hex(3)}", "by": "llm-wiki/wiki_admin", "plugin": plugin_version(), "user": person["user"], "email": person["email"], "at": format_time(moment), "evidence": [], "ops": [op]}
     result = publish(repo, load_config(), moment, own=change)
     settle(notes, result)
     notes += [n for n in news.waiting(repo) if n not in notes]
@@ -131,10 +113,8 @@ def publish_own(repo: Repo, person: dict, notes: list[str], *ops: dict, done: st
         if refused is change:
             raise WikiError(f"サーバーが受け取らなかった: {reason}{others}")
     if not result.has(change):
-        later = "まだ消せていない(公開されたまま)。後で自動では消えないので、出せるようになったら、もう一度 `purge` を行う(もう消えていることもある。ページなら「無い」と出る)" if ops[0]["op"] == "purge" else \
-            "まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
-        raise WikiError(f"{later}。理由: {result.pending}{others}")
-    return "\n".join([f"{done}({repo.url})", *(n for c, o in result.published if c["id"] == change["id"] for n in o.notes)]) + others
+        raise WikiError(f"まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す。理由: {result.pending}{others}")
+    return "\n".join([f"公開した({repo.url})", *(n for c, o in result.published if c["id"] == change["id"] for n in o.notes)]) + others
 
 
 def first_files() -> dict[str, str]:
@@ -189,13 +169,7 @@ def scope_there(repo: Repo, tree: Tree, name: str) -> str:
     path = f"{BUNDLE}/{name}/.gitkeep"
     if path not in (*started(tree).paths(), *read_view(repo)[1]):
         return ""
-    return f"scope {name} は、もうある{'(使わないことにしてある。また使うなら `open-scope`)' if name in closed(tree) else ''}{unsent(repo, path)}"
-
-
-def _refuse_leaks(what: str, text: str, person: dict) -> None:
-    """wiki を読める人全員に見える 1 行に、鍵や個人の情報らしいものがあれば止める。"""
-    if found := ["目に見えない文字"] if HIDDEN_RE.search(text) else [f.message for f in (*check_local(what, [text], "", person.get("user") or ""), *check_text(what, text, hint=True))]:
-        raise WikiError(f"{what}に、書けないものがある: {'、'.join(found)}", state="errors")
+    return f"scope {name} は、もうある{unsent(repo, path)}"
 
 
 def scope_about(person: dict, description: str) -> str:
@@ -203,9 +177,8 @@ def scope_about(person: dict, description: str) -> str:
     text = " ".join(description.split())
     if not text or len(text) > MAX_DESCRIPTION:
         raise WikiError(f"説明は、1〜{MAX_DESCRIPTION} 文字の 1 行で書く(今は {len(text)} 文字)", state="errors")
-    if pages.SHUT in text:  # 閉じた scope の印と区別できなくなる
-        raise WikiError(f"説明に `{pages.SHUT}` は書けない", state="errors")
-    _refuse_leaks("説明", text, person)
+    if found := ["目に見えない文字"] if HIDDEN_RE.search(text) else [f.message for f in (*check_local("説明", [text], "", person.get("user") or ""), *check_text("説明", text, hint=True))]:  # wiki を読める人全員に見える
+        raise WikiError(f"説明に、書けないものがある: {'、'.join(found)}", state="errors")
     return text
 
 
@@ -214,29 +187,6 @@ def add_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str,
     if there:
         return there
     return publish_own(repo, person, notes, {"op": "scope", "path": f"{BUNDLE}/{name}/.gitkeep", "name": name, "description": scope_about(person, description), "needs": layers_of(tree).get(HOME_PAGE, [])})
-
-
-def mark_there(repo: Repo, tree: Tree, person: dict, name: str, why: str | None) -> str:
-    """scope を閉じる(why が None なら、開ける)前の確かめ。もうそうなっていれば、その知らせ。"""
-    text = started(tree).read(HOME_PAGE)
-    if text is None:
-        raise Unreadable([HOME_PAGE])
-    if name == COMMON:
-        raise WikiError(f"{COMMON} は、どのプロジェクトも使うので、閉じられない。要らないページは、1 つずつ「使わない」にする", state="errors")
-    if name not in tree.scopes():
-        raise WikiError(f"scope「{one_line(name)}」は無い。今あるのは: {', '.join(tree.scopes())}", state="errors")
-    shut = pages.closed_scopes(text).get(name)
-    if why is None:
-        return "" if shut else f"scope {name} は、閉じていない{_canceling(repo, HOME_PAGE, ('unshut', name))}"
-    if not why or len(why) > WHY_MAX:
-        raise WikiError(f"理由は、1〜{WHY_MAX} 文字の 1 行で書く(今は {len(why)} 文字)", state="errors")
-    _refuse_leaks("理由", why, person)
-    return f"scope {name} は、もう閉じてある(理由: {shut['closed_why']})。理由を変えるなら、`open-scope` の後に、もう一度閉じる{_canceling(repo, HOME_PAGE, ('shut', name))}" if shut else ""
-
-
-def mark_scope(repo: Repo, tree: Tree, person: dict, notes: list[str], name: str, why: str | None) -> str:
-    """scope ごと使わないことにする(why が None なら、また使えるようにする)。`wiki/index.md` の行に印を付けるだけで、ページは書き換えない。"""
-    return mark_there(repo, tree, person, name, why) or publish_own(repo, person, notes, {"op": "unshut" if why is None else "shut", "path": HOME_PAGE, "name": name, "why": why or "", "needs": layers_of(tree).get(HOME_PAGE, [])})
 
 
 # ---------------------------------------------------------------------------
@@ -434,11 +384,11 @@ def known(person: dict, url: object) -> Repo:
 
 
 def state_of(repo: Repo) -> dict:
-    """画面に見せる、1 つの wiki の様子。shut は、使わないことにした scope。waiting は、最初の中身か scope を、まだ公開できていないか。rules は、確定の条件と方針(読めなければ None)。
+    """画面に見せる、1 つの wiki の様子。waiting は、最初の中身か scope を、まだ公開できていないか。rules は、確定の条件と方針(読めなければ None)。
 
     rewritten は、main の履歴が書き直されて止まっているときの、合わせると無くなるもの(ふだんは None)。public は、だれにでも読めるときの注意(ふだんは空)。
     """
-    blank = {"wiki": repo.url, "started": False, "scopes": [], "shut": [], "waiting": False, "rules": None, "problem": "", "rewritten": None, "public": ""}
+    blank = {"wiki": repo.url, "started": False, "scopes": [], "waiting": False, "rules": None, "problem": "", "rewritten": None, "public": ""}
     try:
         tree, problem = peek(repo)
     except WikiError:
@@ -457,7 +407,7 @@ def state_of(repo: Repo) -> dict:
         rules = rules_state(repo, there)
     except Unreadable as e:
         rules, problem = None, problem or one_line(str(e))
-    return {**blank, "started": True, "scopes": there, "shut": [s for s in there if s in closed(tree)], "waiting": HOME_PAGE not in main or not set(there) <= set(main.scopes()), "rules": rules, "problem": problem}
+    return {**blank, "started": True, "scopes": there, "waiting": HOME_PAGE not in main or not set(there) <= set(main.scopes()), "rules": rules, "problem": problem}
 
 
 def rules_state(repo: Repo, scopes: list[str]) -> dict:
@@ -547,9 +497,8 @@ def project(folder: object, person: dict, wanted: dict | None = None, yes: bool 
     if not isinstance(scope, str) or write not in ("", *setup.WRITES):
         raise WikiError("プロジェクトの設定は、wiki・scope・write の組で書く", state="errors")
     tree = read_view(repo)[0] if repo.exists() else None
-    if tree is None or HOME_PAGE not in tree or scope and (scope not in scopes(repo, tree) or scope in closed(tree)):  # 画面に出した後で、足されているか、開けられていることがある
+    if tree is None or HOME_PAGE not in tree or scope and scope not in scopes(repo, tree):  # 画面に出した後で、足されていることがある
         tree = started(peek(repo)[0])
-    refuse_closed(tree, scope, now_there, repo.url)
     there = scopes(repo, tree)
     if not yes:
         out["exposed"] = exposed(path, repo.url)
