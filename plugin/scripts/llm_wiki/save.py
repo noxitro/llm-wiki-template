@@ -13,7 +13,7 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
-from . import pages
+from . import news, pages
 from .apply import TEXT_FIELDS, Outcome, canonical, load, merge_rule, question_text, same_question, snapshot, text_mark
 from .check import ERROR, QUESTION_MAX, WHY_MAX, Finding, Refusal, check_local, check_text, repeats_folder, scope_problem, tag_key
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, agent_mark, format_time, one_line, page_path,
@@ -21,7 +21,7 @@ from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CON
 from .draft import NEW_PAGE_REQUIRED, Parsed, Section, merge, missing, new_mark, not_passed, parse, place_for
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import (NOTHING, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, explained, forget_draft, judged, layers_of, left_on_pc, marks, names_of, publish, published_as, read_base, refers, refresh_view,
+from .publish import (NOTHING, STOPPED, UNJUDGED, Outbox, Result, back_notes, base_of, build, draft_file, drafts_lock, explained, forget_draft, judged, layers_of, left_on_pc, marks, names_of, publish, published_as, read_base, refers, refresh_view,
                       refused_hint, settle, why_returned, withdraw)
 from .repo import Busy, GitError, Repo, Tree, Unreadable, is_page
 from .search import similar, used_tags
@@ -78,7 +78,8 @@ class Draft:
             raise WikiError(f"下書きの番号の形が違う: {one_line(draft_id)[:40]}", state="errors")
         waiting = Outbox(session.repo).of_draft(draft_id)
         if waiting and not take_back:
-            raise WikiError(f"{draft_id} は、もう受け取ってあり、公開を待っている。直すときは、直した区切りを渡す。{_next_mark(draft_id)}", state="queued" if waiting.get("held") else "pending")
+            said = f"直しか取り消しを頼まれている。{STOPPED}" if waiting.get("stop") else f"もう受け取ってあり、公開を待っている。直すときは、直した区切りを渡す。{_next_mark(draft_id)}"
+            raise WikiError(f"{draft_id} は、{said}", state="queued" if waiting.get("held") else "pending")
         if waiting:
             back = withdraw(session.repo, session.config, session.now, waiting, keep=True)
             session.notes += back_notes(back or [])
@@ -87,6 +88,8 @@ class Draft:
         if isinstance(data, dict):
             draft = cls(session, data)
             draft.known = copy.deepcopy(data)
+            if waiting:  # いま戻したところで、断られたのではない
+                draft.data.pop("reason", None)
             return draft
         if told := published_as(session.repo, draft_id):
             raise WikiError(f"{draft_id} は、もう公開されている。これで終わり(直すなら、ページを show で読み、base を付けて新しく渡す)。変わったこと:\n\n{FENCE_NOTE}\n\n{fence('コミットの文', told)}", state="published")
@@ -212,7 +215,7 @@ def _expired(session: Session, data: dict) -> bool:
 
 
 def _pages_in(data: dict) -> str:
-    return ", ".join(short(s["name"]) for s in data["sections"] if s["kind"] != "evidence") or "(書くページが無い)"
+    return ", ".join(dict.fromkeys(short(s["name"]) for s in data["sections"] if s["kind"] != "evidence")) or "(書くページが無い)"
 
 
 def drafts_with(repo: Repo, path: str) -> list[str]:
@@ -563,8 +566,9 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
             asked: bool = False, pick: list[str] | None = None, later: str | None = None, answered: bool = False, declared: bool = False, placed: list[int] | None = None, part: int = 1) -> Reply:
     """asked: 人に頼まれた。pick: 人が選んだ新しいページ(空なら、どれも選ばなかった)。later: 人が答えられないので、答えをもらうまで残す(中身は、次に聞く、迷った所。無ければ空)。answered: 迷った所の答えをもらった。declared: 人が見ていない実行だという、AI の申告。placed: 下書きをファイルで渡したなら、そのファイルの印。part: 返事の何番目の部を読むか。"""
     given = bool(text and text.strip())
-    # 公開を待っている分の直しなら、直す前の文章のまま、先に出さない。待っているほかの分は、次に出すときに、一緒に出る
-    session.sending = not (given and draft_id and Outbox(session.repo).of_draft(draft_id))
+    # 公開を待っている分を直すか、答えを待つことにするなら、前の文章のまま、先に出さない。待っているほかの分は、次に出すときに、一緒に出る
+    take = given or later is not None
+    session.sending = not (take and draft_id and Outbox(session.repo).of_draft(draft_id))
     session.require_writable()
     if session.write == "ask" and not (asked or maintain or draft_id):
         raise WikiError(ONLY_ASKED, state="off")
@@ -589,17 +593,18 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         raise WikiError("--by に、書いている AI を <ハーネス>/<モデル> の形で書く(例: claude-code/claude-opus-5-6)", state="errors")
     parsed = parse(text or "") if given or not draft_id else None
     unread = ["", *(f"- {p}" for p in parsed.problems)] if parsed else []
-    if parsed and parsed.problems and draft_id and Outbox(session.repo).of_draft(draft_id):  # 読めないものと引き換えに、下書きへ戻さない
-        return Reply("errors", ["下書きを読めなかった。前に受け取った分は、そのまま公開を待っている。直すなら、もう一度渡す。", *unread, "", IN_PLACE if placed else f"渡し方: `save --id {draft_id}`。{_next_mark(draft_id)}"], unread=True)
+    waiting = Outbox(session.repo).of_draft(draft_id) if draft_id else None
+    if parsed and parsed.problems and waiting:  # 読めないものと引き換えに、下書きへ戻さない
+        left = f"直しか取り消しを頼まれている({STOPPED})" if waiting.get("stop") else "そのまま公開を待っている"
+        return Reply("errors", [f"下書きを読めなかった。前に受け取った分は、{left}。直すなら、もう一度渡す。", *unread, "", IN_PLACE if placed else f"渡し方: `save --id {draft_id}`。{_next_mark(draft_id)}"], unread=True)
     if parsed and parsed.more and (pick is not None or answered):  # まだ渡していないページを、選ばれなかったことにしない
         raise WikiError(LAST_ONLY, state="errors")
-    waiting = Outbox(session.repo).of_draft(draft_id) if draft_id else None
     if later is not None and waiting and waiting["draft"].get("maintain"):  # 断るだけなのに、公開待ちから外さない
         raise WikiError(NOT_IN_REVIEW, state="errors")
     if waiting:
         only_people(waiting["draft"])
         only_passed(waiting["draft"])
-    draft = Draft.load(session, draft_id, take_back=given or bool(review)) if draft_id else Draft.new(session, by, maintain)
+    draft = Draft.load(session, draft_id, take_back=take or bool(review)) if draft_id else Draft.new(session, by, maintain)
     only_people(draft.data)
     only_passed(draft.data)
     draft.alone, draft.way_back = _nobody(draft.data, declared), _way_back(draft.id, declared)
@@ -1128,7 +1133,7 @@ def _summary(outcome: Outcome) -> list[str]:
 
 def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Reply:
     settle(session.notes, result)
-    session.notes += result.notes(skip=change["id"])
+    session.notes += [*result.troubles(skip=change["id"]), *news.waiting(session.repo)]
     for returned, outcome, problems in result.returned:
         if returned["id"] == change["id"]:
             if outcome.conflicts:
@@ -1175,11 +1180,13 @@ def submit(session: Session) -> Reply:
         lines += [f"- {names_of(change)}: {NOTHING}", *(f"- {n}" for n in outcome.notes)] if outcome.idle else _summary(outcome)
     back = [f"- {change['draft']['id']}: {names_of(change)} — {one_line(why_returned(outcome, problems))}" for change, outcome, problems in result.returned]
     settle(session.notes, result)
-    session.notes += result.troubles()
+    kept = news.waiting(session.repo)
+    session.told = [n for n in kept if n in result.told]
+    session.notes += [*result.troubles(), *(n for n in kept if n not in result.told)]
     left: list[str] = []
     if result.pending:
         later = "つながるようになったら、もう一度「wiki を出して」と頼んでもらう" if session.manual else "次に wiki を使うときに、自動でもう一度出る"
-        names = " / ".join(map(names_of, Outbox(session.repo).load()))
+        names = " / ".join(names_of(c) for c in Outbox(session.repo).load() if not c.get("stop"))
         left = [f"出せなかった分は、まだこの PC にある{f': {names}' if names else ''}。{later}。", "", f"出せなかった理由: {result.pending}"]
     again = [f"- {change['draft']['id']}: {names_of(change)}" for change, _ in result.unjudged]
     if back or again:

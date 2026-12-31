@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import custom, launcher, manage, setup
+from . import custom, launcher, manage, news, setup
 from .common import CONFIRM_BY, WIKI_CONFIG, WikiError, one_plain_line
 from .publish import switched
 from .repo import wiki_key
@@ -150,4 +150,6 @@ def handle(asked: dict, by_hand: bool = False) -> dict:
         if there := manage.scope_there(repo, tree, name):  # 足したと思わせない。渡された説明は、どこにも残らない
             raise WikiError(f"{there}。説明は変えていない", state="errors")
         done = manage.add_scope(repo, tree, person, notes, name, description)
-    return {**manage.state_of(repo), "done": done, "told": list(map(str, notes))}
+    out = {**manage.state_of(repo), "done": done, "told": list(map(str, notes))}
+    news.forget(notes)
+    return out

@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import BY, MARK, SCRIPTS, Reply, WikiTest, evidence, git, page, repo_module, section, swapped
+from helpers import APART, BY, MARK, SCRIPTS, Reply, WikiTest, evidence, git, page, repo_module, section, swapped
 import wiki
 from llm_wiki import draft, output, save
 from llm_wiki.common import WikiError
@@ -304,6 +304,17 @@ class GateTest(WikiTest):
             self.assertIn("一緒に渡せない", self.assertState(a.wiki(*said, *([] if given else ["--file", str(path)]), **given), "errors"))
         self.assertEqual(self.world.commits(), 1)
         self.assertIn("審査に通った文章を公開した", self.assertState(a.wiki(*said), "published"))
+
+    def test_the_word_does_not_wait_for_an_open_input(self) -> None:
+        """審査の合い言葉だけを渡すときは、標準入力が開いたままで何も来なくても、待ち続けない。"""
+        a = self.world.pc("alice")
+        reply = a.save(evidence(), page())
+        run = subprocess.Popen([*APART, "save", "--id", reply.id, "--review", a.review(reply), "--reviewer", BY], cwd=a.project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**os.environ, "LLM_WIKI_HOME": str(a.home)})
+        self.addCleanup(run.kill)
+        with run.stdout, run.stderr, run.stdin:  # 終わるまで、閉じない
+            said, failed = run.stdout.read().decode("utf-8"), run.stderr.read().decode("utf-8", "replace")
+            self.assertEqual((run.wait(timeout=60), "state: published" in said, failed), (0, True, ""))
 
     def test_operations_of_one_draft_on_one_page(self) -> None:
         """自分の区切りどうしを、「ほかの人が変えた」と取り違えない(読み直しても直らないので、終わらなくなる)。"""

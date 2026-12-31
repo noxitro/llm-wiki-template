@@ -252,7 +252,9 @@ class Applier:
             self.outcome.notes.append(f"人への質問を外した: {short(path)}「{text}」。`seen` で、答えが出たとみなした。まだなら、`show {short(home)}` で読み直して、同じ文の `question {short(home)}` を渡す{wait}")
         put = {it["path"]: question_text(it) for it in self.outcome.did if it["did"] == "question"}
         self.outcome.notes += [f"人への質問を付けた: {short(path)}「{text}」" for path, text in put.items()]
-        unheard, later = ("(人が見ていない実行の `seen` は、答えとみなさない)", "人がいる作業で、") if self.change.get("unattended") else ("", "")
+        alone = self.change.get("unattended")
+        unheard, later = ("(人が見ていない実行の `seen` は、答えとみなさない)", "人がいる作業で、") if alone else ("", "")
+        ignored = {self._live(op["path"]) for op in self.change["ops"] if op["op"] == "seen"} if alone else set()
         touched = [self._live(op.get("to") or op["path"]) for op in self.change["ops"] if op["op"] in (*TEXT_OPS, "verify", "seen", "question")]
         for path in dict.fromkeys(touched):
             doc = load(self.tree, path, soft=True) if path not in put else None
@@ -261,7 +263,7 @@ class Applier:
             said, shut = f"{short(path)}「{question_text(asked)}」", pages.closed(doc)
             if not shut:
                 self.outcome.asks.append(f"残す: {said}({self._to_answer(path, asked)})")
-            if path not in self.kept:  # 上書きしなかったと、もう出ている
+            if path not in self.kept or path in ignored:  # 上書きしなかったことだけなら、もう出ている
                 self.outcome.notes.append(f"人への質問を残した: {said}。" + ("また使うようにしたときに、もう一度聞くことになる" if shut else f"この直しでは、答えが出たことにしていない{unheard}。人の答えが出ているなら、{later}`show` で読み直して、`seen` を渡す(答えで文章も変わるなら、`page` と一緒に)"))
 
     def _to_answer(self, path: str, asked: dict) -> str:

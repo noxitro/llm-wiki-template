@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
-from . import custom, pages, setup
+from . import custom, news, pages, setup
 from .common import COMMON, FORMAT, HOME_PAGE, NOT_READ, WikiError, load_config, now, some_of
 from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, offline, read_view, refresh, release, wiki_format
 from .repo import HALTED, Repo, Tree, Unreadable, is_page, wiki_key
@@ -51,6 +51,7 @@ class Session:
         self.url = mine or setup.foreign_url(url)
         self.repo = Repo(self.url)
         self.notes: list[str] = []
+        self.told: list[str] = []  # 残してある知らせ(news)のうち、返事の本文で伝えるもの
         self.sending = True  # 読む前に、出せていなかった分を出すか
         self.picked = ""  # 人が指した wiki と、頼まれた印(審査する AI に渡すコマンドにも付ける)
         self.absent: list[str] = []  # 索引を作るときに、中身を取り寄せられなかったページ
@@ -81,7 +82,7 @@ class Session:
             else:
                 if self.registered and not self.manual:
                     release(self.repo)
-                self.notes += refresh(self.repo, self.config, self.now, send=self.registered and self.sending, latest=self.latest)
+                self.notes += [*refresh(self.repo, self.config, self.now, send=self.registered and self.sending, latest=self.latest), *news.waiting(self.repo)]
             self.reload()
         return self._tree
 

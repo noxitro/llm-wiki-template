@@ -16,7 +16,7 @@
 | `plugin/browse/` | 人がブラウザで読む画面と、設定の画面(`settings.html`)。ES モジュールと CSS だけで、ビルドもライブラリも使わない。見た目の決まりは `DESIGN.md`、だれのための画面かは `PRODUCT.md` |
 | `plugin/launcher/` | AI を使わずに開く入口。`open.pyw` は `~/.llm-wiki/` に写して使い、入っているプラグインを探して動かす |
 | `plugin/scripts/llm_wiki/browse/` | 画面に中身を渡すサーバー。`process.py`(起動・使い回し・停止)・`server.py`(HTTP と守り)・`wikis.py`(API)・`library.py`(読み込んだ wiki)・`query.py`(検索の書き方)・`find.py`(当て方と並べ方)・`views.py`・`markup.py`(Markdown の変換)・`related.py`・`history.py`・`care.py` |
-| `plugin/scripts/llm_wiki/` | 中身。`repo.py`(git)・`custom.py`(その wiki だけの決まり。ページのリポジトリの `rules` ブランチから読む)・`frontmatter.py`・`pages.py`(ページの形と状態)・`check.py`(点検)・`search.py`・`draft.py`(下書きを置くファイルと、読み取り)・`apply.py`(変更を当てる・合わせる)・`publish.py`(公開と送り直し、コミットの文)・`save.py`(書く流れ)・`settings.py`(人ごとの設定を見せる・変える。`handle` は、設定の画面から頼まれること全部の入口。ブラウザ・canvas・pane で共用)・`manage.py`(使い始める・wiki に最初の中身や scope を入れる・`rules` ブランチを書き換える・プロジェクトで使う。画面とコマンドで共用)・`report.py`(読む・一覧・見直しの候補)・`session.py`・`setup.py`・`launcher.py`(アイコン)・`output.py`・`common.py` |
+| `plugin/scripts/llm_wiki/` | 中身。`repo.py`(git)・`custom.py`(その wiki だけの決まり。ページのリポジトリの `rules` ブランチから読む)・`frontmatter.py`・`pages.py`(ページの形と状態)・`check.py`(点検)・`search.py`・`draft.py`(下書きを置くファイルと、読み取り)・`apply.py`(変更を当てる・合わせる)・`publish.py`(公開と送り直し、コミットの文)・`news.py`(必ず 1 回は伝える知らせ。返事に出し終えるまで残す)・`save.py`(書く流れ)・`settings.py`(人ごとの設定を見せる・変える。`handle` は、設定の画面から頼まれること全部の入口。ブラウザ・canvas・pane で共用)・`manage.py`(使い始める・wiki に最初の中身や scope を入れる・`rules` ブランチを書き換える・プロジェクトで使う。画面とコマンドで共用)・`report.py`(読む・一覧・見直しの候補)・`session.py`・`setup.py`・`launcher.py`(アイコン)・`output.py`・`common.py` |
 | `plugin/wiki.config.json` | 種類の一覧、上限、日数。wiki ごとに変えられるのは、確定の条件(`custom.py` の `KEYS`)だけ |
 | `plugin/page-repo/` | ページのリポジトリの最初の中身 |
 | `examples/` | 見直しを GitHub Actions で動かす見本 |

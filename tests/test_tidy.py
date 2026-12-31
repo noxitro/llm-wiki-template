@@ -4,11 +4,11 @@ from __future__ import annotations
 import json
 import re
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from unittest import mock
 
 from helpers import MARK, NOW, WikiTest, evidence, git, page, section, swapped
-from llm_wiki import check, pages, publish, save, search, settings
+from llm_wiki import check, output, pages, publish, save, search, settings
 from llm_wiki.browse import find, views
 from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library
@@ -1015,12 +1015,14 @@ class KeptQuestionTest(QuestionCase):
         """人がいない実行が、答えのつもりで `seen` を渡したら、なぜ外れないかと、外し方を返す。読み直して渡すようにとだけ言うと、同じことをくり返す。"""
         told = "この直しでは、答えが出たことにしていない(人が見ていない実行の `seen` は、答えとみなさない)。人の答えが出ているなら、人がいる作業で、`show` で読み直して、`seen` を渡す"
         for env, args in ((ALONE, ()), ({}, ("--unattended",))):
-            for fixed in (False, True):
-                with self.subTest(args=args, fixed=fixed):
+            for fixed, more in ((False, False), (True, False), (False, True)):
+                with self.subTest(args=args, fixed=fixed, more=more):
                     self.a.env = env
                     base = self.a.base("common/a")
-                    done = self.a.approve(self.fix(self.a, base, answered=True, args=args)) if fixed else self.a.save(section("seen", "common/a", base=base), args=args)
+                    another = [section("question", "common/a", base=base, text="次の質問")] if more else []
+                    done = self.a.approve(self.fix(self.a, base, answered=True, args=args)) if fixed else self.a.save(section("seen", "common/a", base=base), *another, args=args)
                     self.assertIn(f"{self.KEPT}common/a「どちらを使うか」。{told}", self.assertState(done, "published"))
+                    self.assertEqual(("`question common/a` は、上書きしていない" in done, self.asked()), (more, "どちらを使うか"))
         self.a.env = {}
         self.assertNotIn("人が見ていない実行", self.assertState(self.a.approve(self.fix(self.a, self.a.base("common/a"), "丙。")), "published"))
 
@@ -1312,19 +1314,6 @@ class UnheardTest(QuestionCase):
                 got = self.a.wiki("search", "x") + self.a.wiki("search", "x")
                 self.assertEqual((got.count("前に出せなかった分を出した: common/a\n"), got.count(self.PUT + "common/a「残すか」"), self.asked()), (1, 1, "残すか"))
 
-    def test_many_long_answers_at_once(self) -> None:
-        """長い質問の答えを、つながらない間にまとめて渡しても、外した質問は、どれも返事に出る。"""
-        for names, length in (("pqr", 298), ("pqrs", 202), ("pqrst", 242)):
-            with self.subTest(names=names, length=length):
-                self.put(**{f"common__{n}": sound(f"{n} の話", f"{n}。", x_llm_wiki_question=self.ask(f"{n} を残すか".ljust(length, "長"))) for n in names})
-                answers = [section("seen", f"common/{n}", base=self.a.base(f"common/{n}")) for n in names]
-                self.offline(True)
-                self.assertState(self.a.save(*answers), "pending")
-                self.offline(False)
-                got = self.a.wiki("search", "x")
-                self.assertEqual([f"{self.GONE}common/{n}「{n} を残すか長長" in got for n in names], [True] * len(names))
-                self.assertEqual([self.asked(f"common/{n}") for n in names], [""] * len(names))
-
     def test_the_reviewer_does_not_take_the_news(self) -> None:
         """審査役が根拠を読む間に、待っていた答えが公開されて、外した質問のことが、審査役にだけ伝わることが無い。"""
         self.put(common__a=sound("甲の話", "甲。", x_llm_wiki_question=self.ask()), common__b=sound("乙の話", "乙。"))
@@ -1376,6 +1365,129 @@ class UnheardTest(QuestionCase):
         self.assertIn("- common/a: もう公開されていた。変わったこと: wiki: 答えの済んだ質問を外す「甲の話」 どちらを使うか", done)
 
 
+class NewsTest(QuestionCase):
+    """待っていた分を出した結果は、返事に出し終えるまで残る。後からは、どこを見ても分からないため。"""
+
+    TOLD = UnheardTest.TOLD
+    REFUSED = "! [remote rejected] main -> main (pre-receive hook declined)"
+
+    def wait(self, *more: str, pc=None) -> str:
+        """質問の答えが、公開を待っている(more のページにも、それぞれ質問を付けて待たせる)。返すのは、common/b の base。"""
+        pc = pc or self.a
+        self.put(common__a=sound("甲の話", "甲。", x_llm_wiki_question=self.ask()), common__b=sound("乙の話", "乙。"), **{f"common__{n}": sound(f"{n} の話", f"{n}。") for n in more})
+        base = {n: pc.base(f"common/{n}") for n in ("a", "b", *more)}
+        self.offline(True)
+        for part in (section("seen", "common/a", base=base["a"]), *(section("question", f"common/{n}", base=base[n], text="残すか") for n in more)):
+            self.assertIn(pc.save(part).state, ("pending", "queued"))
+        self.offline(False)
+        return base["b"]
+
+    def after(self, pc=None) -> list[int]:
+        """後に動かしたコマンドの返事に、外した質問が出た回数。"""
+        return [(pc or self.a).wiki(*words).count(self.TOLD) for words in (("search", "x"), ("status",), ("search", "x"))]
+
+    @contextmanager
+    def stop_at(self, name: str, *replies: str | None, when=lambda: True):
+        """Repo の name を、replies の分だけ動かした後(when になってから)、次で止める。None なら本当に動かし、文字列なら、それを返す。"""
+        real, left = getattr(Repo, name), list(replies)
+
+        def run(repo: Repo, *args, **more):
+            if not when():
+                return real(repo, *args, **more)
+            if not left:
+                raise KeyboardInterrupt
+            reply = left.pop(0)
+            return real(repo, *args, **more) if reply is None else reply
+
+        with mock.patch.object(Repo, name, run), self.assertRaises(KeyboardInterrupt):
+            yield
+
+    def test_stopped_before_the_reply(self) -> None:
+        """待っていた分を出し終えた後、返事を出す前に止まっても、次の返事に 1 回だけ出る。"""
+        gone = lambda: self.asked() == ""
+        for name, stop, words in (("自分の push の途中", lambda: self.stop_at("push", None), "save"), ("書けるかの確かめの途中", lambda: self.stop_at("unwritable"), "save"),
+                                  ("取り寄せの途中", lambda: self.stop_at("prefetch", when=gone), "search"), ("返事を出す所", lambda: mock.patch("wiki.emit", side_effect=KeyboardInterrupt), "search")):
+            with self.subTest(name):
+                base = self.wait()
+                self.a.repo.update_state(writable=None)
+                self.world.seed({f"wiki/common/n-{name}.md".replace("の", ""): sound("別の話", "別。")})  # 取り寄せる中身
+                with stop(), self.assertRaises(KeyboardInterrupt) if words == "search" and name == "返事を出す所" else nullcontext():
+                    self.a.wiki("search", "x") if words == "search" else self.a.save(page("common/b", title="乙の話", body=None, base=base, tags="cmake"))
+                self.assertEqual((self.asked(), self.after()), ("", [1, 0, 0]))
+
+    def test_stopped_between_two_pushes(self) -> None:
+        """何件も待っていて、途中で止まったとき。先に出し終えた分も、もう届いていたと分かった分も、次の返事に出る。"""
+        for name, first in (("1 件ずつ出し直す途中", None), ("届いていた分の次", UnheardTest.cut)):
+            with self.subTest(name):
+                self.wait("c")
+                if first:
+                    with first(self, stop=True), self.assertRaises(KeyboardInterrupt):
+                        self.a.wiki("search", "x")
+                    self.assertEqual((self.asked(), self.asked("common/c"), len(self.a.outbox())), ("", "残すか", 2))
+                    with mock.patch.object(publish, "forget_draft", side_effect=[None, KeyboardInterrupt]), self.assertRaises(KeyboardInterrupt):
+                        self.a.wiki("search", "x")
+                else:
+                    with self.stop_at("push", self.REFUSED, None):
+                        self.a.wiki("search", "x")
+                    self.assertEqual((self.asked(), self.asked("common/c")), ("", ""))
+                got = [self.a.wiki(*words) for words in (("search", "x"), ("status",), ("search", "x"))]
+                self.assertEqual([[g.count(told) for g in got] for told in (self.TOLD, self.PUT + "common/c「残すか」")], [[1, 0, 0]] * 2)
+
+    def test_more_than_one_reply_can_hold(self) -> None:
+        """1 回の返事に入りきらない分は、次の返事に続く。省かず、2 度は出さず、途中で切りもしない。"""
+        names = [f"common/p{i}" for i in range(10)]
+        self.world.seed({OTHER: PROOF % "ok", **{f"wiki/{n}.md": sound(f"{n[-2:]} の話", "話。", x_llm_wiki_question=self.ask(f"{n[-2:]} を残すか".ljust(120, "長") + "か")) for n in names}})
+        base = {n: self.a.base(n) for n in names}
+        self.offline(True)
+        for row in (names[:5], names[5:]):
+            self.assertState(self.a.save(*(section("seen", n, base=base[n]) for n in row)), "pending")
+        self.offline(False)
+        got = [self.a.wiki(*words) for words in (("search", "x"), ("status",), ("show", names[0]), ("search", "x"))]
+        self.assertRegex(got[0], r"\n- ほか \d+ 件\(公開した分は、次に動かすコマンドの返事に出す。")
+        ends = [f"{self.GONE}{n}「{n[-2:]} を残すか{'長' * 113}か」。`seen` で、答えが出たとみなした。まだなら、`show {n}` で読み直して、同じ文の `question {n}` を渡す\n" for n in names]
+        self.assertEqual(["".join(got).count(end) for end in ends], [1] * len(names))
+        self.assertNotIn("知らせ:", got[-1])
+        self.assertEqual([self.asked(n) for n in names], [""] * len(names))
+
+    def test_in_the_settings_page(self) -> None:
+        """設定の画面の操作のついでに出たとき。できたなら画面に出し、できずに終わったなら、次の返事に出す。"""
+        for name, done, later in (("newone", 1, [0, 0, 0]), ("render", 0, [1, 0, 0])):
+            with self.subTest(name=name):
+                self.wait()
+                got = self.a.screen(do="scope", wiki=self.world.url, name=name, description="描画の話")
+                self.assertEqual((self.asked(), got.count(self.TOLD), self.after()), ("", done, later))
+
+    def test_when_a_person_asked_to_send(self) -> None:
+        """「wiki を出して」と頼んだ分は、返事の本文に出す(知らせには、くり返さない)。途中で止まるか、1 回で出し切れなければ、次の返事に出る。"""
+        pc, split = self.world.pc("carol", submit="manual"), output.split_parts
+        for name, stop in (("", None), ("1 件ずつ出し直す途中", lambda: self.stop_at("push", self.REFUSED, None)), ("返事を出す所", lambda: mock.patch("wiki.emit", side_effect=KeyboardInterrupt)),
+                           ("長い返事", lambda: mock.patch.object(output, "split_parts", lambda text, limit=200: split(text, limit)))):
+            with self.subTest(name):
+                self.wait("c", pc=pc)
+                if stop:
+                    with stop(), self.assertRaises(KeyboardInterrupt) if name == "返事を出す所" else nullcontext():
+                        pc.wiki("submit")
+                    self.assertEqual((self.asked(), self.after(pc)), ("", [1, 0, 0]))
+                    self.assertState(pc.wiki("submit"), "published")
+                    continue
+                got = self.assertState(pc.wiki("submit"), "published")
+                self.assertEqual((got.count(self.TOLD), got.count(self.PUT + "common/c「残すか」"), "知らせ:" in got, self.after(pc)), (1, 1, False, [0, 0, 0]))
+
+    def test_the_reviewer_leaves_it(self) -> None:
+        """残っている知らせを、審査役が受け取ってしまわない。壊れていても、読むのは止まらない。"""
+        base = self.wait()
+        got = self.a.save(evidence(), page("common/b", title="乙の話", body="**要点**: 丙。[^log]", base=base))
+        with self.subTest("前の返事で、もう出ている"):
+            self.assertIn(self.TOLD, got)
+        self.wait()
+        with mock.patch("wiki.emit", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.a.wiki("search", "x")
+        self.assertNotIn("知らせ:", self.a.wiki("packet", got.id) + self.a.wiki("show", "--quiet", "common/a"))
+        self.assertEqual(self.after(), [1, 0, 0])
+        (self.a.repo.dir / "news.json").write_text("{", encoding="utf-8")
+        self.assertEqual(self.after(), [0, 0, 0])
+
+
 class WaitingTest(QuestionCase):
     """公開を待っている下書きの直しを、つながってから渡す。"""
 
@@ -1409,6 +1521,136 @@ class WaitingTest(QuestionCase):
         self.assertIn("甲。", self.world.read("common/a"))
         self.assertState(self.a.save_again(got.id), "published")
         self.assertIn("乙。", self.world.read("common/a"))
+
+    def test_only_a_doubt_is_given(self) -> None:
+        """直しを渡さずに、迷った所だけを渡しても、公開を止めて、人の答えを待つ。"""
+        for submit, waits in (("auto", "pending"), ("manual", "queued")):
+            for back in (False, True):
+                with self.subTest(submit=submit, back=back):
+                    self.a.set_up(submit=submit)
+                    self.put(common__a=sound("甲の話", "甲。"))
+                    got = self.fix(self.a, self.a.base("common/a"))
+                    token = self.a.review(got)
+                    self.offline(True)
+                    self.assertState(self.a.approve(got, token), waits)
+                    if back:
+                        self.offline(False)
+                    self.assertState(self.a.wiki("save", "--id", got.id, "--later", "版の範囲", stdin=""), "later")
+                    if not back:
+                        self.offline(False)
+                    self.a.wiki("search", "x")
+                    if submit == "manual":
+                        self.assertIn("出していない書き込みは無い。", self.a.wiki("submit"))
+                    self.assertEqual(("甲。" in self.world.read("common/a"), "迷った所: 版の範囲" in self.a.wiki("status")), (True, True))
+                    again = self.assertState(self.a.wiki("save", "--id", got.id, "--answered", stdin=""), "review")
+                    self.assertState(self.a.approve(again), "published" if submit == "auto" else "queued")
+                    if submit == "manual":
+                        self.assertState(self.a.wiki("submit"), "published")
+                    self.assertIn("乙。", self.world.read("common/a"))
+
+
+class StoppedTest(QuestionCase):
+    """push したのに、届いたかが分からない分に、つながらない間に、直しか取り消しを渡されたとき。直す前の文章も、取り消した答えも、もう出さない。"""
+
+    def tried(self, reached: bool, manual: bool = False):
+        """公開するところで切れて、つながらなくなった下書き。common/b の質問も、一緒に待っている。"""
+        self.a.set_up(submit="manual" if manual else "auto")
+        self.put(common__a=sound("甲の話", "甲。", x_llm_wiki_question=self.ask()), common__b=sound("乙の話", "乙。"))
+        base, other = self.a.base("common/a"), section("question", "common/b", base=self.a.base("common/b"), text="残すか")
+        got = self.fix(self.a, base, answered=True)
+        token, real = self.a.review(got), Repo.push
+
+        def push(repo: Repo, commit: str) -> str:
+            if reached:
+                real(repo, commit)
+            self.offline(True)
+            return "fatal: the remote end hung up unexpectedly"
+
+        with mock.patch.object(Repo, "push", push):
+            done = self.a.approve(got, token)
+            self.assertState(self.a.wiki("submit") if manual else done, "pending")
+        self.assertState(self.a.save(other), "queued" if manual else "pending")
+        return got, base
+
+    def give(self, got, base: str, undo: bool) -> str:
+        """つながらない間に、取り消すか、直しを渡す。"""
+        said = self.a.wiki("discard", got.id) if undo else self.a.save(page("common/a", title="甲の話", body="**要点**: 丙。[^log]", base=base), draft=got.id)
+        self.assertIn("もう届いているかもしれない。この PC からは、もう出さない。", self.assertState(said, "errors"))
+        self.assertIn(f"- {got.id}: common/a(直しか取り消しを頼まれている。", self.a.wiki("status"))
+        self.assertIn("直しか取り消しを頼まれている。", self.assertState(self.a.save_again(got.id), "pending"))
+        self.assertIn("直しか取り消しを頼まれている(", self.assertState(self.a.wiki("save", "--id", got.id, stdin="下書きではない"), "errors"))
+        return said
+
+    def test_it_had_not_reached(self) -> None:
+        for undo in (False, True):
+            with self.subTest(undo=undo):
+                got, base = self.tried(reached=False)
+                self.give(got, base, undo)
+                self.offline(False)
+                told = self.a.wiki("search", "x")
+                self.assertIn(f"{'取り消しを頼まれて' if undo else '直しか `--later` を渡されて'}いた書き込み(common/a)は、届いていなかったので、公開せずに{'取り消した' if undo else '下書きに戻した'}", told)
+                self.assertEqual((self.asked(), self.asked("common/b"), "甲。" in self.world.read("common/a"), self.PUT + "common/b「残すか」" in told), ("どちらを使うか", "残すか", True, True))
+                self.assertEqual((self.a.outbox(), "届いていなかった" in self.a.wiki("search", "x")), ([], False))
+                if undo:
+                    self.assertIn(f"下書き {got.id} が無い", self.a.save_again(got.id))
+                    continue
+                self.assertIn(f"`save --id {got.id}`", told)
+                again = self.a.save(page("common/a", title="甲の話", body="**要点**: 丙。[^log]", base=base), draft=got.id)
+                self.assertIn("- 外す: common/a「どちらを使うか」", self.assertState(again, "review"))
+                self.assertState(self.a.approve(again), "published")
+                self.assertEqual((self.asked(), "丙。" in self.world.read("common/a"), "乙。" in self.world.read("common/a")), ("", True, False))
+
+    def test_it_had_reached(self) -> None:
+        for undo in (False, True):
+            with self.subTest(undo=undo):
+                got, base = self.tried(reached=True)
+                self.give(got, base, undo)
+                self.offline(False)
+                told = self.a.wiki("search", "x")
+                self.assertIn(f"いた書き込み(common/a)は、もう公開されていたので、{'取り消せなかった' if undo else '渡されたものは入っていない。直すなら、'}", told)
+                self.assertEqual((told.count("前に出せなかった分を出した: common/a\n"), told.count(UnheardTest.TOLD), "届いていなかった" in told), (1, 1, False))
+                self.assertEqual((self.asked(), "乙。" in self.world.read("common/a"), self.a.outbox()), ("", True, []))
+                self.assertIn("もう公開されている", self.assertState(self.a.save_again(got.id), "published"))
+
+    def test_when_things_go_out_only_on_request(self) -> None:
+        """頼まれるまで出さない設定でも、つながれば、頼まれるのを待たずに確かめる。ほかの分は、頼まれるまで出さない。"""
+        for undo, reached, first in ((False, False, "search"), (True, False, "search"), (False, True, "search"), (False, False, "submit"), (True, True, "submit")):
+            with self.subTest(undo=undo, reached=reached, first=first):
+                got, base = self.tried(reached, manual=True)
+                self.give(got, base, undo)
+                self.assertNotIn("common/a", re.search(r"出せなかった分は、.*", self.a.wiki("submit"))[0])
+                self.offline(False)
+                if first == "submit":
+                    told = self.assertState(self.a.wiki("submit"), "published")
+                    self.assertEqual((told.count("届いていなかった"), told.count("もう公開されていたので、取り消せなかった"), told.count(UnheardTest.TOLD)), (0, 1, 1) if reached else (1, 0, 0))
+                    self.assertEqual((self.asked(), self.asked("common/b"), self.a.outbox(), "知らせ:" in self.a.wiki("search", "x")), ("" if reached else "どちらを使うか", "残すか", [], False))
+                    continue
+                told = self.a.wiki("search", "x")
+                self.assertEqual(("届いていなかった" in told, "前に出せなかった分を出した: common/a\n" in told), (not reached, reached))
+                self.assertEqual((self.asked(), self.asked("common/b"), len(self.a.outbox())), ("" if reached else "どちらを使うか", "", 1))
+                self.assertIn(self.PUT + "common/b「残すか」", self.assertState(self.a.wiki("submit"), "published"))
+                self.assertEqual((self.asked(), "乙。" in self.world.read("common/a")), ("" if reached else "どちらを使うか", reached))
+
+    def test_after_changing_when_things_go_out(self) -> None:
+        """頼まれるまで出さない設定に変えても、もう出さない分は、頼まれるまで待つ分に入れない。"""
+        got, base = self.tried(reached=False)
+        self.give(got, base, undo=False)
+        self.assertIn("まだ出していない書き込み 1 件(common/b)は、頼まれるまで出さない", self.a.screen(set={"submit": "manual"}))
+        self.offline(False)
+        self.assertIn("届いていなかったので、公開せずに下書きに戻した", self.a.wiki("search", "x"))
+
+    def test_what_was_written_on_top_of_it(self) -> None:
+        """上に重ねて書いた分は、土台が無くなるので、下書きに戻る。"""
+        for undo in (False, True):
+            with self.subTest(undo=undo):
+                got, base = self.tried(reached=False)
+                on_top = self.a.save(evidence("more", "> build\nもう一度"), page("common/a", title="甲の話", body="**要点**: 丁。[^more]", base=self.a.base("common/a")))
+                self.assertState(self.a.approve(on_top), "pending")
+                self.give(got, base, undo)
+                self.offline(False)
+                self.a.wiki("search", "x")
+                self.assertEqual(("甲。" in self.world.read("common/a"), self.asked(), self.a.outbox()), (True, "どちらを使うか", []))
+                self.assertIn(on_top.id, self.a.wiki("status"))
 
 
 class MergingCase(QuestionCase):

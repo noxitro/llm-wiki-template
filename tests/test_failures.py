@@ -15,8 +15,10 @@ import unittest
 from collections import Counter
 from pathlib import Path
 from typing import Callable
+from unittest import mock
 
 from helpers import APART, BY, MARK, ROOT, SCRIPTS, Pc, Reply, evidence, git, page, repo_module
+from llm_wiki.repo import Repo
 from test_publish import THREE, PublishCase
 
 NAME = "common/build/foo"
@@ -247,6 +249,12 @@ class FaultCase(PublishCase):
         self.retry_now(self.a)
         return reply.id
 
+    def assertTold(self, reply: Reply, line: str) -> None:
+        """止まった回の返事か、後の返事に、1 回は出る。出した直後に止まれば、もう一度出てよいが、出続けはしない。"""
+        later = [self.a.wiki("search", "x") for _ in range(3)]
+        self.assertIn((reply + "".join(later)).count(line), (1, 2))
+        self.assertNotIn(line, later[-1])
+
     def assertClean(self, commits: int) -> None:
         """1 回だけ公開され、手元に何も残っていない。"""
         self.assertEqual((self.a.outbox(), self.drafts(), self.world.commits()), ([], [], commits))
@@ -310,9 +318,9 @@ class KillWhileResendingTest(FaultCase):
     def test_while_sending_what_was_left(self) -> None:
         self.left_behind()
 
-        def check(_: Reply) -> None:
+        def check(reply: Reply) -> None:
             self.retry_now(self.a)
-            self.a.wiki("search", "x")
+            self.assertTold(reply, f"前に出せなかった分を出した: {NAME}\n")
             self.assertClean(2)
         self.everywhere("kill", ("search", "x"), check, {"fsync", "replace", "unlink", "git push", "after git push", "git update-ref"})
 
@@ -326,6 +334,43 @@ class KillWhileCancellingTest(FaultCase):
             self.a.wiki("search", "x")
             self.assertClean(1)
         self.everywhere("kill", ("discard", number), check, {"fsync", "replace", "unlink"})
+
+
+class StoppedCase(FaultCase):
+    """届いたかが分からない分を、つながらない間に直すか取り消した後、つながって片付けるとき。直す前の文章は、どこで止まっても出ない。"""
+
+    def stopped(self, *args: str, stdin: str = "") -> str:
+        reply = self.a.save(evidence(), page())
+        ready = self.ready(reply)
+        with mock.patch.object(Repo, "push", lambda *_: self.offline(True) or "fatal: the remote end hung up unexpectedly"):
+            self.assertState(self.a.wiki(*ready), "pending")
+        self.assertIn("もう出さない", self.assertState(self.a.wiki(*(a.replace("番号", reply.id) for a in args), stdin=stdin), "errors"))
+        self.offline(False)
+        self.retry_now(self.a)
+        return reply.id
+
+
+class KillWhileDroppingTest(StoppedCase):
+    def test_while_cancelling_what_was_tried(self) -> None:
+        self.stopped("discard", "番号")
+
+        def check(reply: Reply) -> None:
+            self.retry_now(self.a)
+            self.assertTold(reply, f"取り消しを頼まれていた書き込み({NAME})は、届いていなかったので、公開せずに取り消した")
+            self.assertClean(1)
+        self.everywhere("kill", ("search", "x"), check, {"fsync", "replace", "unlink"})
+
+
+class KillWhilePuttingBackTest(StoppedCase):
+    def test_while_putting_back_what_was_tried(self) -> None:
+        number = self.stopped("save", "--id", "番号", stdin="\n".join([f"===== {MARK} draft あ", page(body="**要点**: 直した。[^log]"), f"===== {MARK} end", ""]))
+
+        def check(reply: Reply) -> None:
+            self.retry_now(self.a)
+            self.assertTold(reply, f"直しか `--later` を渡されていた書き込み({NAME})は、届いていなかったので、公開せずに下書きに戻した")
+            self.assertEqual((self.a.outbox(), [p.stem for p in self.drafts()], self.world.commits()), ([], [number], 1))
+            self.assertState(self.a.save(page(body="**要点**: 直した。[^log]"), draft=number), "review")
+        self.everywhere("kill", ("search", "x"), check, {"fsync", "replace", "unlink"})
 
 
 class FullDiskTest(FaultCase):
@@ -372,9 +417,9 @@ class FullDiskTest(FaultCase):
     def test_while_sending_what_was_left(self) -> None:
         self.left_behind()
 
-        def check(_: Reply) -> None:
+        def check(reply: Reply) -> None:
             self.retry_now(self.a)
-            self.a.wiki("search", "x")
+            self.assertTold(reply, f"前に出せなかった分を出した: {NAME}\n")
             self.assertClean(2)
         self.everywhere("full", ("search", "x"), check, {"fsync", "git push", "git update-ref", "git commit-tree"})
 

@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
-from . import custom, pages, setup
+from . import custom, news, pages, setup
 from .check import WHY_MAX, check_local, check_text
 from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
 from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
@@ -44,7 +44,7 @@ def open_latest(repo: Repo, person: dict, notes: list[str], send: bool = True) -
     repo.ensure_clone()
     with repo.lock():  # ほかの AI が書いていれば、終わるのを待つ。手元の古い分だけを見て「無い」と答えない
         repo.update_state(retry_after=0)  # つながらなかった直後でも、もう一度つなぐ
-        notes += refresh(repo, load_config(), now(), send=send and setup.registered(person, repo.url) is not None, latest=True)
+        notes += [*refresh(repo, load_config(), now(), send=send and setup.registered(person, repo.url) is not None, latest=True), *news.waiting(repo)]
         waiting = not send and any(not c.get("held") for c in Outbox(repo).load())
         if waiting:  # 人に見せている間に、wiki.py のついでに、取り消すはずの書き込みを出してしまわない
             repo.update_state(retry_after=time.time() + RETRY_SECONDS)
@@ -115,7 +115,8 @@ def publish_own(repo: Repo, person: dict, notes: list[str], *ops: dict, done: st
     change = {"id": f"{moment:%Y%m%d%H%M%S}-admin{secrets.token_hex(3)}", "by": "llm-wiki/wiki_admin", "plugin": plugin_version(), "user": person["user"], "email": person["email"], "at": format_time(moment), "evidence": [], "ops": list(ops)}
     result = publish(repo, load_config(), moment, own=change)
     settle(notes, result)
-    others = "".join(f"\n- {n}" for n in result.notes(skip=change["id"]))  # できなかったときも、ほかの書き込みがどうなったかは伝える
+    notes += [n for n in news.waiting(repo) if n not in notes]
+    others = "".join(f"\n- {n}" for n in result.troubles(skip=change["id"]))  # できなかったときも、ほかの書き込みがどうなったかは伝える
     for _, outcome, problems in result.returned:
         raise WikiError(f"できなかった: {why_returned(outcome, problems)}{others}")
     for refused, reason in result.refused:

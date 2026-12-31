@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import threading
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import quote
@@ -36,6 +37,24 @@ def read_stdin(optional: bool = False) -> bytes:
             return b""
         raise WikiError("標準入力か --file で渡す", state="errors")
     return sys.stdin.buffer.read()
+
+
+def anything_given(wait: float = 2) -> bool:
+    """標準入力に、何か渡されているか。開いたままで何も来ない標準入力のために、いつまでも待たない。"""
+    if sys.stdin is None or sys.stdin.isatty():
+        return False
+    stream, found = getattr(sys.stdin.buffer, "raw", sys.stdin.buffer), []  # 緩衝の付いた方で待つと、待ったまま終わるときに Python が落ちる
+
+    def look() -> None:
+        with suppress(OSError):
+            while data := stream.read(65536):
+                if data.strip():
+                    found.append(data)
+                    return
+    reader = threading.Thread(target=look, daemon=True)
+    reader.start()
+    reader.join(wait)
+    return bool(found)
 
 
 def stdin_lines() -> list[str]:
@@ -120,11 +139,11 @@ def run(session: Session, args: argparse.Namespace) -> str:
     if args.command == "status":
         return report.status(session)
     if args.command == "save":
-        file = find_file(args.file) if args.file and not args.review else None
-        placed = draft.stamp(file) if file else None
-        text = draft.decode(file.read_bytes() if file else read_stdin(optional=bool(args.id)))
-        if args.review and (args.file or text.strip()):  # 黙って無視すると、直しも公開したつもりになる
+        if args.review and (args.file or anything_given()):  # 黙って無視すると、直しも公開したつもりになる
             raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
+        file = find_file(args.file) if args.file else None
+        placed = draft.stamp(file) if file else None
+        text = "" if args.review else draft.decode(file.read_bytes() if file else read_stdin(optional=bool(args.id)))
         reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended, placed, args.part)
         if file and not reply.unread:
             draft.clear(file, placed)
@@ -241,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
                 if session.picked:
                     session.notes.append(f"この後に動かすコマンドにも、`{session.picked.strip()}` を付ける")
                 text = run(session, args)
-        emit(text, args.part, args.again, session.notes if session else [])
+        emit(text, args.part, args.again, session.notes if session else [], session.told if session else [])
         return 0
     except WikiError as e:
         # 途中で止まっても、ほかの書き込みがどうなったかは伝える(もう一度は出ない)

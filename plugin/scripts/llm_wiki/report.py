@@ -13,7 +13,7 @@ from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, U
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark, place_for
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import UNREVIEWED, Outbox, base_of, catch_up, names_of, offline, places
+from .publish import STOPPED, UNREVIEWED, Outbox, base_of, catch_up, names_of, offline, places
 from .repo import HALTED, RULES_BRANCH, Busy, Tree, Unreadable, is_page, wiki_key
 from .save import HOW_TO_ASK, ONLY_ASKED, left_behind
 from .search import alike, disagreeing, pointed_out, used_tags
@@ -488,7 +488,7 @@ def status(session: Session) -> str:
         f"出すとき: {'頼んだとき(submit)' if session.manual else '書き終わるたび'}",
         f"自分から使う所: {'PC 全体' if session.person.get('everywhere') else '設定を置いたプロジェクトだけ'}" + (f"(このフォルダの設定: {session.rule['path']}{' では使わない' if session.rule.get('off') else ''})" if session.rule else ""),
         f"まだ出していない書き込み: {len(waiting)} 件" + ("(登録していないので、出さずに残してある。要らなければ `discard <番号>` で消す)" if waiting and not session.registered else ""),
-        *(f"- {(c.get('draft') or {}).get('id') or c['id']}: {names_of(c)}" for c in waiting),
+        *(f"- {(c.get('draft') or {}).get('id') or c['id']}: {names_of(c)}" + (f"(直しか取り消しを頼まれている。{STOPPED})" if c.get("stop") else "") for c in waiting),
     ]
     return "\n".join([*lines, "", *left_behind(session, 0)]).rstrip()
 
