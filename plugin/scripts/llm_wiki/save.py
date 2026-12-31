@@ -1157,10 +1157,15 @@ def _changed_fields(old: Doc, new: Doc) -> list[str]:
     return [f"{name}: {value(old, key) or '(無し)'} → {value(new, key) or '(無し)'}" for name, key in keys.items() if value(old, key) != value(new, key)]
 
 
-def packet(session: Session, draft_id: str, part: int = 1) -> str:
-    """審査する AI が読むもの。合い言葉は最後の部にだけ出す(読み終える前に、合格と返すのを防ぐ)。part は、読もうとしている部。
+# 束を作り直すたびに変わる所: 書き込む日時と、それで決まる囲みの印
+_MOVING_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ|(?<=資料 )[0-9a-f]{8}")
 
-    2 部目からは、1 部目を読んだ時の文から出す。作り直すと、その間に短くなっていたときに切れ目がずれて、どの部にも出ない行ができる。
+
+def packet(session: Session, draft_id: str, part: int = 1, reading: str = "") -> tuple[str, str]:
+    """審査する AI が読む束と、その続きを読むコマンド。合い言葉は最後の部にだけ出す(読み終える前に、合格と返すのを防ぐ)。
+
+    part は、読もうとしている部。reading は、前の部と一緒に出した、束の指紋。束は、部ごとに作り直す(この PC に残すと、後で消したページの中身が、そこに残る)。
+    前の部と違う束の続きは出さない。切れ目がずれて、どの部にも出ない行ができるため。
     """
     session.require_writable()
     draft, view = Draft.load(session, draft_id), session.open()
@@ -1172,21 +1177,22 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
         raise WikiError(f"下書き {draft_id} は、{why}。審査はせずに、書いた AI に「`save --id {draft_id}` を動かして、出てきた所を直す」と返す", state="conflict" if outcome.conflicts else "errors")
     record = draft.data["review"]
     same = _same(record, change, trial, outcome)
-    if part > 1:
-        if not same:  # 新しい合い言葉を出すと、前の部で読んでいない文章まで、審査に通ったことになる
-            raise WikiError("まだ 1 部目を読んでいないか、読んでいる間に、審査する中身が変わった。読んだ分は使わず、`--part` を付けずに、1 部目から読み直す", state="errors")
-        return record["text"]
-    if not same:
+    if part <= 1 and not same:
         if draft.data["packets"] >= session.config["max_reviews"]:
             draft.store("stopped")
             raise WikiError(_no_more(session, draft), state="stopped")
         draft.data["packets"] += 1
         record = {"digest": _digest(change), "token": secrets.token_hex(4)}
-    text = _packed(session, draft, view, change, trial, outcome, record["token"])
-    # 同じ合い言葉のまま読み直したときは、見せるものが減っていることがある。印も減らさないと、また増えたときに、この文に無いものまで、審査に通ったことになる
-    draft.data["review"] = {**record, "judged": marks(trial, outcome), "text": text}
-    draft.store("review")
-    return text
+    text = _packed(session, draft, view, change, trial, outcome, record.get("token", ""))
+    stamp = hashlib.sha256(_MOVING_RE.sub("", text).encode("utf-8", "replace")).hexdigest()[:8]
+    if part <= 1:
+        # 同じ合い言葉のまま読み直したときは、見せるものが減っていることがある。印も減らさないと、また増えたときに、この束に無いものまで、審査に通ったことになる
+        draft.data["review"] = {**record, "judged": marks(trial, outcome)}
+        draft.store("review")
+    elif reading != stamp:
+        raise WikiError("続きを読めない。1 部目をまだ読んでいないか、前の部の終わりに出たコマンドと違うか、読んでいる間に、審査する中身が変わった。"
+                        "読んだ分は使わず、`--part` と `--read` を付けずに、1 部目から読み直す", state="errors")
+    return text, f"{_entry()} packet {draft.id}{session.picked} --read {stamp}"
 
 
 def _packed(session: Session, draft: Draft, view: Tree, change: dict, trial: Tree, outcome: Outcome, token: str) -> str:

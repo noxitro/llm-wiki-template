@@ -189,17 +189,19 @@ class Pc:
         """何も渡さずに、受け取ってある下書きでやり直す。"""
         return self.wiki("save", "--id", draft, stdin="")
 
+    def rest(self, text: str) -> str:
+        """審査する束の 1 部目を渡すと、出てきたコマンドのとおりに最後まで読んで、つなぐ。"""
+        told = text
+        while m := re.search(r"^\[\d+/\d+\] 続きは、`[^`]* (packet [^`]+)` に `(--part \d+)` を付けて読む\s*\Z", told, re.MULTILINE):
+            told = self.wiki(*m[1].split(), *m[2].split())
+            text += f"\n{told}"
+        return text
+
     def review(self, reply: Reply) -> str:
         """審査する束を最後まで読んで、合い言葉を得る。ぶつかっていれば、空。"""
         if reply.state != "review":
             raise AssertionError(f"審査の前で止まった: {reply}")
-        text, part = "", 1
-        while True:
-            chunk = self.wiki("packet", reply.id, "--part", str(part))
-            text += chunk
-            if not re.search(rf"^\[{part}/\d+\] 続きは", chunk, re.MULTILINE):
-                break
-            part += 1
+        text = self.rest(self.wiki("packet", reply.id))
         if Reply(text).state == "conflict":
             return ""
         token = re.search(r"`合格 ([0-9a-f]{8})`", text)

@@ -306,7 +306,7 @@ def marks(trial: Tree, outcome: Outcome) -> dict[str, list[str]]:
     checked, restored = outcome.checked, outcome.restored
     return {**{path: ["retired"] for path in outcome.retired},
             **{path: [f"text:{text_mark(load(trial, path))}", *(["page"] if path in outcome.rewritten else []), *([f"status:{restored[path]}"] if path in restored else []),
-                      *(["verify"] if path in checked else []), *(f"record:{r}" for r in outcome.settled.get(path, ()))]
+                      *(["verify"] if path in checked else []), *(f"record:{user} {format_time(at)}" for user, at in outcome.settled.get(path, {}).items())]
                for path in (*outcome.rewritten, *outcome.relinked, *outcome.settled)}}
 
 

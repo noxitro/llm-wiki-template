@@ -66,8 +66,8 @@ class Outcome:
         # 行き先の無くなったリンクだけを直したページ(文章は変わらないので、確かめた記録はそのまま数え、これだけなら審査も要らない)
         self.relinked: list[str] = []
         self.retired: list[str] = []
-        # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)→ その前からあった、数えられる記録(pages.checked_by)。確定のままの延長は入らない
-        self.settled: dict[str, list[str]] = {}
+        # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)→ その前に確かめてあった人と日時(pages.confirmed)。確定のままの延長は入らない
+        self.settled: dict[str, dict[str, datetime]] = {}
         # 知らない status を決め直したページ → 前の値
         self.odd: dict[str, str] = {}
         self.evidence: list[str] = []
@@ -435,7 +435,7 @@ class Applier:
         if path in self.outcome.rewritten:
             return [{"did": "page"}, *_answers(was, doc)]
         if odd and self._in_term(doc):  # 文章はそのままで確定になるので、審査を通す
-            self.outcome.settled[path] = pages.checked_by(doc, self.config)
+            self.outcome.settled[path] = pages.confirmed(doc, self.config)
         turned = _turned(was, doc)
         did = [*(["links"] if relinked else []), *(["tags"] if turned & {"tags", X_KEYWORDS, X_VALID_DAYS} else [])]
         if "status" in turned:
@@ -493,7 +493,7 @@ class Applier:
             return None
         event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {}), **({X_AUTO: True} if auto else {})}
         own, limit, needed = pages.own_limit(doc, self.config), parse_time(doc.get("stale_after")), self.config["min_verifications"]
-        earlier = pages.checked_by(doc, self.config)
+        earlier = pages.confirmed(doc, self.config)
         doc.set("verified", [*list_of(doc.get("verified")), event])
         times = pages.counted(doc, self.config, auto=True)
         # ほかの道具や人が早めた期限は、その後に、要る人数が確かめ直したら終わり

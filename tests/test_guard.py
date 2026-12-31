@@ -522,23 +522,38 @@ class SettleTest(GuardCase):
                 self.assertEqual(self.world.doc(NAME).get("status"), "stable")
 
     def test_the_other_record_was_replaced_after_the_review(self) -> None:
-        """2 人目が要る wiki で、審査役が見た 1 人目の記録が、審査していない、別の人の記録に替わった。"""
+        """2 人目が要る wiki で、審査役が見た 1 人目の記録が、審査していない、別の人の記録か、同じ人の後の記録に替わった。"""
         self.world.rules({"wiki.config.json": json.dumps({"min_verifications": 2})})
         self.a.write(evidence(), page())
-        bare, checked = self.world.doc(NAME), []
-        for who in ("carol", "dave"):
+        bare, checked = self.world.doc(NAME), {}
+        for who, log, at in (("carol", "seen", self.b.now), ("dave", "other", self.b.now), ("carol", "later", "2026-12-22T11:00:00Z")):
             self.put(bare, "draft")
-            self.assertState(self.verify_only(self.world.pc(who), log=who), "published")
-            checked.append(self.world.doc(NAME))
-        self.put(checked[0], "draft")
+            pc = self.world.pc(who)
+            pc.now = at
+            self.assertState(self.verify_only(pc, log=log), "published")
+            checked[log] = self.world.doc(NAME)
+        self.b.now = "2026-12-22T12:00:00Z"
+        for log in ("other", "later"):
+            with self.subTest(log):
+                self.put(checked["seen"], "draft")
+                reply = self.assertState(self.verify_only(self.b), "review")
+                packet, token = self.b.wiki("packet", reply.id), self.b.review(reply)
+                self.put(checked[log], "draft")
+                self.assertState(self.b.approve(reply, token), "review")
+                for text, shown in ((packet, "seen"), (self.b.wiki("packet", reply.id), log)):
+                    self.assertEqual(set(re.findall(r"raw/\S+/(seen|other|later)-\w{8}\.md", text)), {shown})
+                self.assertState(self.b.approve(reply), "published")
+                self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+
+    def test_the_page_is_not_kept_in_the_draft(self) -> None:
+        """審査役に見せたページの文章を、下書きに残さない(後で消したページの中身が、この PC に残る)。"""
+        self.a.write(evidence(), page())
         reply = self.assertState(self.verify_only(self.b), "review")
-        packet, token = self.b.wiki("packet", reply.id), self.b.review(reply)
-        self.put(checked[1], "draft")
-        self.assertState(self.b.approve(reply, token), "review")
-        for text, who in ((packet, "carol"), (self.b.wiki("packet", reply.id), "dave")):
-            self.assertEqual(set(re.findall(r"raw/\S+/(carol|dave)-\w{8}\.md", text)), {who})
-        self.assertState(self.b.approve(reply), "published")
-        self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+        packet = self.b.wiki("packet", reply.id)
+        kept = json.dumps(json.loads((self.b.repo.dir / "drafts" / f"{reply.id}.json").read_text(encoding="utf-8")), ensure_ascii=False)
+        for text, stays in (("もう一度", True), ("bar.lib が要る。", False)):  # 書いた AI が渡した根拠と、ページの文章
+            self.assertIn(text, packet)
+            self.assertEqual(text in kept, stays, text)
 
     def test_two_people_settle_it_at_the_same_time(self) -> None:
         """2 人目が要る wiki で、審査の要らなかった記録が、つながらない間に、確定にする記録になった。"""
@@ -727,23 +742,24 @@ class ReviewAgainTest(MergedCase):
         """2 部目を読む前に合わさったら、合い言葉を出さず、1 部目から読み直させる。"""
         long = "\n".join(f"{n} 行目の、長い出力。" for n in range(400))
         reply = self.b.save(*(evidence(name, f"> build\n{name}\n{long}") for name in ("m1", "m2")), page(base=self.b.base(NAME), body=self.body.replace("二つ目。", "B の文。[^m1][^m2]")))
-        first = self.b.wiki("packet", self.assertState(reply, "review").id)
-        parts = int(re.search(r"\[1/(\d+)\]", first)[1])
+        first, token = self.b.wiki("packet", self.assertState(reply, "review").id), self.b.review(reply)
         self.a.approve(self.mine(self.a, "一つ目。", "A の文。"))
         self.b.wiki("search", "x")  # 同じ PC の別の AI が、読む位置を新しくする
-        for part in range(2, parts + 1):
-            told = self.assertState(self.b.wiki("packet", reply.id, "--part", str(part)), "errors")
-            self.assertIn("1 部目から読み直す", told)
-            self.assertNotRegex(told, r"合格 \w{8}")
+        self.assertCut(first)
+        self.b.wiki("packet", reply.id)  # 次の審査役が読み始めても、先の審査役には、続きも、新しい合い言葉も渡さない
+        self.assertCut(first)
+        self.assertState(self.b.approve(reply, token), "review")
         self.assertState(self.b.approve(reply), "published")
 
-    def test_it_got_shorter_while_it_was_being_read(self) -> None:
-        """2 部目を読む前に、見せるものが減っても、1 部目の続きを出す。作り直すと、切れ目がずれて、どの部にも出ない行ができる。"""
-        doc, lines = self.world.doc(NAME), {name: [f"{name} の {n:03d} 行目の出力。" for n in range(370)] for name in ("m1", "m2")}
+    def assertCut(self, first: str) -> None:
+        """1 部目の続きは読めない。"""
+        told = self.b.rest(first).removeprefix(first)
+        self.assertIn("1 部目から読み直す", told)
+        self.assertNotRegex(told, r"合格 \w{8}")
 
-        def read(first: str) -> str:
-            parts = int(re.search(r"^\[1/(\d+)\]", first, re.MULTILINE)[1])
-            return "\n".join([first, *(self.b.wiki("packet", reply.id, "--part", str(part)) for part in range(2, parts + 1))])
+    def test_it_got_shorter_while_it_was_being_read(self) -> None:
+        """2 部目を読む前に、見せるものが減った。続きを出すと、切れ目がずれて、どの部にも出ない行ができるので、1 部目から読み直させる。"""
+        doc, lines = self.world.doc(NAME), {name: [f"{name} の {n:03d} 行目の出力。" for n in range(370)] for name in ("m1", "m2")}
         for what, note, status in (("知らない status が、直された", None, "draft"), ("ほかの道具の項目が、消えた", "x" * 400, "on-hold")):
             with self.subTest(what):
                 doc.set("other-tool", note)
@@ -753,8 +769,11 @@ class ReviewAgainTest(MergedCase):
                 doc.set("other-tool", None)
                 self.put(doc, status)
                 self.b.wiki("search", "x")  # 同じ PC の別の AI が、読む位置を新しくする
-                for told in (read(first), read(self.b.wiki("packet", reply.id))):  # 後の方は、短くなった束を、1 部目から読み直したもの
-                    self.assertEqual([line for found in lines.values() for line in found if told.count(line) != 1], [])
+                self.assertCut(first)
+                second = self.b.wiki("packet", reply.id)
+                self.assertCut(first)
+                told = self.b.rest(second)
+                self.assertEqual([line for found in lines.values() for line in found if told.count(line) != 1], [])
                 self.assertState(self.b.approve(reply, re.search(r"`合格 (\w{8})`", told)[1]), "published")
 
     def test_it_got_longer_again_after_a_shorter_reading(self) -> None:
