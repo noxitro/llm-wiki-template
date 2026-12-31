@@ -18,7 +18,7 @@ allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(pytho
 
 1. `<wiki> submit` を動かす。
 2. `state: published` なら、出したページを人に知らせて終わる。`pending` なら、理由と、まだこの PC に残っていること、次にどうすればよいか(出力に書いてある)を人に伝える。`errors` なら、置いたまま、まだ渡していない直しがある。出力のとおりに、渡すか、取りやめてから、もう一度動かす。
-3. `state: conflict` なら、下書きに戻った分がある。「もう一度審査が要る」の下に挙がった番号は、`<wiki> save --id <番号>` を動かし、審査を頼む(直しは渡さない)。ほかの番号は、`<wiki> guide ingest` を読み、1 つずつ次を行う。
+3. `state: conflict` なら、下書きに戻った分がある。「審査が要る」の下に挙がった番号は、`<wiki> save --id <番号>` を動かし、審査を頼む(直しは渡さない)。ほかの番号は、`<wiki> guide ingest` を読み、1 つずつ次を行う。
    1. `<wiki> save --id <番号>` で、前に書いた文章と、戻った理由を読む。
    2. 挙がったページを `<wiki> show` で読み直し、直した区切りを `<wiki> save --id <番号>` に渡す。
 4. 全部を終えて `state: queued` が返っていたら、もう一度 `<wiki> submit` を動かす(その分は、まだこの PC にある)。

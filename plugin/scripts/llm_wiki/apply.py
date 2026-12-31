@@ -67,8 +67,10 @@ class Outcome:
         # 行き先の無くなったリンクだけを直したページ(文章は変わらないので、確かめた記録はそのまま数え、これだけなら審査も要らない)
         self.relinked: list[str] = []
         self.retired: list[str] = []
-        # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)。確定のままの延長は入らない
-        self.settled: list[str] = []
+        # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)→ その前に確かめてあった人と日時(pages.confirmed)。確定のままの延長は入らない
+        self.settled: dict[str, dict[str, datetime]] = {}
+        # 知らない status を決め直したページ → 前の値
+        self.odd: dict[str, str] = {}
         self.evidence: list[str] = []
         # 実際に変わったこと。操作に、呼び名(`did`。publish.VERBS のどれか)を添えたもの。頼まれたのと違う所に入れたら、場所もその方。コミットの文と、公開した後の返事には、これだけを並べる
         self.did: list[dict] = []
@@ -89,6 +91,16 @@ class Outcome:
     def needs_review(self) -> bool:
         """文章を書いた・変えた・消したか、確かめた記録で確定に変わったか。"""
         return bool(self.rewritten or self.retired or self.settled)
+
+    @property
+    def restored(self) -> dict[str, str]:
+        """文章はそのままで、知らない status を決め直すと確定になるページ → 前の値。審査では、新しいページと同じに、全文を根拠と読み比べる。"""
+        return {path: self.odd[path] for path in self.settled if path in self.odd}
+
+    @property
+    def checked(self) -> dict[str, str]:
+        """確かめた記録を実際に足すページ → その記録で確定になるなら "settle"、そうでなければ "verify"。"""
+        return {op["path"]: op["did"] for op in self.did if op["did"] in ("verify", "settle")}
 
     @property
     def answered(self) -> list[tuple[str, str]]:
@@ -447,6 +459,7 @@ class Applier:
             self.outcome.notes.append(f"{short(path)}: status の「{odd[:40]}」は、この wiki が知らない値。人が見ていない実行なので、残した(人がいる作業で直す)")
         elif odd:
             doc.set("status", "draft")  # この後で、記録から決め直す
+            self.outcome.odd[path] = odd
             self.outcome.notes.append(f"{short(path)}: status の「{odd[:40]}」は、この wiki が知らない値なので、記録から決め直した")
         expired, before, limit = not self._in_term(doc) and pages.expected_status(doc, self.config)[0] == "stable", doc.get(X_VALID_DAYS), doc.get("stale_after")
         own = pages.own_limit(doc, self.config)
@@ -478,7 +491,7 @@ class Applier:
         if path in self.outcome.rewritten:
             return [{"did": "page"}]
         if odd and self._in_term(doc):  # 文章はそのままで確定になるので、審査を通す
-            self.outcome.settled.append(path)
+            self.outcome.settled[path] = pages.confirmed(doc, self.config)
         turned = _turned(was, doc)
         did = [*(["links"] if relinked else []), *(["tags"] if turned & {"tags", X_KEYWORDS, X_VALID_DAYS} else [])]
         if "status" in turned:
@@ -530,6 +543,7 @@ class Applier:
             return None
         event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {}), **({X_AUTO: True} if auto else {})}
         own, limit, needed = pages.own_limit(doc, self.config), parse_time(doc.get("stale_after")), self.config["min_verifications"]
+        earlier = pages.confirmed(doc, self.config)
         doc.set("verified", [*list_of(doc.get("verified")), event])
         times = pages.counted(doc, self.config, auto=True)
         # ほかの道具や人が早めた期限は、その後に、要る人数が確かめ直したら終わり
@@ -541,7 +555,7 @@ class Applier:
         if odd := pages.odd_status(doc):
             self.outcome.notes.append(f"{short(path)}: status に、この wiki が知らない値「{odd[:40]}」が書いてあるので、確かめた記録を足しても確定にはならない。人がそうした理由が無いと分かれば、page で直す")
         if not settled and self._in_term(doc):
-            self.outcome.settled.append(path)
+            self.outcome.settled[path] = earlier
             return [{"did": "settle"}]
         if auto and not settled:
             self.outcome.notes.append(f"{short(path)}: 自動の見直しの分は 1 人分なので、期限は、残りの人が確かめると延びる")

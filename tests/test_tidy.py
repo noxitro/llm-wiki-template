@@ -826,7 +826,7 @@ class LeftQuestionTest(Case):
     def test_the_reviewer_does_not_use_up_the_reminder(self) -> None:
         self.put(common__b=sound("乙の話", "乙。", x_llm_wiki_question=self.ask()))
         got = self.a.save(evidence(), page("common/a", title="甲の話", body="**要点**: 甲。[^log]\n\n> ⚠️ 矛盾: [乙](b.md)とも書いてある。[^log]"))
-        command = re.search(r"show (--quiet common/b)[^`]*`", self.whole(self.a, "packet", got.id))
+        command = re.search(r"show (--quiet common/b)[^`]*`", self.a.rest(self.a.wiki("packet", got.id)))
         self.assertNotIn(QuestionTest.ASK, self.a.wiki("show", *command[1].split()))
         self.assertIn(QuestionTest.ASK, self.a.wiki("show", "common/b"))
 
@@ -933,7 +933,7 @@ class KeptQuestionTest(QuestionCase):
             with self.subTest(answered=answered):
                 token = self.a.review(got)
                 self.assertEqual("- 外す: common/a" in self.assertState(self.a.save(change, draft=got.id), "review"), answered)
-                self.assertIn("審査の後に中身が変わった", self.assertState(self.a.approve(got, token), "review"))
+                self.assertIn("まだ審査していない中身がある", self.assertState(self.a.approve(got, token), "review"))
         done = self.assertState(self.a.approve(got), "published")
         self.assertEqual((self.asked(), self.GONE in done), ("どちらを使うか", False))
 

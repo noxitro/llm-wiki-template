@@ -363,12 +363,7 @@ class PolicyTest(_Rules):
         self.assertIn("- 通信の方針。", self.whole(reply.id))
 
     def whole(self, draft: str) -> str:
-        text = self.a.wiki("packet", draft)
-        part = 2
-        while f"[{part - 1}/" in text and f"--part {part}" in text:
-            text += self.a.wiki("packet", draft, "--part", str(part))
-            part += 1
-        return text
+        return self.a.rest(self.a.wiki("packet", draft))
 
     def test_the_rest_of_a_policy_is_not_called_reading(self) -> None:
         """方針が部の切れ目にかかっても、続きに「従わない」とだけ書かない。"""

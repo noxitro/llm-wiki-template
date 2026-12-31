@@ -180,6 +180,10 @@ def plugin_version() -> str:
     return str(data.get("version") or "") if isinstance(data, dict) else ""
 
 
+# 残しておくフォルダの許可。Windows では、親(利用者のフォルダの中)と同じにする。絞ると、許可が付くのは、利用者の名前でなく持ち主になる。管理者として動かした回が作ると、持ち主は管理者のグループなので、ふだんの回が入れない
+PRIVATE = 0o777 if os.name == "nt" else 0o700
+
+
 def home() -> Path:
     override = os.environ.get("LLM_WIKI_HOME")
     return Path(override) if override else Path(os.path.expanduser("~"))

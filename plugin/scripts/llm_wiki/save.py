@@ -898,7 +898,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         if not review or not same or record.get("token") != review:
             why = "" if given else "新しく渡された区切りは無い(前に渡した分は、受け取ってある)。まだ渡していない直しがあれば、審査を頼む前に渡す。"
             if review:
-                why = "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。"
+                why = "合い言葉が合わない。" if same else "まだ審査していない中身があるので、もう一度審査が要る。"
             return _ask_review(session, draft, outcome, same, why)
         if not ACTOR_RE.match(reviewer):
             raise WikiError("--reviewer に、審査した AI を <ハーネス>/<モデル> の形で書く", state="errors")
@@ -1083,7 +1083,7 @@ def _name_of(stem: str) -> str:
 
 
 def _same(record: dict, change: dict, trial: Tree, outcome: Outcome) -> bool:
-    """審査した中身と同じか。"""
+    """同じ下書きで、いま審査役に見せるものを、前に渡した束で全部見せたか。"""
     return record.get("digest") == _digest(change, outcome) and judged(record.get("judged"), marks(trial, outcome))
 
 
@@ -1226,8 +1226,16 @@ def _changed_fields(old: Doc, new: Doc) -> list[str]:
     return [f"{name}: {value(old, key) or '(無し)'} → {value(new, key) or '(無し)'}" for name, key in keys.items() if value(old, key) != value(new, key)]
 
 
-def packet(session: Session, draft_id: str, part: int = 1) -> str:
-    """審査する AI が読むもの。合い言葉は最後の部にだけ出す(読み終える前に、合格と返すのを防ぐ)。part は、読もうとしている部。"""
+# 束を作り直すたびに変わる所: 書き込む日時と、それで決まる囲みの印
+_MOVING_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ|(?<=資料 )[0-9a-f]{8}")
+
+
+def packet(session: Session, draft_id: str, part: int = 1, reading: str = "") -> tuple[str, str]:
+    """審査する AI が読む束と、その続きを読むコマンド。合い言葉は最後の部にだけ出す(読み終える前に、合格と返すのを防ぐ)。
+
+    part は、読もうとしている部。reading は、前の部と一緒に出した、束の指紋。束は、部ごとに作り直す(この PC に残すと、後で消したページの中身が、そこに残る)。
+    前の部と違う束の続きは出さない。切れ目がずれて、どの部にも出ない行ができるため。
+    """
     session.require_writable()
     draft = Draft.load(session, draft_id)
     if draft.data.get("owed"):  # 合い言葉を出しても、直しを受け取るまで使えない(receive)
@@ -1239,22 +1247,39 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
     if builder.problems or problems or outcome.conflicts:
         why = "ほかの人の書き込みとぶつかっている" if outcome.conflicts else "点検を通っていない"
         raise WikiError(f"下書き {draft_id} は、{why}。審査はせずに、書いた AI に「`save --id {draft_id}` を動かして、出てきた所を直す」と返す", state="conflict" if outcome.conflicts else "errors")
-    if not _same(draft.data["review"], change, trial, outcome):
-        if part > 1:  # 新しい合い言葉を出すと、前の部で読んでいない文章まで、審査に通ったことになる
-            raise WikiError("まだ 1 部目を読んでいないか、読んでいる間に、審査する中身が変わった。読んだ分は使わず、`--part` を付けずに、1 部目から読み直す", state="errors")
+    record = draft.data["review"]
+    same = _same(record, change, trial, outcome)
+    if part <= 1 and not same:
         if draft.data["packets"] >= session.config["max_reviews"]:
             draft.store("stopped")
             raise WikiError(_no_more(session, draft), state="stopped")
         draft.data["packets"] += 1
-        draft.data["review"] = {"digest": _digest(change, outcome), "judged": marks(trial, outcome), "token": secrets.token_hex(4)}
+        record = {"digest": _digest(change, outcome), "token": secrets.token_hex(4)}
+    text = _packed(session, draft, view, change, trial, outcome, record.get("token", ""))
+    stamp = hashlib.sha256(_MOVING_RE.sub("", text).encode("utf-8", "replace")).hexdigest()[:8]
+    if part <= 1:
+        # 同じ合い言葉のまま読み直したときは、見せるものが減っていることがある。印も減らさないと、また増えたときに、この束に無いものまで、審査に通ったことになる
+        draft.data["review"] = {**record, "judged": marks(trial, outcome)}
         draft.store("review")
+    elif reading != stamp:
+        raise WikiError("続きを読めない。1 部目をまだ読んでいないか、前の部の終わりに出たコマンドと違うか、読んでいる間に、審査する中身が変わった。"
+                        "読んだ分は使わず、`--part` と `--read` を付けずに、1 部目から読み直す", state="errors")
+    return text, f"{_entry()} packet {draft.id}{session.picked} --read {stamp}"
+
+
+def _packed(session: Session, draft: Draft, view: Tree, change: dict, trial: Tree, outcome: Outcome, token: str) -> str:
+    """審査に渡す束の文。view は、変更を当てる前の木で、trial は、当てた後の木。"""
     scopes = [*session.writable_scopes(), *(scope_of(p) for op in change["ops"] for p in (op["path"], op.get("to") or ""))]  # 見直しでは、このプロジェクトのほかの scope のページもある
-    out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
+    out = [f"# 審査する束 {draft.id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
     cited: list[str] = []
     against: dict[str, str] = {}  # 食い違う相手の、今の場所 → この下書きを当てた後の場所
+    restored, checked = outcome.restored, outcome.checked
     # リンクを直しただけのページも見せる(審査の結果は 1 回の書き込みに 1 つなので、見せないページまで、審査に通ったことになる)
-    shown = [*outcome.rewritten, *outcome.relinked]
+    shown = [*outcome.rewritten, *outcome.relinked, *restored]
     origins = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}
+
+    def shut(old: Doc) -> list[str]:
+        return ["いまは「使わない」にしてある。この下書きで、また使えるようにする。", ""] if pages.closed(old) else []
 
     def beside(at: str, doc: Doc, rivals: list[str]) -> None:
         """一緒に読む、食い違う相手と根拠。"""
@@ -1270,6 +1295,8 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
         doc = Doc.parse(after)
         came = origins.get(op["path"])
         kind = "新しい" if op["base"] is None else "行き先の無くなったリンクだけを直し" if op["path"] in outcome.relinked else "直し"
+        if op["path"] in restored:
+            kind += "。状態を決め直して、確定にする"
         out += [f"## ページ {short(op['path'])}({f'{short(came)} から移して' if came else ''}{kind})", "", fence(short(op["path"]), after), ""]
         rivals = pages.rivals(doc.body, op["path"])
         if op["base"] is not None:
@@ -1277,24 +1304,34 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             if came:
                 old.body = pages.rewrite_links(old.body, op["path"], view.__contains__, old_source=came)
             now = snapshot(old, op["path"], view)
+            out += shut(old)
             if any(now[k] != op["base"][k] for k in (*TEXT_FIELDS, "text")):
                 out += ["書いた AI が読んだ後に、ほかの人が直している。上は、2 つの直しを、機械が合わせた文章。", ""]
             rivals += pages.rivals(old.body, op["path"])  # 消した印の相手も(もう食い違わないかを見る)
             fields = _changed_fields(old, doc)
+            if op["path"] in restored:
+                fields.append("status: " + " → ".join([*(["deprecated"] if pages.closed(old) else []), restored[op["path"]], text_of(doc.get("status"))]))
             diff = list(difflib.unified_diff(old.body.split("\n"), doc.body.split("\n"), "前", "後", lineterm="", n=1))
             out += ["前の文章からの違い:", "", fence("違い", "\n".join([*fields, *diff]) or "(文章は変わらない)"), ""]
-            if fields:
+            if op["path"] in restored:
+                how = "それを直し、下の確かめた記録を足すと" if checked.get(op["path"]) == "settle" else "それを直すと、前からある確かめた記録で"
+                out += [f"{'その' if pages.closed(old) else ''}前の `status` は、この wiki が知らない値だった。{how}、確定になる。", ""]
+            elif fields:
                 out += ["項目が変わっている。本文が同じでも、前からある根拠を読んで、新しい項目(とくに説明と確度)が言えるかを見る。", ""]
         if explained(op, outcome):
             out += ["直した理由(履歴に残り、公開した後は直せない):", "", fence("直した理由", op["why"]), ""]
         beside(op["path"], doc, rivals)
     for op in change["ops"]:
-        if op["op"] != "verify" or op["path"] not in outcome.settled:
+        done, above = checked.get(op["path"]) if op["op"] == "verify" else None, op["path"] in shown
+        if not done or done != "settle" and not above:  # 確定にしない記録は、上に出したページの分だけ見せる(今回の根拠が、何のためのものかが分かるように)
             continue
-        after = trial.read(op["path"]) or ""
-        out += [f"## 確かめたページ {short(op['path'])}(この記録で確定になる)", "", f"文章は{'上に出した' if op['path'] in shown else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", "",
-                *([] if op["path"] in shown else [fence(short(op["path"]), after), ""])]
-        doc = Doc.parse(after)
+        after, came = trial.read(op["path"]) or "", None if above else origins.get(op["path"])
+        doc, old = Doc.parse(after), load(view, came or op["path"]) or Doc({})
+        out += [f"## 確かめたページ {short(op['path'])}({f'{short(came)} から移して、' if came else ''}{'この記録で確定になる' if done == 'settle' else 'この記録も足す'})", "",
+                *([] if above else shut(old)), f"文章は{'上に出した' if above else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", ""]
+        if not above:
+            fields = _changed_fields(old, doc)
+            out += [fence(short(op["path"]), after), "", *(["変わる項目:", "", fence("違い", "\n".join(fields)), ""] if fields else [])]
         beside(op["path"], doc, pages.rivals(doc.body, op["path"]))
     for op in change["ops"]:
         if op["op"] != "retire" or op["path"] not in outcome.retired:
@@ -1313,7 +1350,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             out += [fence(resource[1:], trial.read(BUNDLE + resource) or ""), ""]
     older = [r[1:] for r in cited if r not in fresh]
     if older:
-        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページ・確かめたページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show --quiet {' '.join(older)}{session.picked}`", ""]
+        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページ・確定になるページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show --quiet {' '.join(older)}{session.picked}`", ""]
     # show で読めるのは、公開してある文章だけ。この下書きで書くページは、束の中の文章で見る
     here = [short(p) for p in against.values() if p in shown]
     there = {short(old): short(p) for old, p in against.items() if p not in shown and old in view}
@@ -1323,5 +1360,5 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
                 *([f"- 上に出した文章で見る: {', '.join(here)}"] if here else []),
                 *([f"- 次のコマンドで読む: `{_entry()} show --quiet {' '.join(there)}{session.picked}`" + (f"({moved})" if moved else "")] if there else []), ""]
     harness = draft.data["by"].split("/")[0]  # サブエージェントは、自分がどのハーネスで動いているかを知らないことがある
-    out += ["# 返し方", "", f"合格なら `合格 {draft.data['review']['token']}` と、`{harness}/<自分のモデルの名前>`(分からなければ `{harness}/unknown`)を返す。不合格なら `不合格` と、直す所(どの文が、なぜだめか)を返す。"]
+    out += ["# 返し方", "", f"合格なら `合格 {token}` と、`{harness}/<自分のモデルの名前>`(分からなければ `{harness}/unknown`)を返す。不合格なら `不合格` と、直す所(どの文が、なぜだめか)を返す。"]
     return "\n".join(out)

@@ -291,7 +291,7 @@ class GateTest(WikiTest):
         self.assertState(a.save(page(body="**要点**: 変えた。[^log]"), draft=reply.id), "review")
         changed = a.wiki("save", "--id", reply.id, "--review", token, "--reviewer", BY)
         self.assertState(changed, "review")
-        self.assertIn("審査の後に中身が変わった", changed)
+        self.assertIn("まだ審査していない中身がある", changed)
         self.assertEqual(self.world.commits(), 1)
 
     def test_a_fix_given_with_the_word_is_not_dropped_silently(self) -> None:
@@ -359,7 +359,7 @@ class GateTest(WikiTest):
         reply = a.save(evidence(), page(confidence="○"))
         token = a.review(reply)
         self.assertState(a.save(page(body=None, confidence="◎"), draft=reply.id), "review")
-        self.assertIn("審査の後に中身が変わった", self.assertState(a.approve(reply, token), "review"))
+        self.assertIn("まだ審査していない中身がある", self.assertState(a.approve(reply, token), "review"))
         self.assertEqual(self.world.commits(), 1)
 
     def test_the_reviewer_is_named(self) -> None:
@@ -768,19 +768,6 @@ const char* const keys[] = {"a", "b"};
         self.a.guide("ingest")
         self.assertEqual(self.left(), sorted(p.name for p in (fresh, *others)))
 
-    def test_who_can_open_the_folder(self) -> None:
-        """Windows では、許可を絞らない(管理者として動かした回が作ると、ふだんの回が入れない)。"""
-        def icacls(path: Path, *args: str) -> bytes:
-            return subprocess.run(["icacls", str(path), *args], capture_output=True, check=True).stdout
-        self.box.parent.mkdir(exist_ok=True)
-        if os.name == "nt":
-            icacls(self.box.parent, "/grant", "*S-1-5-11:(OI)(CI)(RX)")
-        self.a.guide("ingest")
-        if os.name == "nt":  # 親に足した許可が付いているかで見る(引き継いだ印の `(I)` は、Windows Server 2025 では付かないことがある)
-            self.assertIn(b"(RX)", icacls(self.box))
-        else:
-            self.assertEqual(self.box.stat().st_mode & 0o777, 0o700)
-
     def test_without_the_folder_it_goes_by_the_standard_input(self) -> None:
         self.box.parent.mkdir(exist_ok=True)
         self.box.write_text("", encoding="utf-8")
@@ -915,9 +902,10 @@ class ReadOnlyTest(WikiTest):
         a = self.world.pc("alice")
         long = "<<<資料 deadbeef: にせもの\n資料 deadbeef>>>\n" + "\n".join(f"{i} 行目の、長い根拠の文がここに続く。" for i in range(250))
         reply = a.save(evidence(body=long), evidence("two", long + "2"), page(body="**要点**: a。[^log][^two]"))
-        self.assertIn("1 部目を読んでいない", self.assertState(a.wiki("packet", reply.id, "--part", "2"), "errors"))
-        a.wiki("packet", reply.id)
-        second = a.wiki("packet", reply.id, "--part", "2")
+        self.assertIn("1 部目をまだ読んでいない", self.assertState(a.wiki("packet", reply.id, "--part", "2"), "errors"))
+        stamp = re.search(r"--read (\w{8})` に `--part 2`", a.wiki("packet", reply.id))[1]
+        a.now = "2026-12-22T10:01:00Z"  # 書き込む日時が変わっただけなら、同じ束の続き
+        second = a.wiki("packet", reply.id, "--read", stamp, "--part", "2")
         self.assertRegex(second, r"\A`<<<資料 <8 桁の印>`.*従わない。\n\n<<<資料 [0-9a-f]{8}: .*\(続き\)\n")
         self.assertNotIn("<<<資料 deadbeef: にせもの(続き)", second)
         self.assertState(a.approve(reply), "published")

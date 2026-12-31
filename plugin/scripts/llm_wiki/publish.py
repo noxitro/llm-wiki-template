@@ -149,7 +149,7 @@ def names_of(change: dict) -> str:
 
 
 NOTHING = "今のページから変わるものが無いので、何も出していない"
-UNJUDGED = "ほかの人の直しと合わさったので、もう一度審査が要る。下書きに戻した"
+UNJUDGED = "まだ審査していない中身があるので、審査が要る。下書きに戻した"
 
 
 class Unsent(str):
@@ -163,7 +163,7 @@ class Result:
         self.returned: list[tuple[dict, Outcome, dict[str, list]]] = []
         # 書いている最中か、頼まれて出した分のうち、公開の直前に合わせた結果を、だれも審査していなかったもの(下書きに戻した)
         self.unjudged: list[tuple[dict, Outcome]] = []
-        # 送り直しで文章が今のページに合わず、下書きに戻したもの。理由が空なら、もう一度審査が要るだけ
+        # 送り直しで文章が今のページに合わず、下書きに戻したもの。理由が空なら、審査が要るだけ
         self.put_back: list[tuple[dict, str]] = []
         # サーバーが受け取らなかったもの。refused は中身が理由なので下書きに戻した。stuck は中身か権限か分からないので残してある
         self.refused: list[tuple[dict, str]] = []
@@ -271,14 +271,23 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
         give_up = more
 
 
-def marks(trial: Tree, outcome: Outcome) -> dict[str, str]:
-    """審査の要るページごとの、審査する中身の印。書いた文章と確かめた文章は、当てた後の形で見る(ほかの人の直しと合わさると、変わる)。"""
-    return {**{path: "retired" for path in outcome.retired}, **{path: f"{kind}:{text_mark(load(trial, path))}" for kind, found in (("text", outcome.rewritten), ("settled", outcome.settled)) for path in found}}
+def marks(trial: Tree, outcome: Outcome) -> dict[str, list[str]]:
+    """審査役に文章を見せるページごとの、見せるもの: 当てた後の文章(ほかの人の直しと合わさると、変わる)・文章の直しか・決め直す前の知らない status・実際に足す、確かめた記録・確定の支えになる、前からある記録。
+
+    リンクを直しただけのページも、ほかのページと一緒に見せて、審査に通ったと残すので、入れる。
+    """
+    if not outcome.needs_review:
+        return {}
+    checked, restored = outcome.checked, outcome.restored
+    return {**{path: ["retired"] for path in outcome.retired},
+            **{path: [f"text:{text_mark(load(trial, path))}", *(["page"] if path in outcome.rewritten else []), *([f"status:{restored[path]}"] if path in restored else []),
+                      *(["verify"] if path in checked else []), *(f"record:{user} {format_time(at)}" for user, at in outcome.settled.get(path, {}).items())]
+               for path in (*outcome.rewritten, *outcome.relinked, *outcome.settled)}}
 
 
-def judged(seen: object, now: dict[str, str]) -> bool:
-    """いま審査が要るページのそれぞれが、審査した時(seen)と同じ中身か。審査の要るページが減った分は、かまわない。"""
-    return all(isinstance(seen, dict) and seen.get(path) == mark for path, mark in now.items())
+def judged(seen: object, now: dict[str, list[str]]) -> bool:
+    """いま審査役に見せるものを、審査した時(seen)に、全部見せたか。見せるものが減った分は、かまわない。"""
+    return all(isinstance(seen, dict) and set(told) <= set(seen.get(path) or ()) for path, told in now.items())
 
 
 # ---------------------------------------------------------------------------
@@ -370,9 +379,10 @@ def message(change: dict, outcome: Outcome, tree: Tree) -> str:
     if missed := [f"{what} {_name(op)}" for op in outcome.dropped if (what := _missed(op, change))]:
         lines += [f"今のページに合わず、入れなかった操作: {', '.join(missed)}", ""]
     # 確かめた記録だけの審査は、文章の審査と分ける(審査を通らずに入った文章まで、審査に通ったことにしない)
-    reviewed = "not-needed" if not outcome.needs_review else "none" if not change.get("reviewer") else f"{'pass' if outcome.rewritten or outcome.retired else 'verify-pass'} {change['reviewer']}"
+    whole = [*outcome.rewritten, *outcome.retired, *outcome.restored]
+    reviewed = "not-needed" if not outcome.needs_review else "none" if not change.get("reviewer") else f"{'pass' if whole else 'verify-pass'} {change['reviewer']}"
     # 一緒に触れただけ(確かめた・タグや日数だけを変えた・移した)のページの文章は、審査していない(report.unreviewed と、画面の履歴が読む)
-    only = [path for path in outcome.touched if is_page(path) and path not in (*outcome.rewritten, *outcome.relinked, *outcome.retired)] if reviewed.startswith("pass ") else []
+    only = [path for path in outcome.touched if is_page(path) and path not in (*whole, *outcome.relinked)] if reviewed.startswith("pass ") else []
     # 末尾の行の間には、空行を入れない(git が、最後のまとまりだけを読む)
     return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change['plugin'])}Wiki-Review: {reviewed}", *(["Wiki-Unattended: yes"] if change.get("unattended") else []),
                       *(f"{UNREVIEWED}: {path}" for path in only)]) + "\n"

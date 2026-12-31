@@ -151,7 +151,8 @@ def run(session: Session, args: argparse.Namespace) -> str:
         args.again = f"save --id {reply.draft.id}" if reply.draft and not reply.unread else ""
         return reply.render()
     if args.command == "packet":
-        return save.packet(session, args.id, args.part)
+        text, args.again = save.packet(session, args.id, args.part, args.read)
+        return text
     if args.command == "discard":
         return save.discard(session, args.id)
     if args.command == "submit":
@@ -199,6 +200,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--unattended", action="store_true", help="人が見ていない実行で書いている(履歴に残る。Claude Code の `-p` と GitHub Actions では、付けなくても分かる)")
     p = add("packet", "審査する中身を読む")
     p.add_argument("id")
+    p.add_argument("--read", default="", metavar="印", help="どの束の続きか。前の部の終わりに、続きを読むコマンドと一緒に出る")
     p = add("discard", "書きかけの下書きを消す")
     p.add_argument("id")
     add("submit", "ためた書き込みを出す")

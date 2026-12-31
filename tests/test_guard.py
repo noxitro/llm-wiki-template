@@ -20,7 +20,7 @@ CONFIG = plain(load_config())
 NAME = "common/build/foo"
 THREE = "**要点**: a。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^log]"
 ALONE = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
-MERGED = "ほかの人の直しと合わさったので、もう一度審査が要る。下書きに戻した"
+MERGED = "まだ審査していない中身があるので、審査が要る。下書きに戻した"
 
 
 class GuardCase(WikiTest):
@@ -34,6 +34,17 @@ class GuardCase(WikiTest):
     def offline(self, on: bool) -> None:
         gone = self.world.dir / "gone"
         self.world.remote.rename(gone) if on else gone.rename(self.world.remote)
+
+    def put(self, doc: Doc, status: str) -> None:
+        """人が、道具を通さずに書き込む。"""
+        doc.set("status", status)
+        self.world.seed({f"wiki/{NAME}.md": doc.render(pages.PAGE_ORDER)})
+
+    def settling(self, **logs: str):
+        """確かめた記録と、タグだけの直し。知らない `status` は決め直すので、確定になる。logs は、根拠の名前 → 本文。"""
+        base, logs = self.b.base(NAME), logs or {"again": "> build\nもう一度"}
+        given = [*(evidence(name, body) for name, body in logs.items()), section("verify", NAME, base=base, evidence=", ".join(logs)), page(base=base, body=None, tags="linker")]
+        return self.assertState(self.b.save(*given), "review")
 
     def verify_only(self, pc, *more: str, maintain: bool = False, log: str = "again"):
         """審査を通さずに、確かめた記録を渡しただけの返事。"""
@@ -344,6 +355,64 @@ class SettleTest(GuardCase):
         self.assertIn("Wiki-Review: not-needed", self.note())
         self.assertState(self.verify_only(self.world.pc("carol")), "review")
 
+    def test_a_record_that_settles_a_changed_page(self) -> None:
+        """確かめた記録で確定にするのと一緒に、「使わない」から戻す・移す・項目を変えるなら、それも見せる。"""
+        self.a.write(evidence(), page())
+        asked = self.assertState(self.a.save(section("close", NAME, base=self.a.base(NAME), why="もう使わない")), "ask")
+        self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "published")
+        base, to = self.b.base(NAME), "common/link/foo"
+        for at, more, told in ((NAME, (), ""), (to, (section("move", NAME, base=base, to=to),), f"{NAME} から移して、")):
+            with self.subTest(at=at):
+                reply = self.assertState(self.b.save(section("reopen", NAME, base=base), *more, page(at, base=base, body=None, tags="linker"),
+                                                     evidence("again", "> build\nもう一度"), section("verify", at, base=base, evidence="again")), "review")
+                packet = self.b.wiki("packet", reply.id)
+                self.assertIn(f"## 確かめたページ {at}({told}この記録で確定になる)\n\nいまは「使わない」にしてある。", packet)
+                self.assertEqual(re.findall(r"^\w+: .* → .*$", packet, re.MULTILINE), ["tags: msvc → linker"])
+        self.assertState(self.b.approve(reply), "published")
+        self.assertEqual(self.world.doc(to).get("status"), "stable")
+
+    def test_a_status_put_right_is_shown(self) -> None:
+        """文章はそのままで、知らない status を決め直して確定にするときも、そのページと、なぜ確定になるかと、前からある根拠の読み方を見せる。"""
+        self.a.write(evidence(), page(recheck_when="foo 4.0 が出たとき"))
+        self.b.verify(NAME)
+        settled, soon, later = self.world.doc(NAME), self.b.now, "2027-02-28T10:00:00Z"
+        checked = lambda: (evidence("again", "> build\nもう一度"), section("verify", NAME, base=self.b.base(NAME), evidence="again"))
+        by_old, turned = "それを直すと、前からある確かめた記録で、確定になる。", "status: on-hold → stable"
+        for what, now, seeded, given, expected, checks in (
+                ("タグだけ", soon, {}, lambda: (), ("\n前の `status` は", turned, by_old), []),
+                ("もう確定していて、記録は足さない", soon, {}, checked, (turned, by_old), []),
+                ("記録も足して、期限が延びる", later, {}, checked, (turned, by_old), ["この記録も足す"]),
+                ("足した記録で確定になる", soon, {"verified": None}, checked, (turned, "それを直し、下の確かめた記録を足すと、確定になる。"), ["この記録で確定になる"]),
+                ("「使わない」から戻す", soon, {"status": "deprecated", "stale_after": None, "x-llm-wiki-closed": {"by": "x/y", "at": NOW, "x-llm-wiki-user": "alice", "why": "もう使わない", "was": {"status": "on-hold"}}},
+                 lambda: (section("reopen", NAME, base=self.b.base(NAME)),), ("いまは「使わない」にしてある。", "\nその前の `status` は", "status: deprecated → on-hold → stable", by_old), [])):
+            with self.subTest(what):
+                doc = Doc(settled.fields, settled.body)
+                for key, value in {"status": "on-hold", **seeded}.items():
+                    doc.set(key, value)
+                self.world.seed({f"wiki/{NAME}.md": doc.render(pages.PAGE_ORDER)})
+                self.b.now = now
+                reply = self.assertState(self.b.save(*given(), page(base=self.b.base(NAME), body=None, tags="linker")), "review")
+                packet = self.b.wiki("packet", reply.id)
+                for part in (f"## ページ {NAME}(直し。状態を決め直して、確定にする)", "bar.lib が要る。", "tags: msvc → linker", "show --quiet raw/2026/12/22/log-", *expected):
+                    self.assertIn(part, packet)
+                self.assertEqual(re.findall(rf"^## 確かめたページ {NAME}\((.*)\)$", packet, re.MULTILINE), checks)
+                self.assertState(self.b.approve(reply), "published")
+                self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+
+    def test_a_status_put_right_counts_as_reviewed(self) -> None:
+        """全文を根拠と読み比べるので、文章の審査に数える。ほかのページの直しと一緒でも同じ。"""
+        self.a.write(evidence(), page())
+        self.b.verify(NAME)
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        stem, doc = self.world.doc("common/two").get("sources")[0]["id"], self.world.doc(NAME)
+        doc.set("status", "on-hold")
+        for n, other in enumerate((lambda: (), lambda: (page("common/two", base=self.b.base("common/two"), body=f"**要点**: 濃い影。[^{stem}]"),))):
+            with self.subTest(n=n):
+                self.world.seed({f"wiki/{NAME}.md": doc.render(pages.PAGE_ORDER).replace("bar.lib が要る。[", f"bar.lib が要る。直接入れた文 {n}。[")})
+                self.b.write(page(base=self.b.base(NAME), body=None, tags="linker"), *other())
+                self.assertRegex(self.note(), r"Wiki-Review: pass \S+$")
+                self.assertNotIn("審査を通らずに入った", self.a.wiki("maintain"))
+
     def test_a_longer_term_needs_no_review(self) -> None:
         """きっかけの出来事が起きて、期限の前に確かめ直した分。"""
         self.a.write(evidence(), page(recheck_when="foo 4.0 が出たとき"))
@@ -443,6 +512,66 @@ class SettleTest(GuardCase):
         self.assertState(self.b.approve(reply, token), "conflict")
         self.assertEqual(self.world.doc(NAME).get("status"), "draft")
 
+    def test_what_the_reviewer_has_not_seen(self) -> None:
+        """審査の後に、審査役に見せるものが増えたら、前の審査では公開しない。減っただけなら、そのまま公開する。"""
+        self.a.write(evidence(), page())
+        bare = self.world.doc(NAME)
+        self.world.pc("carol").verify(NAME)
+        proved = self.world.doc(NAME)
+        for what, before, after, told in (
+                ("知らない値になった", (bare, "draft"), (bare, "on-hold"), "status: on-hold → stable"),
+                ("別の知らない値になった", (bare, "on-hold"), (bare, "withdrawn"), "status: withdrawn → stable"),
+                ("知っている値になった", (bare, "on-hold"), (bare, "draft"), ""),
+                ("前の記録が消えて、足さないはずの記録を足すことになった", (proved, "on-hold"), (bare, "on-hold"), "(この記録で確定になる)"),
+                ("ほかの人の、審査していない記録で、確定になることになった", (bare, "on-hold"), (proved, "on-hold"), "前からある確かめた記録で、確定になる")):
+            with self.subTest(what):
+                self.put(*before)
+                reply = self.settling()
+                packet, token = self.b.wiki("packet", reply.id), self.b.review(reply)
+                self.put(*after)
+                reply = self.b.approve(reply, token)
+                if told:
+                    self.assertNotIn(told, packet)
+                    self.assertIn("まだ審査していない中身がある", self.assertState(reply, "review"))
+                    self.assertIn(told, self.b.wiki("packet", reply.id))
+                    reply = self.b.approve(reply)
+                self.assertState(reply, "published")
+                self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+
+    def test_the_other_record_was_replaced_after_the_review(self) -> None:
+        """2 人目が要る wiki で、審査役が見た 1 人目の記録が、審査していない、別の人の記録か、同じ人の後の記録に替わった。"""
+        self.world.rules({"wiki.config.json": json.dumps({"min_verifications": 2})})
+        self.a.write(evidence(), page())
+        bare, checked = self.world.doc(NAME), {}
+        for who, log, at in (("carol", "seen", self.b.now), ("dave", "other", self.b.now), ("carol", "later", "2026-12-22T11:00:00Z")):
+            self.put(bare, "draft")
+            pc = self.world.pc(who)
+            pc.now = at
+            self.assertState(self.verify_only(pc, log=log), "published")
+            checked[log] = self.world.doc(NAME)
+        self.b.now = "2026-12-22T12:00:00Z"
+        for log in ("other", "later"):
+            with self.subTest(log):
+                self.put(checked["seen"], "draft")
+                reply = self.assertState(self.verify_only(self.b), "review")
+                packet, token = self.b.wiki("packet", reply.id), self.b.review(reply)
+                self.put(checked[log], "draft")
+                self.assertState(self.b.approve(reply, token), "review")
+                for text, shown in ((packet, "seen"), (self.b.wiki("packet", reply.id), log)):
+                    self.assertEqual(set(re.findall(r"raw/\S+/(seen|other|later)-\w{8}\.md", text)), {shown})
+                self.assertState(self.b.approve(reply), "published")
+                self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+
+    def test_the_page_is_not_kept_in_the_draft(self) -> None:
+        """審査役に見せたページの文章を、下書きに残さない(後で消したページの中身が、この PC に残る)。"""
+        self.a.write(evidence(), page())
+        reply = self.assertState(self.verify_only(self.b), "review")
+        packet = self.b.wiki("packet", reply.id)
+        kept = json.dumps(json.loads((self.b.repo.dir / "drafts" / f"{reply.id}.json").read_text(encoding="utf-8")), ensure_ascii=False)
+        for text, stays in (("もう一度", True), ("bar.lib が要る。", False)):  # 書いた AI が渡した根拠と、ページの文章
+            self.assertIn(text, packet)
+            self.assertEqual(text in kept, stays, text)
+
     def test_two_people_settle_it_at_the_same_time(self) -> None:
         """2 人目が要る wiki で、審査の要らなかった記録が、つながらない間に、確定にする記録になった。"""
         self.world.rules({"wiki.config.json": json.dumps({"min_verifications": 2})})
@@ -454,7 +583,7 @@ class SettleTest(GuardCase):
         self.offline(False)
         self.assertState(self.verify_only(carol), "published")
         self.b.repo.update_state(retry_after=0)
-        self.assertIn("もう一度審査が要る", self.b.wiki("search", "x"))
+        self.assertIn(MERGED, self.b.wiki("search", "x"))
         self.assertEqual(self.world.doc(NAME).get("status"), "draft")
 
 
@@ -630,14 +759,52 @@ class ReviewAgainTest(MergedCase):
         """2 部目を読む前に合わさったら、合い言葉を出さず、1 部目から読み直させる。"""
         long = "\n".join(f"{n} 行目の、長い出力。" for n in range(400))
         reply = self.b.save(*(evidence(name, f"> build\n{name}\n{long}") for name in ("m1", "m2")), page(base=self.b.base(NAME), body=self.body.replace("二つ目。", "B の文。[^m1][^m2]")))
-        first = self.b.wiki("packet", self.assertState(reply, "review").id)
-        parts = int(re.search(r"\[1/(\d+)\]", first)[1])
+        first, token = self.b.wiki("packet", self.assertState(reply, "review").id), self.b.review(reply)
         self.a.approve(self.mine(self.a, "一つ目。", "A の文。"))
         self.b.wiki("search", "x")  # 同じ PC の別の AI が、読む位置を新しくする
-        for part in range(2, parts + 1):
-            told = self.assertState(self.b.wiki("packet", reply.id, "--part", str(part)), "errors")
-            self.assertIn("1 部目から読み直す", told)
-            self.assertNotRegex(told, r"合格 \w{8}")
+        self.assertCut(first)
+        self.b.wiki("packet", reply.id)  # 次の審査役が読み始めても、先の審査役には、続きも、新しい合い言葉も渡さない
+        self.assertCut(first)
+        self.assertState(self.b.approve(reply, token), "review")
+        self.assertState(self.b.approve(reply), "published")
+
+    def assertCut(self, first: str) -> None:
+        """1 部目の続きは読めない。"""
+        told = self.b.rest(first).removeprefix(first)
+        self.assertIn("1 部目から読み直す", told)
+        self.assertNotRegex(told, r"合格 \w{8}")
+
+    def test_it_got_shorter_while_it_was_being_read(self) -> None:
+        """2 部目を読む前に、見せるものが減った。続きを出すと、切れ目がずれて、どの部にも出ない行ができるので、1 部目から読み直させる。"""
+        doc, lines = self.world.doc(NAME), {name: [f"{name} の {n:03d} 行目の出力。" for n in range(370)] for name in ("m1", "m2")}
+        for what, note, status in (("知らない status が、直された", None, "draft"), ("ほかの道具の項目が、消えた", "x" * 400, "on-hold")):
+            with self.subTest(what):
+                doc.set("other-tool", note)
+                self.put(doc, "on-hold")
+                reply = self.settling(**{name: "\n".join(["> build", *found]) for name, found in lines.items()})
+                first = self.b.wiki("packet", reply.id)
+                doc.set("other-tool", None)
+                self.put(doc, status)
+                self.b.wiki("search", "x")  # 同じ PC の別の AI が、読む位置を新しくする
+                self.assertCut(first)
+                second = self.b.wiki("packet", reply.id)
+                self.assertCut(first)
+                told = self.b.rest(second)
+                self.assertEqual([line for found in lines.values() for line in found if told.count(line) != 1], [])
+                self.assertState(self.b.approve(reply, re.search(r"`合格 (\w{8})`", told)[1]), "published")
+
+    def test_it_got_longer_again_after_a_shorter_reading(self) -> None:
+        """短くなった束を読んだ審査役の合格では、また増えた中身を公開しない。"""
+        doc = self.world.doc(NAME)
+        self.put(doc, "on-hold")
+        reply = self.settling()
+        first = self.b.wiki("packet", reply.id)
+        self.put(doc, "draft")
+        self.b.wiki("search", "x")
+        second, token = self.b.wiki("packet", reply.id), self.b.review(reply)
+        self.assertEqual(["status: on-hold → stable" in text for text in (first, second)], [True, False])
+        self.put(doc, "on-hold")
+        self.assertState(self.b.approve(reply, token), "review")
         self.assertState(self.b.approve(reply), "published")
 
     def test_a_link_to_a_page_whose_move_was_refused(self) -> None:

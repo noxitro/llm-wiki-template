@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import IO, Iterable, Iterator, NamedTuple
 from urllib.parse import SplitResult, urlsplit
 
-from .common import BUNDLE, NO_WINDOW, NOT_READ, RAW, RESERVED, SLUG_RE, WikiError, home, patiently, read_json, some_of, write_json
+from .common import BUNDLE, NO_WINDOW, NOT_READ, PRIVATE, RAW, RESERVED, SLUG_RE, WikiError, home, patiently, read_json, some_of, write_json
 
 # Windows は、名前だけで呼んだプログラムを作業フォルダからも探す。よそのリポジトリに置かれた git.exe を動かさない
 os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
@@ -313,7 +314,7 @@ def _unlock(fd: int) -> None:
 @contextmanager
 def file_lock(path: Path, timeout: float) -> Iterator[None]:
     """OS のファイルロック。持っているプロセスが落ちれば、OS が外す。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=PRIVATE, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     deadline = time.monotonic() + timeout
     try:
@@ -567,7 +568,8 @@ class Repo:
             raise WikiError(REWRITTEN, state="rewritten")
         for left in self.dir.glob("clone-*"):
             shutil.rmtree(left, onerror=_force_remove)
-        tmp = Path(tempfile.mkdtemp(prefix="clone-", dir=self.dir))
+        tmp = self.dir / f"clone-{secrets.token_hex(4)}"
+        tmp.mkdir(mode=PRIVATE)  # この中で作った写しは、外へ移した後も、ここから引き継いだ許可のまま
         try:
             fresh, old = tmp / "repo.git", tmp / "old.git"
             run_git(["clone", "--quiet", "--bare", "--filter=blob:none", "--single-branch", "--no-tags", "--", self.url, str(fresh)], cwd=tmp, env=ssh_env(self.url), timeout=600)
