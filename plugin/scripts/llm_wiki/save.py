@@ -1180,8 +1180,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
     out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
     cited: list[str] = []
     against: dict[str, str] = {}  # 食い違う相手の、今の場所 → この下書きを当てた後の場所
-    restored = outcome.restored
-    checked = {op["path"]: op["did"] for op in outcome.did if op["did"] in ("verify", "settle")}  # 確かめた記録を、実際に足すページ
+    restored, checked = outcome.restored, outcome.checked
     # リンクを直しただけのページも見せる(審査の結果は 1 回の書き込みに 1 つなので、見せないページまで、審査に通ったことになる)
     shown = [*outcome.rewritten, *outcome.relinked, *restored]
     origins = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}

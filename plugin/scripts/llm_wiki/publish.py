@@ -169,7 +169,7 @@ def names_of(change: dict) -> str:
 
 
 NOTHING = "今のページから変わるものが無いので、何も出していない"
-UNJUDGED = "ほかの人の直しと合わさったので、もう一度審査が要る。下書きに戻した"
+UNJUDGED = "審査の後に中身が変わったので、もう一度審査が要る。下書きに戻した"
 
 
 class Unsent(str):
@@ -296,15 +296,17 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
         give_up = more
 
 
-def marks(trial: Tree, outcome: Outcome) -> dict[str, str]:
-    """審査の要るページごとの、審査する中身の印。書いた文章と確かめた文章は、当てた後の形で見る(ほかの人の直しと合わさると、変わる)。知らない status を決め直すなら、審査役に見せた前の値も見る。"""
-    kinds = {**dict.fromkeys(outcome.rewritten, "text"), **dict.fromkeys(outcome.settled, "settled"), **{path: f"restored:{odd}" for path, odd in outcome.restored.items()}}
-    return {**dict.fromkeys(outcome.retired, "retired"), **{path: f"{kind}:{text_mark(load(trial, path))}" for path, kind in kinds.items()}}
+def marks(trial: Tree, outcome: Outcome) -> dict[str, list[str]]:
+    """審査の要るページごとの、審査役に見せるもの: 当てた後の文章(ほかの人の直しと合わさると、変わる)・決め直す前の知らない status・実際に足す、確かめた記録。"""
+    checked, restored = outcome.checked, outcome.restored
+    return {**{path: ["retired"] for path in outcome.retired},
+            **{path: [f"{kind}:{text_mark(load(trial, path))}", *([f"status:{restored[path]}"] if path in restored else []), *(["verify"] if path in checked else [])]
+               for kind, found in (("text", outcome.rewritten), ("settled", outcome.settled)) for path in found}}
 
 
-def judged(seen: object, now: dict[str, str]) -> bool:
-    """いま審査が要るページのそれぞれが、審査した時(seen)と同じ中身か。審査の要るページが減った分は、かまわない。"""
-    return all(isinstance(seen, dict) and seen.get(path) == mark for path, mark in now.items())
+def judged(seen: object, now: dict[str, list[str]]) -> bool:
+    """いま審査役に見せるものを、審査した時(seen)に、全部見せたか。見せるものが減った分は、かまわない。"""
+    return all(isinstance(seen, dict) and set(told) <= set(seen.get(path) or ()) for path, told in now.items())
 
 
 # ---------------------------------------------------------------------------

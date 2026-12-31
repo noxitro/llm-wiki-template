@@ -94,6 +94,11 @@ class Outcome:
         """文章はそのままで、知らない status を決め直すと確定になるページ → 前の値。審査では、新しいページと同じに、全文を根拠と読み比べる。"""
         return {path: self.odd[path] for path in self.settled if path in self.odd}
 
+    @property
+    def checked(self) -> dict[str, str]:
+        """確かめた記録を実際に足すページ → その記録で確定になるなら "settle"、そうでなければ "verify"。"""
+        return {op["path"]: op["did"] for op in self.did if op["did"] in ("verify", "settle")}
+
 
 def maintains(change: dict) -> bool:
     """見直しの作業で書いた変更か。ふだんの作業では、ページの全部は見ていない。"""
