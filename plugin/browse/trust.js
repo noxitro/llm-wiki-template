@@ -19,7 +19,7 @@ function line(found) {
     stale: ['手がかりに使うページです。', checked, t.malformed ? `確かめましたが、書いてある期限「${t.until}」を、日時として読めません。` : t.given ? ['確かめましたが、書いてある期限(', dated(t.until), ')を過ぎました。間違いが見つかったわけではありません。'] : `確かめてから、期限の ${number(t.days)} 日を過ぎました。間違いが見つかったわけではありません。`],
     unchecked: found.odd ? [`正しいとみなさないでください。status に、この wiki が知らない値「${found.odd}」が書いてあります。`] : ['正しいとみなさないでください。だれが、何を根拠に書いたかの記録がありません。'],
     deprecated: found.successor && found.successor !== found.path ? ['このページは、', pageLink(found.successor), ' にまとめられました。']
-      : found.closed ? [ending(found.closed, found.closed.scope ? `scope ${found.closed.scope} ごと、使わないことになりました。` : '使わないことにしたページです。'), '本文は、前のまま残っています。'] : ['このページは、もう使われていません。'],
+      : found.closed ? [ending(found.closed, '使わないことにしたページです。'), '本文は、前のまま残っています。'] : ['このページは、もう使われていません。'],
   }[found.state];
 }
 
@@ -69,11 +69,11 @@ const ASKS = [
   ['違う所を直してもらう', path => `wiki の ${path} を直して。違っている所: `],
   ['もう要らないかを見てもらう', path => `wiki の ${path} は、もう要らないかもしれない。確かめて、要らなければ「使わない」にして。`],
 ];
-const AGAIN = [['また使えるようにしてもらう', (path, scope) => `wiki の ${scope ? `scope ${scope} ` : path} を、また使えるようにして。`]];
+const AGAIN = [['また使えるようにしてもらう', path => `wiki の ${path} を、また使えるようにして。`]];
 
 /** 本文の終わりに置く「違っていたら」。 */
 export const wrong = ({ path, closed }) => h('section', { class: 'wrong', 'aria-label': closed ? 'また使うなら' : '違っていたら' }, h('h2', null, closed ? 'また使うなら' : '違っていたら'), h('p', { class: 'soft' }, 'この画面では直せません。頼む文をコピーして、Claude Code か Copilot に貼ってください。'),
-  h('div', { class: 'asks' }, (closed ? AGAIN : ASKS).map(([name, text]) => h('button', { type: 'button', class: 'small', on: { click: () => copy(text(path, closed?.scope), '頼む文をコピーしました') } }, icon('copy'), name))));
+  h('div', { class: 'asks' }, (closed ? AGAIN : ASKS).map(([name, text]) => h('button', { type: 'button', class: 'small', on: { click: () => copy(text(path), '頼む文をコピーしました') } }, icon('copy'), name))));
 
 /** チャットに貼って、ほかの人に渡す形。GitHub の URL は、この PC の外でも開ける。 */
 export const forTeam = row => [bare(row.title), row.path, github(row.path)].filter(Boolean).join('\n');

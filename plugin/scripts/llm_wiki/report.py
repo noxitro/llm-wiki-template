@@ -6,7 +6,7 @@ from functools import cache, reduce
 from typing import Callable, Iterable
 
 from . import custom, pages, setup
-from .check import (BAD_LIMIT, BAD_STATUS, DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, QUESTION_MAX, RECHECK_MAX, TITLE_MAX, WARN, WHY_MAX, Finding, broad_tags, can_merge, check_page_path, check_text, check_tree, render as render_findings,
+from .check import (BAD_LIMIT, BAD_STATUS, BY_HAND, DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, QUESTION_MAX, RECHECK_MAX, TITLE_MAX, WARN, WHY_MAX, Finding, broad_tags, can_merge, check_page_path, check_text, check_tree, render as render_findings,
                     which_stays)
 from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_QUESTION, X_RECHECK_WHEN, X_SEEN_BY_PERSON, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
                      WikiError, path_of_resource, read_json, resource_of, scope_of, short, some_of, unattended, unmangle, write_json)
@@ -111,27 +111,20 @@ def _show_page(session: Session, tree: Tree, path: str, rivals: Callable[[], dic
     if doc is None:
         return [*head, "frontmatter が壊れている。直すときは、全部の項目と本文を書く", "", fence(short(path), tree.read(path) or "")]
     status, stale_after = pages.state_of(doc, session.config)
-    closed, shut = pages.closed(doc), session.shut.get(scope_of(path))
-    if shut and status != "deprecated":  # 一覧や画面と、同じ呼び名にする
-        closed, stale_after = True, ""
+    closed = pages.closed(doc)
     label = pages.label(status, pages.is_stale(stale_after, session.now), closed)
     written, user = pages.generated_of(doc)
-    own = pages.closed(doc)  # このページだけを「使わない」にした記録が、scope の分より先
-    gone = pages.closed_of(doc) if own else {**shut} if shut else {}
+    gone = pages.closed_of(doc) if closed else {}
     head.append(f"状態: {label}" + (f"({gone['closed_at'][:10] or '日付なし'}、{_person(gone['closed_user'])} が決めた)" if closed else "") + (f"(期限 {stale_after[:10]})" if stale_after else "") + (f" / 書いた人: {_person(user)}({written:%Y-%m-%d})" if written and user else ""))
-    if shut and not own:
-        head.append(f"scope {scope_of(path)} ごと、使わないことにしてある({gone['closed_at'][:10]}、{_person(gone['closed_user'])} が決めた)。検索にも見直しにも出ない。理由は下の closed_why。また使えるようにするのは、人(`wiki_admin.py open-scope`)")
-    elif own:
+    if closed:
         head.append("使わないことにしたページで、検索にも見直しにも出ない。理由は下の closed_why。また使うなら、人に聞いてから、`reopen` の区切りを渡す")
-        if shut:
-            head.append(f"scope {scope_of(path)} も、使わないことにしてある({shut['closed_at'][:10]}、{_person(shut['closed_user'])} が決めた)。`reopen` だけでは、検索に出ない。scope を開けるのは、人(`wiki_admin.py open-scope`)")
     if label in ("下書き", "要再確認") and session.registered and session.user and (session.config["confirm_by"] == "self" or session.user.lower() not in pages.authors_of(doc)):
         head.append("この主張を自分の作業で確かめられたら、wiki-ingest スキルの verify で記録を足せる")
     if when := one_line(text_of(doc.get(X_RECHECK_WHEN))):
         head.append(f"下の recheck_when に当てはまることが、もう起きていれば、要再確認と同じに扱う({len(when)} 文字)")
     if against := rivals().get(path):
         head.append(f"⚠️ 決着していない矛盾: {pointed_out(against)}")
-    question = "" if closed or shut else one_line(text_of(pages.question_of(doc).get("text")))
+    question = "" if closed else one_line(text_of(pages.question_of(doc).get("text")))
     if question:
         _remind(session, path)
     if odd := pages.odd_status(doc):
@@ -163,7 +156,7 @@ STATE_NAMES = {"draft": "下書き", "stable": "確定", "stale": "要再確認"
 def listing(session: Session, scope: str = "", state: str = "", kind: str = "", user: str = "") -> str:
     with session.index() as index:
         nothing = {"status": "unchecked", "stale_after": "", "superseded_by": "", "title": "(題名を読めない)", "type": "?", "user": "", "updated": "", "closed_why": "", "odd": ""}
-        metas = {**index.all(), **{p: pages.as_closed(nothing, session.shut.get(scope_of(p))) for p in index.unreadable()}}
+        metas = {**index.all(), **{p: nothing for p in index.unreadable()}}
     rows: dict[str, list[str]] = {}
     count = 0
     for path, meta in sorted(metas.items()):
@@ -254,7 +247,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
     config, now = session.config, session.now
     recheck = days(config["maintain_recheck_days"])
     with session.index() as index:
-        metas, unreadable = index.all(), [p for p in sorted([*index.unreadable(), *index.others()]) if scope_of(p) not in session.shut]
+        metas, unreadable = index.all(), sorted([*index.unreadable(), *index.others()])
     latest = format_time(now + CLOCK_SKEW)
     for meta in metas.values():  # 時計の進んだ PC が付けた「見た」印で、何年も隠れないように
         meta["seen"] = "" if meta["seen"] > latest else meta["seen"]
@@ -273,7 +266,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
         for path, why, what in rows:
             meta = metas.get(path)
             seen = parse_time(meta["seen"]) if meta else None
-            if path in told or scope_of(path) in session.shut or (meta and meta["status"] == "deprecated") or (skip_seen and seen and now - seen < recheck):
+            if path in told or (meta and meta["status"] == "deprecated") or (skip_seen and seen and now - seen < recheck):
                 continue
             told.add(path)
             if path not in reasons:
@@ -289,11 +282,11 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
         return OWN if config["confirm_by"] == "other" and session.user.lower() in metas[path]["authors"] else otherwise
 
     def fix(path: str, message: str) -> str:
-        if "wiki_admin.py purge" in message:
-            return "人に伝える(消せるのは、wiki-manage スキルの purge)"
+        if BY_HAND in message:
+            return f"人に伝える({BY_HAND})"
         misplaced = check_page_path(path, config)
         if misplaced and path in unreadable:  # 名前のために page も、中身のために move も retire もできない
-            return "根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える(消せるのは、wiki-manage スキルの purge)"
+            return f"根拠を取れることだけを、決まりに合う新しい場所に page で書く。元のファイルは人に伝える({BY_HAND})"
         if message == BAD_LIMIT and path in metas and metas[path]["status"] == "stable":  # 下書きには書けない項目。確かめた記録から決め直す。seen では消えない
             return check(path, "確かめ直して verify").replace(OWN, "書いた本人なので verify はできない。ほかの人が確かめるまで残る(文章が違っていれば page で直す)")
         return "move で、決まりに合う場所へ移す" if message in misplaced else "page で直す"
@@ -330,7 +323,7 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
              # 質問の形の誤りは、人が答えて質問が外れると無くなる。知らない status は、人がいる作業でだけ直せる
              if is_page(p) and not (auto and (f.message.startswith(X_QUESTION) or f.message == BAD_STATUS))), skip_seen=False)
     if findings is None and not auto:  # 根拠を全部読むので、人が頼んだ見直しでだけ見る。自動の見直しでは、点検のエラーとして人に伝わる
-        collect(((p, f"根拠 {short(raw)} に、鍵か個人の情報らしいもの({kinds})がある", "根拠を show で読み、本物かを見る(値は、どこにも書かない)。本物なら、場所だけを人に伝える(消せるのは、wiki-manage スキルの purge。鍵なら、先に使えなくする)。"
+        collect(((p, f"根拠 {short(raw)} に、鍵か個人の情報らしいもの({kinds})がある", "根拠を show で読み、本物かを見る(値は、どこにも書かない)。本物なら、場所だけを人に伝える(鍵なら、すぐ使えなくしてもらう。" + BY_HAND + "。ファイルは残し、値だけを置き換える)。"
                   + ("違えば、何もしない(引用しているページが無いので、seen は付けられない)" if p == raw else "違えば seen"))
                  for p, raw, kinds in _leaks(session, live)), skip_seen=False)
     # 人の答えで決まることは、人が見ていない見直しでは、何度見ても決まらない
@@ -521,14 +514,14 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     config = session.config
     with session.index() as index:
         metas = index.all()
-    allowed, note = session.writable_scopes(), "(このプロジェクトには scope の設定が無い)" if not session.scope else f"(このプロジェクトの scope {session.scope} は、使わないことにしてある)" if session.scope in session.shut else ""
+    allowed, note = session.writable_scopes(), "(このプロジェクトには scope の設定が無い)" if not session.scope else ""
     if name == "maintain":  # 置き場所の間違いを直すために、どの scope へも移せる
-        allowed, note = [s for s in dict.fromkeys([COMMON, *session.open().scopes()]) if s not in session.shut], "(見直しの下書きでは、どの scope にも置ける)"
+        allowed, note = list(dict.fromkeys([COMMON, *session.open().scopes()])), "(見直しの下書きでは、どの scope にも置ける)"
     tags, count, policies = used_tags(metas), sum(1 for m in metas.values() if m["status"] != "deprecated"), "\n".join(session.policies(allowed)).strip()
     counted = {p: m for p, m in metas.items() if m["status"] in ("draft", "stable")}  # 点検・見直しと同じ数え方
     broad = broad_tags(used_tags(counted), counted)
     folders: dict[str, int] = {}
-    for path in (p for p in metas if scope_of(p) not in session.shut):
+    for path in metas:
         folder = short(path).rpartition("/")[0]
         if scope_of(path) in allowed and all(map(SLUG_RE.match, folder.split("/"))):
             folders[folder] = folders.get(folder, 0) + 1

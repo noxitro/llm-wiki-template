@@ -13,7 +13,6 @@ const kind = found => [icon(KINDS[found.kind]?.[0] ?? 'doc'), KINDS[found.kind]?
 export function evidenceBody(found, lines = Infinity) {
   if (!found.there) return h('p', null, '根拠のファイルが見つかりません。リンクが切れています。');
   if (!found.fetched) return h('p', null, '根拠を取り寄せられませんでした。つながるときに、もう一度開いてください。');
-  if (found.purged) return h('p', null, '中身は、頼まれて消してあります。');
   return found.text ? recorded(found.text, lines) : blocks(found.blocks ?? []);
 }
 

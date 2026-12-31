@@ -10,7 +10,7 @@ from typing import Callable, Collection, Iterable, Iterator, NamedTuple
 
 from . import pages
 from .common import (ACTOR_RE, BUNDLE, CLOCK_SKEW, COMMON, CONFIDENCES, EVIDENCE_KINDS, EVIDENCE_TYPE, HIDDEN_RE, INDEX, MAX_LINE, MAX_PAGE_BYTES, NOT_READ, POLICY_DIR, RAW, SLUG_RE, STATUSES, WIKI_CONFIG, WINDOWS_RESERVED,
-                     X, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_RECHECK_WHEN, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
+                     X, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_QUESTION, X_RECHECK_WHEN, X_UNUSED, X_USER, X_VALID_DAYS, is_evidence, name_problem,
                      one_line, parse_time, path_of_resource, scope_of, short, some_of, visible)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, split, strings_of, text_of
 
@@ -22,6 +22,8 @@ WHY_MAX, QUESTION_MAX = 200, 300
 BROAD_FROM, BROAD_SHARE = 100, 0.15
 AS_CODE = "コードや記号のことなら、バッククォート(`)で囲む"
 IN_FUTURE = "未来の日時"
+# AI には消せないもの
+BY_HAND = "リポジトリに書ける人が、git で消す"
 BAD_STATUS = f"status は {' / '.join(STATUSES)} のどれか"
 BAD_LIMIT = "stale_after を日時として読めない"
 BAD_SOURCE = "sources の resource は `/raw/<年>/<月>/<日>/<名前>.md` の形で書く"
@@ -411,7 +413,7 @@ def _check_page(where: str, path: str, text: str, exists: Callable[[str], bool],
         return out + [f._replace(level=WARN) for f in _check_links(where, path, doc.body, exists)]
     if status == "deprecated":
         if published:  # 決まりに合う場所へ移した後に、元の場所に残る案内
-            out = [f._replace(level=WARN, message=f"{f.message}。移した後の案内で、要らなければ、管理者が wiki_admin.py purge で消す") if f.message in misplaced else f for f in out]
+            out = [f._replace(level=WARN, message=f"{f.message}。移した後の案内で、要らなければ、{BY_HAND}") if f.message in misplaced else f for f in out]
         out += _check_links(where, path, doc.body, exists)
         return out
 
@@ -619,8 +621,6 @@ def check_evidence(path: str, text: str, config: dict, now: datetime, published:
         out.append(Finding(ERROR, where, "根拠に title が無い"))
     if len(doc.body) > config["max_evidence_chars"] + 100:
         out.append(Finding(ERROR, where, f"根拠が長すぎる({len(doc.body)} 文字。{config['max_evidence_chars']} 文字まで)。要る行だけを抜き出すか、2 件に分ける"))
-    if doc.get(X_PURGED) is True:
-        return out
     kind = text_of(doc.get(X_KIND))
     if kind not in EVIDENCE_KINDS:
         out.append(Finding(ERROR, where, f"根拠の kind は {' / '.join(EVIDENCE_KINDS)} のどれか"))
@@ -652,9 +652,6 @@ def check_index(text: str | None) -> list[Finding]:
     out = []
     if not text_of(doc.get("okf_version")):
         out.append(Finding(WARN, where, "okf_version が無い"))
-    marked, closed = [line for line in doc.body.split("\n") if pages.SHUT in line], pages.closed_scopes(doc.body)
-    if len(marked) != len(closed):  # 手で直すと、閉じたつもりで閉じていないことがある
-        out.append(Finding(WARN, where, f"scope の「使わない」の印を読めない行がある(common には付けられない)。付け直すには、wiki_admin.py の close-scope を使う: {one_line(marked[0])[:80]}"))
     return out
 
 
@@ -686,7 +683,6 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
     index = f"{BUNDLE}/{INDEX}"
     text = tree.read(index) if index in tree else None
     out = [Finding(WARN, index, NOT_READ)] if text is None and index in tree else check_index(text)
-    shut = pages.closed_scopes(text or "")
     page_paths = tree.pages()
     texts = tree.read_many(page_paths)
     docs: dict[str, Doc] = {}
@@ -703,13 +699,13 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
     for path in tree.paths():
         same = lowered.setdefault(path.lower(), path)
         if same != path:
-            out.append(Finding(ERROR, short(path), f"大文字と小文字だけが違う {short(same)} がある(Windows で両方を置けない)。管理者が、要らない方を wiki_admin.py purge で消す"))
+            out.append(Finding(ERROR, short(path), f"大文字と小文字だけが違う {short(same)} がある(Windows で両方を置けない)。要らない方は、{BY_HAND}"))
         parts = path.split("/")
         broken = [p for p in parts if re.search(r'[<>:"\\|?*\x00-\x1f]|[ .]$', p) or p.split(".")[0].lower() in WINDOWS_RESERVED]
         if not path.isprintable():
-            out.append(Finding(ERROR, visible(path), "名前に、表示できない文字がある。管理者が wiki_admin.py purge で消す"))
+            out.append(Finding(ERROR, visible(path), f"名前に、表示できない文字がある。{BY_HAND}"))
         elif broken:
-            out.append(Finding(ERROR, path, "Windows で作れない名前のファイルがある。管理者が wiki_admin.py purge で消す"))
+            out.append(Finding(ERROR, path, f"Windows で作れない名前のファイルがある。{BY_HAND}"))
         elif path == WIKI_CONFIG or parts[0] == POLICY_DIR and len(parts) > 1:
             out.append(Finding(WARN, path, "ここにあっても使っていない。この wiki だけの決まりは、`rules` ブランチに置く(管理者が、設定の画面か wiki_admin.py の wiki-config と wiki-rules で書く)"))
         elif path != "README.md" and parts[0] not in (BUNDLE, ".github"):
@@ -727,7 +723,7 @@ def check_tree(tree, config: dict, now: datetime, with_evidence: bool = False, p
     tags: dict[str, dict[str, int]] = {}
     repeated: dict[str, int] = {}
     asked: list[str] = []
-    live = {path: doc for path, doc in docs.items() if text_of(doc.get("type")) and text_of(doc.get("status")) != "deprecated" and scope_of(path) not in shut}
+    live = {path: doc for path, doc in docs.items() if text_of(doc.get("type")) and text_of(doc.get("status")) != "deprecated"}
     for path, doc in live.items():
         if pages.question_of(doc):
             asked.append(path)
@@ -780,10 +776,8 @@ def render(findings: list[Finding]) -> str:
     return "\n".join([*lines, *([""] if lines else []), f"エラー {counts[ERROR]} 件 / 警告 {counts[WARN]} 件"])
 
 
-def scope_problem(path: str, scopes: list[str], shut: Iterable[str] = ()) -> str | None:
+def scope_problem(path: str, scopes: list[str]) -> str | None:
     scope = scope_of(path)
-    if scope in shut:
-        return f"scope「{scope}」は「使わない」にしてあるので、新しいページを置けない(人が `open-scope` で、また使えるようにするまで)"
     if scope in scopes:
         return None
     return f"scope のフォルダ「{scope}」が無い(今あるのは {', '.join(scopes) or 'なし'})。増やせるのは、人が設定の画面か add-scope で足したときだけ"

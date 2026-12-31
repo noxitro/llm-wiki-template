@@ -20,7 +20,7 @@ export type WikiRules = { confirm_by: string; min_verifications: number; policie
 /** main の履歴が書き直されて止まっているとき、合わせると無くなるもの。lost は、比べられなければ null。 */
 export type WikiRewritten = { mark: string; empty: boolean; lost: number | null; gone: string[]; gone_count: number; changed: string[]; changed_count: number; waiting: number }
 /** 1 つの wiki の様子。rules は、まだ始めていないか、読めなければ null。public は、だれにでも読めるときの注意(ふだんは空)。 */
-export type WikiState = { wiki: string; started: boolean; scopes: string[]; shut: string[]; rules: WikiRules | null; waiting: boolean; problem: string; rewritten: WikiRewritten | null; public: string; unread?: boolean }
+export type WikiState = { wiki: string; started: boolean; scopes: string[]; rules: WikiRules | null; waiting: boolean; problem: string; rewritten: WikiRewritten | null; public: string; unread?: boolean }
 /** プロジェクトの設定と、書くと変わるファイル。exposed は、公開のプロジェクトに非公開の wiki の場所を書くときの注意。 */
 export type WikiProject = { folder: string; exists: boolean; problem: string; notes: string[]; changed: string[]; exposed: string; foreign: boolean; was?: string; wiki: string; scope: string; write: string }
 /** 変えたい所だけ。 */

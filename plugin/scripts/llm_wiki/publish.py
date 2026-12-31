@@ -35,21 +35,13 @@ UNREVIEWED = "Wiki-Unreviewed"
 # show が出す番号。公開済みの文章なら git の番号だけ、未公開の書き込みが重なっていれば `u<番号>+<重なっている変更>…`
 _CHANGE_ID = r"[0-9]{14}-[0-9a-z]{8,12}"
 _BASE_RE = re.compile(r"^(u?)([0-9a-f]{40}(?:[0-9a-f]{24})?)((?:\+" + _CHANGE_ID + ")*)$")
-EMPTY = "wiki がまだ空。先に、人が wiki-manage スキルで最初の中身を作る"
+EMPTY = "wiki がまだ空。先に、人が設定の画面(`/wiki-settings`)で最初の中身を作る"
 NOT_FETCHED = "この PC には、wiki の中身をまだ取り込めていない(空なのかどうかは分からない)。つながるときに、もう一度動かす"
 
 
 def not_started(tree: Tree) -> bool:
     """最初の中身が、まだ入っていない。GitHub の画面で README だけを付けて作った所も。"""
     return HOME_PAGE not in tree and not tree.pages()
-
-
-def _removes(change: dict) -> bool:
-    """ファイルを消す操作か。ためてある分があっても、先に、これだけを出す。
-
-    後に当てると、下見で見せていないページまで消える。一緒に出すと、消せなかったときに、ほかの分を「消すページが無い」という理由で下書きに戻してしまう。
-    """
-    return any(op["op"] == "purge" for op in change["ops"])
 
 
 class Outbox:
@@ -77,12 +69,7 @@ class Outbox:
         return self.dir / f"{change['id']}.json"
 
     def save(self, change: dict) -> None:
-        """ロックの中で呼ぶ。順番は番号で持つ(時計は、戻ることも、同じ秒に重なることもある)。
-
-        消す操作は残さない。後で自動で出すと、その間にほかの人が同じ名前で書いたページまで消すことがある。出せなければ、もう一度頼んでもらう。
-        """
-        if _removes(change):
-            return
+        """ロックの中で呼ぶ。順番は番号で持つ(時計は、戻ることも、同じ秒に重なることもある)。"""
         if not change.get("seq"):
             change["seq"] = max((c.get("seq") or 0 for c in self.load()), default=0) + 1
         write_json(self._file(change), change)
@@ -110,28 +97,20 @@ def forget_draft(repo: Repo, change: dict) -> None:
             remove_file(draft_file(repo, change["draft"]["id"]))
 
 
-def give_back(repo: Repo, change: dict, state: str, reason: str, owed: bool = False, without: Iterable[str] = ()) -> None:
+def give_back(repo: Repo, change: dict, state: str, reason: str, owed: bool = False) -> None:
     """出せなかった書き込みを、直して渡し直せるように、下書きに戻す。
 
-    owed は、頼まれて取り下げた文章。直しを渡されるまで、どこへも進めない(save.receive)。without は、消すページ。その区切りは戻さず、残りも、
-    消したい中身が写っているかもしれないので、返事に出し終えるまで(unseen)、直しを受け取らない。
+    owed は、頼まれて取り下げた文章。直しを渡されるまで、どこへも進めない(save.receive)。
     """
     draft = change.get("draft")
     if draft:
-        draft = {**draft, "sections": [s for s in draft["sections"] if s["kind"] == "evidence" or s["name"] not in without]}
         # 戻した後に、中身はそのままで番号だけを替えると、その間に入った相手の直しを消すことになる
         clashed = {s["name"]: s["head"].get("base", "") for s in draft["sections"] if s["kind"] == "page"}
         # updated が 0 なら、次に探すか書いた人に、すぐ知らせる
         with drafts_lock(repo):
             # 審査に戻すなら、前の審査は使わない(同じ中身に見えても、次の審査を 1 回と数え、max_reviews で必ず止まるように)
-            write_json(draft_file(repo, draft["id"]), {**draft, **({"review": {}} if owed or state == "review" else {}), **({"owed": True} if owed else {}), **({"unseen": True} if without else {}),
+            write_json(draft_file(repo, draft["id"]), {**draft, **({"review": {}} if owed or state == "review" else {}), **({"owed": True} if owed else {}),
                                                        "tries": 0, "state": state, "reason": one_line(reason), "clashed": clashed, "updated": 0})
-
-
-def splits(change: dict, gone: Iterable[str]) -> bool:
-    """消すページ(gone)の区切りを外して、残りを下書きに戻せるか。まとめるか移す分があれば、消したい中身が、ほかのページにも入っているので、分けられない。"""
-    sections = [s for s in (change.get("draft") or {}).get("sections", []) if s["kind"] != "evidence"]
-    return not any(s["kind"] in ("move", "retire") for s in sections) and any(s["name"] not in gone for s in sections)
 
 
 def paths_of(change: dict) -> list[str]:
@@ -161,8 +140,8 @@ def remember_lost(repo: Repo, change: dict) -> None:
 
 
 def _name(op: dict) -> str:
-    """見せるときの、操作の相手の名前。消すファイルの名前は、UTF-8 でないことがある。"""
-    return f"scope {op['name']}" if op["op"] in ("shut", "unshut", "scope") else visible(short(op["path"]))
+    """見せるときの、操作の相手の名前。"""
+    return f"scope {op['name']}" if op["op"] == "scope" else visible(short(op["path"]))
 
 
 def names_of(change: dict) -> str:
@@ -320,12 +299,12 @@ VERBS = {
     "new": "新しく書く", "page": "直す", "links": "リンクを直す", "tags": "タグや日数を直す", "status": "状態を決め直す", "restore": "状態を決め直して、確定にする", "term": "期限を決め直す", "tidy": "書き方をそろえる",
     "verify": "確かめる", "settle": "確かめて、確定にする", "move": "移す", "retire": "まとめる", "close": "使わないことにする", "reopen": "また使う", "leave": "根拠だけを残す",
     "seen": "見直す", "spared": "使わない根拠の印を外す", "question": "人に聞くことを残す", "answered": "答えの済んだ質問を外す",
-    "shut": "閉じる", "unshut": "開ける", "scope": "足す", "init": "始める", "purge": "消す",
+    "scope": "足す", "init": "始める",
 }
-# 題名を書かないもの。消すものの題名は、履歴に写さない
-UNTITLED = ("shut", "unshut", "scope", "init", "purge")
+# 相手がページでないので、題名を書かないもの
+UNTITLED = ("scope", "init")
 # 呼び名に添える 1 行(何のことか・なぜか)が、操作のどの項目にあるか。ここに無いものには添えない(審査を通していない `why` が付いていることがある)
-_TOLD = {"page": "why", "close": "why", "shut": "why", "scope": "description", "question": "text", "answered": "text"}
+_TOLD = {"page": "why", "close": "why", "scope": "description", "question": "text", "answered": "text"}
 # コミットの文にあると、読んだ側が動く書き方と、動かなくするための空白の入れ方
 _ACTS = (
     (re.compile(r"\[(skip[ _-][\w-]+|[\w-]+[ _-]skip|no[ _-]ci)\]", re.ASCII | re.IGNORECASE), r"[ \1 ]"),  # GitHub や GitLab が、ワークフローを動かさない
@@ -488,7 +467,7 @@ def publish(repo: Repo, config: dict, now: datetime, own: dict | None = None, he
         problem = repo.sync()
         queue = [c for c in outbox.load() if held or not c.get("held")]
         if own:
-            queue.insert(0 if _removes(own) else len(queue), own)
+            queue.append(own)
         result.synced = not problem
         if problem:
             result.pending = problem
@@ -538,7 +517,6 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
             break
         tree, made, moved = Tree(repo, tip), [], False
         try:
-            tree.read_all([HOME_PAGE], "使わないことにした scope を確かめられない。")  # 読めないまま当てると、閉じていないものとみなして書いてしまう
             config = custom.config_in(custom.read(repo), config)  # 取り込むたびに、決まりも新しくなっていることがある
         except Unreadable as e:
             result.pending = str(e)
@@ -548,7 +526,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
             if not batch:
                 result.pending = NOT_FETCHED if tip is None and repo.unsure() else EMPTY
                 break
-        if one_by_one or _removes(batch[0]):
+        if one_by_one:
             batch = batch[:1]
         for change in batch:
             answering = change is own or bool(held and change.get("held"))
@@ -649,15 +627,6 @@ class Stop(NamedTuple):
     then: str = ""  # つながらないので、まだ取り下げられないとき
     missed: str = ""  # もう公開されていたとき
     back: str = ""  # 下書きに戻した後に、すること
-    again: str = ""  # どちらでも、最後にすること
-    without: tuple[str, ...] = ()  # 下書きに戻さないページ(消すもの)
-
-    def onto(self, old: dict | None) -> dict:
-        """前に頼まれた分(old)に重ねる。消すために取り下げた分は、後から直しを渡されても、消すページを戻さず、消し終えたかを確かめることも伝える。"""
-        old = old or {}
-        again = [old.get("again", ""), "" if self.again in old.get("again", "") else self.again]
-        return {**self._asdict(), **({"reason": old["reason"], "back": old["back"]} if again[0] and not self.again else {}),
-                "again": "。".join(filter(None, again)), "missed": self.missed or old.get("missed", ""), "without": sorted({*self.without, *old.get("without", [])})}
 
 
 CHANGED = Stop("公開する前に、直しか `--later` を渡された", "届いていなければ下書きに戻すので、いま渡したものは、つながるようになってから、もう一度渡す",
@@ -665,12 +634,9 @@ CHANGED = Stop("公開する前に、直しか `--later` を渡された", "届�
 CANCELED = Stop("公開する前に取り消した", "届いていなければ、そこで取り消す", "取り消せていない")
 
 
-class Doubtful(WikiError):
-    """届いたかが分からず、つながらないので、取り下げられなかった(もう出さない印は付けた)。"""
-
-    def __init__(self, then: str, problem: str) -> None:
-        super().__init__(f"前に出そうとした書き込みなので、もう届いているかもしれない。{STOPPED}。{then}: {problem}", state="errors")
-        self.problem = problem
+def _doubtful(then: str, problem: str) -> str:
+    """届いたかが分からず、つながらないので、取り下げられなかった(もう出さない印は付けた)ときの返事。"""
+    return f"前に出そうとした書き込みなので、もう届いているかもしれない。{STOPPED}。{then}: {problem}"
 
 
 def canceled(change: dict) -> bool:
@@ -681,7 +647,7 @@ def canceled(change: dict) -> bool:
 def _drop(repo: Repo, change: dict) -> None:
     """もう出さない書き込みを、下書きに戻すか、消す。"""
     if change["stop"]["keep"]:
-        give_back(repo, change, "errors", change["stop"]["reason"], owed=True, without=change["stop"]["without"])
+        give_back(repo, change, "errors", change["stop"]["reason"], owed=True)
     else:
         forget_draft(repo, change)
 
@@ -691,12 +657,12 @@ def _halted(repo: Repo, change: dict, arrived: bool) -> list[str]:
     if not (stop := change.get("stop")):
         return []
     if arrived:
-        end = "。".join(filter(None, ("もう公開されていた", stop["missed"])))
+        end = f"もう公開されていた。{stop['missed']}"
     elif stop["keep"]:
         end = f"届いていなかったので、公開せずに下書きに戻した({stop['reason']})。wiki-ingest スキルで `save --id {change['draft']['id']}` を使い、{stop['back']}"
     else:
         end = f"届いていなかったので、公開せずに取り消した。{left_on_pc(repo)}"
-    return ["。".join(filter(None, (f"届いたかが分からなかった書き込み({names_of(change)})は、{end}", stop["again"])))]
+    return [f"届いたかが分からなかった書き込み({names_of(change)})は、{end}"]
 
 
 def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, stop: Stop, problem: str | None = None) -> list[dict] | None:
@@ -711,28 +677,20 @@ def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, 
         change = next((c for c in outbox.load() if c["id"] == change["id"]), None)
         if change is None:
             return None
-        asked = change.get("stop") or {"reason": "", "again": ""}  # 前に頼まれた分
         refused = keep and canceled(change)  # 取り消したものを、後から渡された直しで、下書きに戻さない
         if not refused:
-            change["stop"] = {**stop.onto(change.get("stop")), "keep": keep and bool(change.get("draft"))}
-
-        def check_later(why: str = "") -> None:
-            """前に頼まれた、最後にすること(消し終えたかの確かめ)と、下書きに戻したわけ(why)は、いま頼んだ人への返事には出ないので、残す。"""
-            if asked["again"] not in stop.again:
-                news.keep(repo, [f"{names_of(change)}: {'。'.join(filter(None, (why, asked['again'])))}"])
+            change["stop"] = {**stop._asdict(), "keep": keep and bool(change.get("draft"))}
 
         if change.get("tried"):
             problem = repo.sync() if problem is None else problem
             if problem:  # 届いていたかは、次につながったときに確かめる(_push_all)。それまでに、直す前の文章や、取り消した答えを出さない
                 outbox.save({**change, "held": False})  # もう出さないので、頼まれるまで待つ分にも入れない
-                raise Doubtful("取り消しを頼まれているので、いま渡したものは受け取らない。書くなら、`--id` を付けずに、全部を新しく渡す" if refused else stop.then, problem)
+                raise WikiError(_doubtful("取り消しを頼まれているので、いま渡したものは受け取らない。書くなら、`--id` を付けずに、全部を新しく渡す" if refused else stop.then, problem), state="errors")
             if (before := _already_in(repo, [change]).get(change["id"])) is not None:  # 返事が届かなかったか、出した直後に落ちて、片付けだけが残っていた
                 # 取り下げられなかったことは、いま頼んだ人への返事で伝わる。何が変わったかだけを残す
-                check_later()
                 _settle(repo, outbox, {**change, "stop": None}, _arrived(repo, before, change, config, now, repo.state().get("lost") or {}))
                 refresh_view(repo, config, now)
                 return None
-        check_later(asked["reason"] if change["stop"]["keep"] else "")
         _drop(repo, change)
         remember_lost(repo, change)
         outbox.remove(change)
@@ -901,7 +859,7 @@ def published_as(repo: Repo, number: str) -> str:
 def _resting(repo: Repo) -> bool:
     """少し前に出せなかったので、休んでいる。
 
-    時計が大きく戻った PC で、いつまでも待ち続けない。合わせ直されて少し戻っただけなら、休んだままにする(purge の下見の後に、消したい書き込みを出さない)。
+    時計が大きく戻った PC で、いつまでも待ち続けない。合わせ直されて少し戻っただけなら、休んだままにする。
     """
     return 0 < float(repo.state().get("retry_after") or 0) - time.time() <= RETRY_SECONDS * 2
 
@@ -940,7 +898,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
         with repo.lock(timeout=30 if repo.torn() else 3):  # 写しが壊れていれば、別のセッションが作り直すのを待つ
             if offline(repo):  # 待つ間に、別のセッションが、つながらないのを確かめた
                 return rest
-            if waiting and not _resting(repo):  # ロックを待つ間に、purge の下見が、出すのを止めていることがある
+            if waiting and not _resting(repo):  # ロックを待つ間に、別のセッションが、出せないのを確かめていることがある
                 result = publish(repo, config if latest else {**config, "push_attempts": min(config["push_attempts"], QUICK_ATTEMPTS)}, now)
                 notes += result.troubles()
                 problem = "" if result.synced else result.pending
