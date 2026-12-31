@@ -269,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         emit("\n".join([f"state: {e.state}", "", str(e), *(["", "人に頼まれた作業でなければ、何も言わずに元の作業を続ける"] if e.state == "git_error" else [])]),
              notes=session.notes if session else [])
         # 設定が無い・直して渡し直す・もう済んでいる、は失敗ではない
-        return 0 if not getattr(args, "clicked", False) and e.state in ("not_set_up", "errors", "conflict", "stopped", "rewritten", "outdated", "busy", "published", "pending", "queued", "off") else 1
+        return 0 if not getattr(args, "clicked", False) and e.state in ("not_set_up", "errors", "conflict", "stopped", "rewritten", "busy", "published", "pending", "queued", "off") else 1
 
 
 if __name__ == "__main__":

@@ -388,7 +388,7 @@ class OwnTest(MessageCase):
             with self.subTest(text=text):
                 outcome, op = Outcome(), {"op": "seen", "path": "wiki/common/one.md"}
                 outcome.did = [{**op, "did": "seen"}]
-                told = message({"id": "1", "by": BY, "ops": [op]}, outcome, Pages({op["path"]: text}))
+                told = message({"id": "1", "by": BY, "plugin": "", "ops": [op]}, outcome, Pages({op["path"]: text}))
                 self.assertEqual(told.split("\n\nWiki-Change: ")[0], "wiki: 見直す「common/one」\n\n- 見直す: common/one")
 
 
@@ -454,7 +454,7 @@ class MissedTest(unittest.TestCase):
             with self.subTest(given=given, more=more):
                 outcome = Outcome()
                 outcome.did, outcome.dropped = [{"op": "page", "did": "tags", "path": "wiki/common/one.md"}], [{**given, "path": "wiki/common/two.md"}]
-                told = message({"id": "1", "by": BY, "ops": [], **more}, outcome, Pages()).split("\n\nWiki-Change: ")[0]
+                told = message({"id": "1", "by": BY, "plugin": "", "ops": [], **more}, outcome, Pages()).split("\n\nWiki-Change: ")[0]
                 self.assertEqual(told.split("\n\n")[2:], [f"今のページに合わず、入れなかった操作: {expected} common/two"] if expected else [])
 
 

@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Iterable
 
 from . import custom, news, pages, setup
-from .common import COMMON, FORMAT, HOME_PAGE, NOT_READ, WikiError, load_config, now, some_of
-from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, offline, read_view, refresh, release, wiki_format
+from .common import COMMON, HOME_PAGE, NOT_READ, WikiError, load_config, now, some_of
+from .publish import EMPTY, NOT_FETCHED, not_started, offline, read_view, refresh, release
 from .repo import HALTED, Repo, Tree, Unreadable, is_page, wiki_key
 from .search import Index
 
@@ -141,8 +141,6 @@ class Session:
         missing = self._missing()
         if missing:
             lines.append(f"注意: {NOT_FETCHED}" if missing == NOT_FETCHED else "注意: wiki がまだ空。使い始めるときは、人が wiki-manage スキルで最初の中身を作る")
-        if self._outdated():
-            lines.append(f"注意: {OUTDATED}")
         return "\n".join(lines)
 
     def unread(self) -> list[str]:
@@ -155,13 +153,6 @@ class Session:
         if self.hidden_pages:
             lines.append(f"注意: まだ公開していない書き込みを、今のページに重ねられない({NOT_READ})。次のページは、その書き込みの前の形か、無いように見える: {some_of(self.hidden_pages)}。つながるときに、もう一度行う")
         return lines
-
-    def _outdated(self) -> bool:
-        """ページの形が、この版より新しいか。確かめられないだけなら止めない(公開の直前に、もう一度確かめる)。"""
-        try:
-            return wiki_format(self.open()) > FORMAT
-        except Unreadable:
-            return False
 
     def _missing(self) -> str:
         """まだ使い始めていなければ(手元に、出していない書き込みが残っていても)、その知らせ。読めなかっただけかもしれないときは、空だと言わない。"""
@@ -190,8 +181,6 @@ class Session:
             raise WikiError(HALTED, state="rewritten")
         if missing:
             raise WikiError(missing, state="git_error" if missing == NOT_FETCHED else "not_set_up")
-        if self._outdated():
-            raise WikiError(OUTDATED, state="outdated")
         if self.unsure:
             raise WikiError(self.unsure, state="git_error")
 
