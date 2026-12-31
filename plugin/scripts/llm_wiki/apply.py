@@ -15,7 +15,7 @@ from typing import Iterable
 
 from . import pages
 from .check import QUESTION_MAX, Refusal, merge_problem
-from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, FORMAT, HIDDEN_RE, HOME_PAGE, INDEX, X, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FORMAT, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_READ,
+from .common import (BUNDLE, CLOCK_SKEW, EVIDENCE_TYPE, HIDDEN_RE, HOME_PAGE, INDEX, X, X_AUTO, X_CLOSED, X_CONFIDENCE, X_CREATED, X_EVIDENCE, X_FROM, X_KEYWORDS, X_KIND, X_PURGED, X_QUESTION, X_READ,
                      X_RECHECK_WHEN, X_SEEN, X_SEEN_BY_PERSON, X_SESSION, X_UNUSED, X_USER, X_VALID_DAYS, X_WITH, format_time, is_evidence, one_line, parse_time, resource_of, scope_of, short)
 from .frontmatter import Doc, YamlError, dicts_of, list_of, strings_of, text_of
 from .repo import Tree, Unreadable, run_git
@@ -207,17 +207,17 @@ class Applier:
     # -- 人への質問
 
     def _answered(self, op: dict, doc: Doc) -> bool:
-        """人への質問に、答えが出たとみなすか。読んだ時に付いていたのと同じ質問で、人がいる作業が渡した直しのときだけ。分からなければ、答えは出ていない。"""
+        """人への質問に、答えが出たとみなすか。読んだ時に付いていたのと同じ質問で、人がいる作業が渡した直しのときだけ。"""
         there = pages.question_of(doc)
-        return bool(there and op.get("attended") and not self.change.get("unattended") and there == op.get("question"))
+        return bool(there and op["attended"] and not self.change.get("unattended") and there == op["question"])
 
     def _replies(self, path: str, doc: Doc) -> list[dict]:
         """同じ変更で、path(まとめる先)に人の答えとして渡した、文章の直しと `seen`。`seen` は後で当たるので、当たらないものは数えない。"""
         def fits(op: dict) -> bool:
             if op["op"] == "page":
                 return path in self.outcome.rewritten
-            return op["path"] not in self.give_up and not any(i in self.lost for i in op.get("needs") or []) and op.get("read") in (None, self.before.get(op["path"]) or text_mark(doc))
-        return [op for op in self.change["ops"] if op["op"] in ("page", "seen") and op.get("attended") and self._live(op["path"]) == path and fits(op)]
+            return op["path"] not in self.give_up and not any(i in self.lost for i in op.get("needs") or []) and op["read"] == (self.before.get(op["path"]) or text_mark(doc))
+        return [op for op in self.change["ops"] if op["op"] in ("page", "seen") and op["attended"] and self._live(op["path"]) == path and fits(op)]
 
     def _tell_asked(self) -> None:
         """直した後も質問が残っているページを、返事に出す。"""
@@ -580,7 +580,7 @@ class Applier:
             if not alone and path not in self.outcome.rewritten:
                 doc.set(X_SEEN_BY_PERSON, format_time(self.now))
             doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
-        elif not op.get("question"):
+        elif not op["question"]:
             self.outcome.notes.append(f"{short(path)}: 質問は付いていない。ふだんの作業の seen は、答えの済んだ質問を外すだけ(見直した印は、見直しの作業で付ける)")
         if answered := self._answered(op, doc):
             doc.set(X_QUESTION, None)
@@ -653,7 +653,6 @@ class Applier:
             doc.body = doc.body.rstrip("\n") + f"\n* [{name}]({name}/) - {op['description']}\n"
         self.tree.write(index, doc.render())
         self.outcome.touched += [op["path"], index]
-        self._renumber()
 
     def _shut(self, op: dict) -> None:
         """scope を閉じる(why が空なら、開け直す)。wiki/index.md の行に印を付けるだけで、ページは書き換えない。"""
@@ -667,19 +666,8 @@ class Applier:
         doc.body = pages.mark_scope(doc.body, name, {"closed_at": format_time(self.saved_at), "closed_user": self.change["user"], "closed_why": why} if why else None)
         self.tree.write(HOME_PAGE, doc.render())
         self.outcome.touched.append(HOME_PAGE)
-        self._renumber()
 
     _unshut = _shut
-
-    def _renumber(self) -> None:
-        """管理の操作のついでに、ページの形の番号を今の版に上げる(古い版が、今の決まりを知らずに書かないように)。"""
-        index = f"{BUNDLE}/{INDEX}"
-        doc = load(self.tree, index)
-        if doc is not None and isinstance(doc.get(X_FORMAT), int) and doc.get(X_FORMAT) < FORMAT:
-            doc.set(X_FORMAT, FORMAT)
-            self.tree.write(index, doc.render())
-            self.outcome.touched.append(index)
-            self.outcome.notes.append(f"ページの形の番号を {FORMAT} に上げた。古い版のプラグインからは、更新するまで書けなくなる(読むのは続けられる)")
 
     def _init(self, op: dict) -> None:
         for path, text in op["files"].items():
@@ -744,7 +732,7 @@ def text_mark(doc: Doc) -> str:
     日時で比べると、自分のまだ公開していない書き込みの上に重ねた操作が、当て直すたびに「変わった」とみなされる。
     """
     title = text_of(doc.get("title"))
-    parts = [*(text_of(doc.get(key)) for key in TEXT_FIELDS.values() if key != X_RECHECK_WHEN or doc.get(key)), pages.clean_text(doc.body, title)]
+    parts = [*(text_of(doc.get(key)) for key in TEXT_FIELDS.values()), pages.clean_text(doc.body, title)]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8", "replace")).hexdigest()[:16]
 
 

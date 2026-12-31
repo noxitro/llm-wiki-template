@@ -454,22 +454,22 @@ class SendTest(WriteCase):
         for text in ('"alice"', "bob の説明。"):
             self.assertIn(text, self.world.read("common/build/foo"))
 
-    def test_the_format_that_was_not_read(self) -> None:
-        """形の番号を読めないまま、古い版のプラグインから、新しい形の wiki に書かない。"""
-        reply = self.b.save(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+    def test_a_closed_scope_that_was_not_read(self) -> None:
+        """閉じた scope を読めないまま、閉じていないものとみなして、新しいページを公開しない。"""
+        reply = self.b.save(evidence("two"), page("render/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
         token = self.b.review(reply)
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").replace("x-llm-wiki-format: 2", "x-llm-wiki-format: 99")})
+        self.assertIn("公開した", self.a.admin("close-scope", "render", "--why", "もう作っていない", "--yes"))
         with self.world.out_of_reach("wiki/index.md"):
-            self.assertIn(f"ページの形の番号を確かめられない。index の{LOST}", self.assertState(self.b.approve(reply, token), "pending"))
+            self.assertIn(f"使わないことにした scope を確かめられない。index の{LOST}", self.assertState(self.b.approve(reply, token), "pending"))
             self.assertIn("common/build/foo", self.b.wiki("search", "LNK2019"))
-        self.b.repo.update_state(retry_after=0)
-        self.b.wiki("search", "x")
         self.assertEqual(len(self.b.outbox()), 1)
-        self.assertNotIn("wiki/common/two.md", self.world.files())
-        self.assertState(self.b.save(evidence(), page("common/zoo", title="起動で落ちる", keywords="boot")), "outdated")
+        self.b.repo.update_state(retry_after=0)
+        self.assertIn("「使わない」にした scope", self.b.wiki("search", "x"))
+        self.assertEqual(self.b.outbox(), [])
+        self.assertNotIn("wiki/render/two.md", self.world.files())
 
-    def test_the_format_is_not_needed_to_begin(self) -> None:
-        """形の番号を読めないだけなら、決まりを出し、下書きを受け取り、審査まで進む。確かめるのは、公開の直前。"""
+    def test_the_closed_scopes_are_not_needed_to_begin(self) -> None:
+        """閉じた scope を読めないだけなら、決まりを出し、下書きを受け取り、審査まで進む。確かめるのは、公開の直前。"""
         self.b.wiki("search", "x")
         self.world.seed({"wiki/index.md": self.world.read("wiki/index.md") + "\n"})
         with self.world.silent("wiki/index.md"):
@@ -547,7 +547,7 @@ class WaitingTest(WaitingCase):
             self.assertState(self.b.save(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]")), "review")
 
     def test_the_record_belongs_to_one_view(self) -> None:
-        """重ねられなかったという記録は、その時の読む位置のもの。別の版か別のセッションが重ね直したら、使わない。"""
+        """重ねられなかったという記録は、その時の読む位置のもの。別のセッションが重ね直したら、使わない。"""
         foo, stem = "common/build/foo", self.world.doc("common/build/foo").get("sources")[0]["id"]
         self.pending(evidence("two"), page(base=self.b.base(foo), description="bob の説明。", body=None), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
         self.a.write(page(base=self.a.base(foo), body=f"**要点**: alice の文。[^{stem}]"))
@@ -559,12 +559,12 @@ class WaitingTest(WaitingCase):
             with self.b.repo.lock():
                 refresh_view(self.b.repo, self.config, self.now)
             self.assertEqual(self.b.repo.state()["hidden"][1], {})
-            self.b.repo.update_state(hidden=before)  # 1.2.0 までは、この記録を書き直さない
+            self.b.repo.update_state(hidden=before)  # 読む位置を替えてから、この記録を書くまでの間
         self.assertNotIn("重ねられない", self.b.wiki("show", foo))
         self.assertState(self.b.save(page(base=self.b.base(foo), description="二つ目の説明。", body=None)), "review")
 
     def test_the_record_ends_with_the_writing(self) -> None:
-        """この記録を知らない版(1.2.0 まで)が、書き込みを取り消しても、もう無い書き込みのことで止め続けない。"""
+        """書き込みを取り消してから、重ね直すまでの間に読んでも、もう無い書き込みのことで止め続けない。"""
         foo, stem = "common/build/foo", self.world.doc("common/build/foo").get("sources")[0]["id"]
         self.pending(page(base=self.b.base(foo), description="bob の説明。", body=None))
         self.a.write(page(base=self.a.base(foo), body=f"**要点**: alice の文。[^{stem}]"))

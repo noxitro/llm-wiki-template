@@ -20,7 +20,7 @@ const dark = () => chosen('theme') ? chosen('theme') === 'dark' : matchMedia('(p
 /** 操作。[絵, 名前, 行き先か働き, ほかの呼び名]。ほかの道具で覚えた名前でも探せる。 */
 const acts = () => [
   ['home', '入口を開く', to(), 'ホーム home'],
-  ['map', 'グラフを開く', to('map'), 'グラフビュー つながり 案内図 graph view map 地図'],
+  ['map', 'グラフを開く', to('map'), 'グラフビュー つながり graph view map 地図'],
   ['list', '一覧(表)を開く', to('list'), 'テーブル bases database'],
   ['tag', 'タグを開く', to('tags'), 'tags'],
   ['care', '見直しを開く', to('care'), '手入れ 矛盾 期限 lint'],

@@ -2,7 +2,6 @@
 title: "LLM Wiki"
 description: "作業の中で確かめた知見"
 okf_version: "0.3"
-x-llm-wiki-format: 2
 ---
 # scope
 

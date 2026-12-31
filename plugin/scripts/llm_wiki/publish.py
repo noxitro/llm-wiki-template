@@ -17,9 +17,9 @@ from typing import Callable, ContextManager, Iterable
 
 from . import custom, pages
 from .apply import TEXT_OPS, Applier, Outcome, load, maintains, text_mark
-from .check import BAD_LIMIT, BAD_REFERENCE, BAD_SOURCE, BAD_STATUS, ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, check_text, errors
-from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
-from .frontmatter import Doc, YamlError, strings_of, text_of
+from .check import BAD_LIMIT, BAD_REFERENCE, BAD_SOURCE, BAD_STATUS, ERROR, IN_FUTURE, Finding, check_evidence, check_page, check_text, errors
+from .common import CLOCK_SKEW, HOME_PAGE, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
+from .frontmatter import Doc, text_of
 from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
 
 # 出せなかった後、次に自動で試すまでの秒数
@@ -35,24 +35,13 @@ UNREVIEWED = "Wiki-Unreviewed"
 # show が出す番号。公開済みの文章なら git の番号だけ、未公開の書き込みが重なっていれば `u<番号>+<重なっている変更>…`
 _CHANGE_ID = r"[0-9]{14}-[0-9a-z]{8,12}"
 _BASE_RE = re.compile(r"^(u?)([0-9a-f]{40}(?:[0-9a-f]{24})?)((?:\+" + _CHANGE_ID + ")*)$")
-OUTDATED = "プラグインが古いので、この wiki には書けない。人に、プラグインの更新を頼む"
 EMPTY = "wiki がまだ空。先に、人が wiki-manage スキルで最初の中身を作る"
 NOT_FETCHED = "この PC には、wiki の中身をまだ取り込めていない(空なのかどうかは分からない)。つながるときに、もう一度動かす"
 
 
 def not_started(tree: Tree) -> bool:
     """最初の中身が、まだ入っていない。GitHub の画面で README だけを付けて作った所も。"""
-    return f"{BUNDLE}/{INDEX}" not in tree and not tree.pages()
-
-
-def wiki_format(tree: Tree) -> int:
-    """wiki のページの形の番号。取り寄せられなければ Unreadable(今の形だとみなすと、新しい形の wiki に、古い版から書いてしまう)。"""
-    index = f"{BUNDLE}/{INDEX}"
-    try:
-        value = Doc.parse(tree.read_all([index], "ページの形の番号を確かめられない。").get(index, "")).get(X_FORMAT)
-    except YamlError:
-        value = None
-    return value if isinstance(value, int) else FORMAT
+    return HOME_PAGE not in tree and not tree.pages()
 
 
 def _removes(change: dict) -> bool:
@@ -261,8 +250,6 @@ def problems_of(before: Tree, after: Tree, outcome: Outcome, config: dict, now: 
             if old and old.fields:  # 書き戻すときに、根拠の場所の書き方をそろえる。それだけの違いで、前からの誤りを、新しい誤りとみなさない
                 forms.append(pages.root_sources(Doc.parse(was), home).render())
             known = {f.message for form in forms for f in errors(check_page(home, form, before.__contains__, config, now)) if home == path or any(m in f.message for m in LEFT_BY_MOVE)} if path not in outcome.rewritten else set()
-            if old is not None and not strings_of(old.get("tags")):  # 前からタグの無いページは、何をするときも、それだけでは止めない
-                known.add(NO_TAGS)
             # 知らない status のページでは、status を直して初めて点検に出る
             if path not in outcome.rewritten and new and limit is not None and limit == new.get("stale_after"):
                 known.add(BAD_LIMIT)
@@ -356,7 +343,7 @@ def _told(op: dict) -> str:
 
 def _missed(op: dict, change: dict) -> str:
     """入れなかった操作の呼び名。ふだんの作業の `seen` は、答えの済んだ質問を外すだけ。質問が無ければ、入っていても何も変わらなかったので、空。"""
-    return VERBS[op["op"]] if op["op"] != "seen" or maintains(change) else VERBS["answered"] if op.get("question") else ""
+    return VERBS[op["op"]] if op["op"] != "seen" or maintains(change) else VERBS["answered"] if op["question"] else ""
 
 
 def message(change: dict, outcome: Outcome, tree: Tree) -> str:
@@ -399,7 +386,7 @@ def message(change: dict, outcome: Outcome, tree: Tree) -> str:
     # 一緒に触れただけ(確かめた・タグや日数だけを変えた・移した)のページの文章は、審査していない(report.unreviewed と、画面の履歴が読む)
     only = [path for path in outcome.touched if is_page(path) and path not in (*outcome.rewritten, *outcome.relinked, *outcome.retired)] if reviewed.startswith("pass ") else []
     # 末尾の行の間には、空行を入れない(git が、最後のまとまりだけを読む)
-    return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change.get('plugin'))}Wiki-Review: {reviewed}", *(["Wiki-Unattended: yes"] if change.get("unattended") else []),
+    return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change['plugin'])}Wiki-Review: {reviewed}", *(["Wiki-Unattended: yes"] if change.get("unattended") else []),
                       *(f"{UNREVIEWED}: {path}" for path in only)]) + "\n"
 
 
@@ -409,7 +396,7 @@ def places(subject: str, body: str) -> list[str]:
     return [place for place in found if place not in subject.split()]
 
 
-def plugin_line(version: str | None) -> str:
+def plugin_line(version: str) -> str:
     """書いた時の、プラグインの版。分からなければ、行ごと省く。"""
     return f"Wiki-Plugin: {version}\n" if version else ""
 
@@ -510,13 +497,10 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
             break
         tree, made, moved = Tree(repo, tip), [], False
         try:
-            outdated = wiki_format(tree) > FORMAT
+            tree.read_all([HOME_PAGE], "使わないことにした scope を確かめられない。")  # 読めないまま当てると、閉じていないものとみなして書いてしまう
             config = custom.config_in(custom.read(repo), config)  # 取り込むたびに、決まりも新しくなっていることがある
         except Unreadable as e:
             result.pending = str(e)
-            break
-        if outdated:
-            result.pending = OUTDATED
             break
         if not_started(tree):  # 空で作り直されたリポジトリに、残っていた書き込みを、最初の中身より先に入れない
             batch = [c for c in batch if c["ops"][0]["op"] == "init"]
@@ -715,7 +699,7 @@ def refresh_view(repo: Repo, config: dict, now: datetime) -> None:
             layers = above
         layered[change["id"]] = laid
     repo.set_view(tree.commit if tree else None)
-    # どの読む位置と書き込みのことかも書く。この記録を知らない版が重ね直すと、これだけが残る
+    # どの読む位置のことかも書く。読む位置を替えてからこの記録を書くまでの間に読まれると、食い違う(read_view が見分ける)
     repo.update_state(view=key, layered=layered, hidden=[tree.commit if tree else tip, skipped])
 
 

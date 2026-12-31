@@ -401,13 +401,15 @@ class TreeTest(WikiTest):
         for more, count in (("", 1), ('x-llm-wiki-from: "foo SDK 3.2 の include/foo.h"\n', 0)):
             self.assertEqual(len(check.errors(check.check_evidence("wiki/raw/2026/12/22/log-1.md", f"---\n{head}{more}---\nx\n", CONFIG, self.now))), count)
 
-    def test_tags_already_in_the_wiki_only_warn(self) -> None:
-        """上限やフォルダと同じ名前の決まりが後から変わっても、前からあるページをエラーにしない。"""
-        self.world.seed({"wiki/raw/2026/12/22/log-1.md": "x", "wiki/common/build/a.md": text(tags="[build, a, b, c, d]"), "wiki/common/build/b.md": text(BODY.replace("# 題", "# 別"), tags="[msvc]", title="別")})
+    def test_tags_in_the_wiki(self) -> None:
+        """フォルダと同じ名前のタグは、ページを移しただけでも付いたままになるので、警告だけ。数が合わないページは、エラー。"""
+        pages_ = {"a": "[build, a]", "b": "[msvc, a, b, c, d]", "c": None}
+        self.world.seed({"wiki/raw/2026/12/22/log-1.md": "x", **{f"wiki/common/build/{n}.md": text(BODY.replace("# 題", f"# 題 {n}"), tags=tags, title=f"題 {n}") for n, tags in pages_.items()}})
         got = self.findings()
-        self.assertIn("エラー 0 件 / 警告 2 件", got)
-        self.assertIn("フォルダと同じ名前が付いている: build(1)", got)
-        self.assertIn("タグが多すぎる(4 個まで)", got)
+        self.assertIn("エラー 2 件 / 警告 1 件", got)
+        self.assertRegex(got, r"WARN +タグ +ページのあるフォルダと同じ名前が付いている: build\(1\)")
+        self.assertRegex(got, r"ERROR +common/build/b +タグが多すぎる\(4 個まで\)")
+        self.assertRegex(got, r"ERROR +common/build/c +タグが無い")
 
     def test_whole_tree_rules(self) -> None:
         raw = {"wiki/raw/2026/12/22/log-1.md": "x", "wiki/raw/bad.md": "x"}
