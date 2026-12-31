@@ -79,10 +79,10 @@ def _purge_unpublished(repo: Repo, person: dict, name: str, yes: bool, notes: li
     kept = [c for c in changes if not canceled(c) and (c in wary or published and not any(e["path"] in wanted for e in c.get("evidence", [])) and splits(c, {page_path(name), *(c.get("stop") or {}).get("without", [])}))]
     dropped = [c for c in changes if c not in kept]
     if not yes:
-        beside_it = [c for c in kept if c not in above]
+        beside_it, over = [c for c in kept if c not in above], [c for c in kept if c in above]
         plan = [*([f"{page_path(name)}: まだ公開していない書き込み({' / '.join(map(names_of, dropped))})を、公開せずに取り消す"] if dropped else []),
                 *([f"{page_path(name)}: {'これを引用している' if citing else '別のページも書いている'}、まだ公開していない書き込み({' / '.join(map(names_of, beside_it))})は、{'' if citing else '消すページの分を外して、'}下書きに戻す"] if beside_it else []), *left,
-                *([f"この上に重ねて書いた分は、公開せずに下書きに戻す: {' / '.join(map(names_of, above))}"] if above else []),
+                *([f"この上に重ねて書いた分は、公開せずに下書きに戻す: {' / '.join(map(names_of, over))}"] if over else []),
                 *(["`--yes` で動かすまで、`wiki.py` は使わず、ほかの AI にもこの wiki に書かせない(この書き込みが、先に公開されることがある)"] if any(c.get("draft") and not c.get("held") for c in changes) else [])]
         if published:  # 公開済みの分をどう消すかは、この後の下見に出る
             notes += [*plan, "公開済みのファイルも消す。履歴には残る"]
@@ -103,7 +103,7 @@ def _purge_unpublished(repo: Repo, person: dict, name: str, yes: bool, notes: li
         gone = gone or back is None
     back = back_notes([c for _, found in done for c in found])
     for c, _ in done:
-        if published or gone or doubted or c in kept:
+        if published or gone or doubted or c in kept or c in above:
             how = _stop(name, c in wary)
             notes.append(f"{'この上に重ねて書いた' if c in above else 'この根拠を引用していた' if c in citing else 'このファイルに触れていた'}、まだ公開していない書き込み {(c.get('draft') or c)['id']}({names_of(c)})は、"
                          + (f"下書きに戻した({how.reason})。wiki-ingest スキルで `save --id {c['draft']['id']}` を使い、{how.back}" if c in kept and c.get("draft") else "取り消した"))

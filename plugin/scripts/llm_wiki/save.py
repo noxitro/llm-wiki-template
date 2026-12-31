@@ -82,7 +82,7 @@ class Draft:
             raise WikiError(f"{draft_id} は、{said}", state="queued" if waiting.get("held") else "pending")
         if waiting:
             back = withdraw(session.repo, session.config, session.now, waiting, True, CHANGED)
-            session.notes += back_notes(back or [])
+            session.notes += [*back_notes(back or []), *(n for n in news.waiting(session.repo) if n not in session.notes)]  # 戻したわけは、次に渡す前に読ませる
             if canceled(waiting) and back is not None:
                 raise WikiError(f"{draft_id} は、取り消しを頼まれていたので、公開せずに消した。いま渡したものは受け取っていない。書くなら、`--id` を付けずに、全部を新しく渡す", state="errors")
             session.reload()

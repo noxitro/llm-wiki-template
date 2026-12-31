@@ -716,15 +716,15 @@ def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, 
         change = next((c for c in outbox.load() if c["id"] == change["id"]), None)
         if change is None:
             return None
-        before_that = (change.get("stop") or {}).get("again", "")
+        asked = change.get("stop") or {"reason": "", "again": ""}  # 前に頼まれた分
         refused = keep and canceled(change)  # 取り消したものを、後から渡された直しで、下書きに戻さない
         if not refused:
             change["stop"] = {**stop.onto(change.get("stop")), "keep": keep and bool(change.get("draft"))}
 
-        def check_later() -> None:
-            """前に頼まれた、最後にすること(消し終えたかの確かめ)は、いま頼んだ人への返事には出ないので、残す。"""
-            if before_that not in stop.again:
-                news.keep(repo, [f"{names_of(change)}: {before_that}"])
+        def check_later(why: str = "") -> None:
+            """前に頼まれた、最後にすること(消し終えたかの確かめ)と、下書きに戻したわけ(why)は、いま頼んだ人への返事には出ないので、残す。"""
+            if asked["again"] not in stop.again:
+                news.keep(repo, [f"{names_of(change)}: {'。'.join(filter(None, (why, asked['again'])))}"])
 
         if change.get("tried"):
             problem = repo.sync() if problem is None else problem
@@ -737,7 +737,7 @@ def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, 
                 _settle(repo, outbox, {**change, "stop": None}, _arrived(repo, before, change, config, now, repo.state().get("lost") or {}))
                 refresh_view(repo, config, now)
                 return None
-        check_later()
+        check_later(asked["reason"] if change["stop"]["keep"] else "")
         _drop(repo, change)
         remember_lost(repo, change)
         outbox.remove(change)

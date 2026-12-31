@@ -1924,7 +1924,8 @@ class StoppedPageTest(StoppedPageCase):
                     self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors")
                     self.offline(False)
                     told = self.hand(got, base, way) + self.a.wiki("search", "x")
-                    self.assertIn("common/a, common/b: 消し終えたかを、もう一度 `purge common/b` を行って確かめる", told)
+                    self.assertRegex(told, r"common/a, common/b: (wiki/common/b\.md を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す。)?消し終えたかを、もう一度 `purge common/b` を行って確かめる")
+                    self.assertEqual("除いてから渡す" in told, not reached and way == "直し")
                     self.assertNotIn("知らせ:", self.a.wiki("search", "x"))
                     self.a.wiki("discard", got.id)
 
@@ -2003,6 +2004,42 @@ class StoppedWayTest(StoppedPageCase):
                 self.assertIn("公開せずに下書きに戻した理由: wiki/common/b.md を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す", self.assertState(self.a.save_again(more.id), "conflict"))
                 self.assertEqual((self.a.outbox(), "wiki/common/b.md" in self.world.files()), ([], False))
                 self.a.wiki("discard", more.id)
+
+    def test_a_fix_right_after_erasing(self) -> None:
+        """上に重ねた分も、届いたかが分からないまま消すように頼まれ、つながってすぐに直しを渡されても、消したい中身が写っているかもしれないことを伝える。"""
+        for way in ("まとめる", "移す"):
+            with self.subTest(way=way):
+                _, at, title = self.went(way, False)
+                more, text = self.above(at, title), page(at, title=title, body=f"**要点**: {self.SECRET}の言い直し。[^two]", base=self.a.base(at))
+                self.assertIn("まだ消し終えていない", self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors"))
+                self.offline(False)
+                told = self.a.save(text, draft=more.id)
+                self.assertIn(f"{at}: wiki/common/b.md を消すために、公開せずに戻した。消したい中身が写っていれば、除いてから渡す。消し終えたかを、もう一度 `purge common/b` を行って確かめる", told)
+                self.a.wiki("discard", more.id)
+
+    def test_what_was_canceled_on_top_of_the_page_to_erase(self) -> None:
+        """上に重ねた分が、もう取り消しを頼まれていたら、下見でも、下書きに戻すと言わない。取り消したことは、返事に出す。"""
+        self.put(common__a=sound("甲の話", "甲。"), common__n=None)
+        base = self.a.base("common/a")
+        self.offline(True)
+        self.assertState(self.a.approve(self.a.save(evidence(), page("common/n", title="新しい話", body=f"**要点**: {self.SECRET}。[^log]"), page("common/a", title="甲の話", body="**要点**: 甲の直し。[^log]", base=base))), "pending")
+        self.offline(False)
+        more = self.above("common/a", "甲の話", "甲の続き")
+        self.assertIn("届いていなければ、そこで取り消す", self.a.wiki("discard", more.id))
+        self.offline(False)
+        self.assertNotIn("下書きに戻す", self.a.admin("purge", "common/n"))
+        self.assertIn(f"この上に重ねて書いた、まだ公開していない書き込み {more.id}(common/a)は、取り消した", self.a.admin("purge", "common/n", "--yes"))
+        self.assertEqual((self.a.outbox(), "wiki/common/n.md" in self.world.files()), ([], False))
+
+    def above(self, at: str, title: str, text: str = ""):
+        """公開を待っている分の上に重ねて書き、2 つを一緒に出すところで切れて、つながらなくなる。"""
+        self.offline(True)
+        more = self.a.save(evidence("two", "> build\nもう一度"), page(at, title=title, body=f"**要点**: {text or self.SECRET}の続き。[^two]", base=self.a.base(at)))
+        self.assertState(self.a.approve(more), "pending")
+        self.offline(False)
+        with self.cut(reached=False):
+            self.a.wiki("search", "x")
+        return more
 
     def test_two_pages_to_erase(self) -> None:
         """同じ書き込みの 2 ページを、続けて消すように頼まれたら、残るページは無いので取り消す。1 ページ目の確かめ方も、消えない。"""
