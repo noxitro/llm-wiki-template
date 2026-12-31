@@ -41,3 +41,4 @@
 - テスト: `python tests/run.py`(同時に動かす。語を渡すと、名前に含むものだけ)。マニフェストの検査: `claude plugin validate .` と `claude plugin validate plugin`。pane のテスト: `claude plugin test plugin`
 - `main` にマージする条件にするテストは、`test.yml` の `passed` 1 つだけ(GitHub の設定で必須にする)。ジョブを足したら、`passed` の `needs` と判定にも足す。`passed` の名前は変えず、`test.yml` に `paths` の絞り込みを付けない(検査が始まらず、マージできないまま待ち続ける)。
 - 機能を変えたら README.md(日本語)を同じ変更で直す。
+- PR を作ったら、`~/.config/nox/github-templates/docs/pr-review.md` の手順で独立した審査をする。無ければ[同じファイル](https://github.com/noxitro/github-templates/blob/main/docs/pr-review.md)を読む。
