@@ -105,15 +105,16 @@ class Draft:
     def sign(self, given: bool, answered: bool, declared: bool) -> None:
         """どの作業が、人のいる所で書いたかを、区切りを受け取った時(given)に残す。後で決めると、審査した AI や、後から出した人のことになる。
 
-        人が答えた(answered)なら、人がいたことになるので、決め直す。同じ AI が続けている間は、申告(declared)を付け忘れても消さない。
+        人が答えた(answered)なら、人がいたことになるので、決め直す。環境から分かる分も、区切りを受け取るたびに決め直す(`-p` の続きを、人が開いたとき)。
+        同じ AI が続けている間、付け忘れても消さないのは、環境からは分からない、AI の申告(declared)だけ。
         """
-        mark = agent_mark()
-        still = self.unattended and not answered and (not given or self.data.get("giver") == mark)
+        mark = agent_mark() or "?"  # 番号の無い道具どうしは、見分けられないので、同じ AI とみなす
+        still = self.unattended and not answered and (not given or self.data.get("declared") == mark)
         self.data["unattended"] = declared or still or (given or answered) and unattended()
         # 申告した AI の印。ほかの作業が開いただけで、書いた作業にいる人が答えられなくならないように、分けて残す
-        self.data["declared"] = mark if declared else self.data.get("declared", "") if still else ""
+        self.data["declared"] = mark if declared and not unattended() else self.data.get("declared", "") if still else ""
         if given:
-            self.data.update(giver=mark, session=work_mark())
+            self.data["session"] = work_mark()
 
     def note_hands(self, given: list[Section]) -> None:
         """いま受け取った区切りを、人がいる作業が渡したかを残す(sign の後に呼ぶ)。自動の実行が書いた分は、人がいる作業が続きをしても、渡し直すまで、質問の答えとみなさない。"""
@@ -273,12 +274,13 @@ class Builder:
         self.problems += self._overlaps()
         evidence = [self._evidence(s) for s in self.sections if s.kind == "evidence" and s.body is not None]
         ops = [op for op in (getattr(self, "_" + s.kind)(s) for s in self.sections if s.kind != "evidence") if op]
-        self.problems += self._both_ways(ops)
+        self.problems += self._answers(ops)
         # 廃止は、残す方のページを書いた後に当てる。新しいページは、そこへリンクするページより先に当てる
         ops.sort(key=lambda op: (ORDER.index(op["op"]), op.get("base") is not None))
-        limit = self.session.config["max_pages_per_save"]
-        if len(ops) > limit:
-            self.problems.append(f"1 回に扱えるのは {limit} ページまで(今は {len(ops)})。下書きを分ける")
+        # 直す・まとめるページの質問に、人の答えが出たと伝える `seen` は、数えない(後から足すと、上限に当たって出せなくなる)
+        busy, limit = {p for op in ops if op["op"] != "seen" for p in (op["path"], op.get("to"))}, self.session.config["max_pages_per_save"]
+        if (count := sum(op["op"] != "seen" or op["path"] not in busy for op in ops)) > limit:
+            self.problems.append(f"1 回に扱えるのは {limit} ページまで(今は {count})。下書きを分ける")
         if not ops and not self.problems:
             self.problems.append(f"書くページの区切りが無い(根拠だけでは出せない)。もう書くものが無ければ、`discard {self.draft.id}` で終える")
         used = {i for op in ops for i in [*(op.get("evidence") or []), *pages.cited_ids(op.get("text") or "")]}
@@ -306,20 +308,25 @@ class Builder:
         if selves:  # 残すページなので、重なっている page を取り消させない
             return [f"retire {short(name)}: まとめ先が、このページ自身。`remove retire {short(name)}` で取り消す" for name in selves]
         return [*(f"{s.kind} {short(s.name)}: この下書きで廃止するページなので、要らない。`remove {s.kind} {short(s.name)}` で取り消す(残す事実は {short(gone[s.name])} に書く)"
-                  for s in self.sections if s.kind in ("page", "move", "verify", "seen", "question") and s.name in gone),
+                  for s in self.sections if s.kind in ("page", "move", "verify", "question") and s.name in gone),
                 *(f"page {short(name)}: この下書きで {short(self._came_from(name))} から移すページなので、`base`(`show {short(self._came_from(name))}` の番号)が要る" for name in sorted(bare) if self._came_from(name)),
                 *(f"{s.kind} {short(s.name)}: この下書きで新しく書くページなので、まだ渡せない(`base` が無い)。`remove {s.kind} {short(s.name)}` で取り消し、公開された後に、show で読み直して渡す"
+                  + ("(まとめるページの質問に答えが出たのなら、そのページの `seen` を渡す)" if s.kind == "seen" and s.name in gone.values() else "")
                   for s in self.sections if s.kind in ("verify", "seen", "question") and s.name in fresh),
                 *(f"retire {short(name)}: まとめ先の {short(kept)} も、この下書きで廃止する。`to` には、最後に残すページを書く" for name, kept in gone.items() if kept in gone)]
 
-    def _both_ways(self, ops: list[dict]) -> list[str]:
-        """答えが出たと `seen` で伝えた質問を、同じ文の `question` で、まだ聞くことにもしている所。どちらなのかは、渡した AI にしか分からない。"""
+    def _answers(self, ops: list[dict]) -> list[str]:
+        """質問の答えを伝える `seen` が、ほかの区切りと合わない所。同じ質問を `question` で残すことにもしていれば、答えが出たのかは、渡した AI にしか分からない。"""
+        kept = {op["path"]: op["to"] for op in ops if op["op"] == "retire"}
+        again = {op["path"]: op["text"] for op in ops if op["op"] == "question"}
         out = []
-        for path in [op["path"] for op in ops if op["op"] == "seen" and op["attended"] and not self.draft.unattended]:
-            asked = [question_text(op["question"]) for op in ops if (op["op"], op["path"]) == ("seen", path) or op["op"] == "retire" and op["to"] == path]
-            if any(op["op"] == "question" and op["path"] == path and any(same_question(op["text"], text) for text in asked) for op in ops):
-                name = short(path)
-                out.append(f"question {name}: 残っている質問と同じ文。`seen {name}` は、その質問に人の答えが出たという意味なので、一緒には渡せない。答えが出たなら `remove question {name}`、まだなら `remove seen {name}` で取り消す(質問は、何も渡さなくても残る)")
+        for op in [op for op in ops if op["op"] == "seen"]:
+            page, home = short(op["path"]), kept.get(op["path"], op["path"])
+            answered = question_text(op["question"]) if op["attended"] and not self.draft.unattended else ""
+            if op["path"] in kept and not answered:
+                out.append(f"seen {page}: この下書きで廃止するページなので、見直した印は要らない。`remove seen {page}` で取り消す(人への質問が残っていれば、残す方へ移る)")
+            if same_question(again.get(home, ""), answered):
+                out.append(f"question {short(home)}: {page} に残っている質問と同じ文。`seen {page}` は、その質問に人の答えが出たという意味なので、一緒には渡せない。答えが出たなら `remove question {short(home)}`、まだなら `remove seen {page}` で取り消す(質問は、何も渡さなくても残る)")
         return out
 
     def _evidence(self, s: Section) -> dict:
@@ -371,10 +378,6 @@ class Builder:
         # 読んだ文章に重なっていた書き込みと、今重なっている書き込み。どれかが下書きに戻るか取り消されたら、土台が無くなったと分かる
         _, read = read_base(s.head.get("base", "")) or ("", [])
         return {"op": s.kind, "path": s.name, "needs": list(dict.fromkeys([*read, *self.layers.get(s.name, [])])), **values}
-
-    def _asked(self, s: Section, doc: Doc | None) -> dict:
-        """読んだ時に付いていた質問と、この区切りを、人がいる作業が渡したか(apply._answered が見る)。"""
-        return {"question": pages.question_of(doc) if doc else {}, "attended": " ".join(s.key) in (self.draft.data.get("attended") or [])}
 
     def _ids(self, text: str) -> str:
         """下書きの中の短い名前を、根拠のファイルの名前に置き換える。"""
@@ -486,7 +489,7 @@ class Builder:
             to_read = text_mark(other) if other else None
             _, read = read_base(s.head.get("to_base", "")) or ("", [])
             to_needs = list(dict.fromkeys([*read, *self.layers.get(target, [])]))
-        return self._op(s, read=text_mark(doc), to=target, to_read=to_read, to_needs=to_needs, **self._asked(s, doc)) if doc else None
+        return self._op(s, read=text_mark(doc), to=target, to_read=to_read, to_needs=to_needs) if doc else None
 
     def _merges(self, path: str, target: str) -> None:
         """まとめてよい組で、残す方が合っているか。"""
@@ -501,8 +504,8 @@ class Builder:
             self.problems.append(f"retire {short(path)}: {refused.why}。{_undo(self.sections, refused)}")
 
     def _seen(self, s: Section) -> dict | None:
-        doc = self._base(s)
-        return self._op(s, read=text_mark(doc), unused=strings_of(doc.get(X_UNUSED)), **self._asked(s, doc)) if doc else None
+        doc, attended = self._base(s), " ".join(s.key) in (self.draft.data.get("attended") or [])  # 人がいる作業が渡したか(apply._answered が見る)
+        return self._op(s, read=text_mark(doc), unused=strings_of(doc.get(X_UNUSED)), question=pages.question_of(doc), attended=attended) if doc else None
 
     def _said(self, s: Section, key: str, limit: int) -> str:
         """ページに残る 1 行の文。"""
@@ -912,7 +915,9 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
         if c.reason == "stay":
             lines.append(f"  {_undo(draft.sections, c.refused)}")
         elif c.reason == "asked":
-            lines.append(f"  2 つの質問を show で読み、人に聞く。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `seen` も、新しい base で同じ下書きに入れる。聞けないか、片方しか答えが出なければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
+            came = {page_path(s.head["to"]): s.name for s in draft.sections if s.kind == "move" and s.head.get("to")}
+            read, give = " ".join(short(came.get(p, p)) for p in (c.source, c.other)), "・".join(f"`seen {short(p)}`" for p in (c.source, c.other))
+            lines.append(f"  2 つの質問を `show {read}` で読み、人に聞く。答えが出た方の {give} を、そこで出た base で、この下書きに足す(片方だけでも、まとめられる。もう一方の質問は、残す方へ移る)。聞けないか、どちらの答えも出なければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
         elif c.reason == "closed" and c.kind == "retire" and c.source != c.path:
             page = f" と `remove page {short(c.path)}`" if any(s.key == ("page", c.path) for s in draft.sections) else ""
             lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら `remove retire {short(c.source)}`{page} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
@@ -1034,8 +1039,16 @@ def _nothing(outcome: Outcome) -> list[str]:
 
 def _summary(change: dict, outcome: Outcome) -> list[str]:
     done = {"page": "書いた", "verify": "確かめた記録を足した", "move": "移した", "retire": "まとめた", "seen": "見直した", "close": "「使わない」にした", "reopen": "また使えるようにした", "question": "人に聞くことを残した"}
-    skipped = {n.split(":", 1)[0] for n in outcome.notes}
-    return [*(f"- {short(op['path'])}: {'リンクを直した' if op['op'] == 'page' and op['path'] in outcome.relinked else done[op['op']]}" for op in change["ops"] if op["op"] in done and (op["op"] in TEXT_OPS or short(op["path"]) not in skipped)), *(f"- {n}" for n in outcome.notes)]
+    noted, maintain = {n.split(":", 1)[0] for n in outcome.notes}, (change.get("draft") or {}).get("maintain")
+
+    def said(op: dict) -> bool:
+        """決まった文で言うか。足さなかった・付けなかった操作は、知らせが別に出る。"""
+        if op["op"] == "question":
+            return op["path"] in outcome.raised
+        if op["op"] == "seen":  # ふだんの作業と、まとめて廃止するページでは、質問の答えを伝えるだけ(印は付かない)
+            return bool(maintain) and op["path"] not in outcome.retired and op not in outcome.dropped
+        return op["op"] in TEXT_OPS or op["op"] == "verify" and short(op["path"]) not in noted
+    return [*(f"- {short(op['path'])}: {'リンクを直した' if op['op'] == 'page' and op['path'] in outcome.relinked else done[op['op']]}" for op in change["ops"] if said(op)), *(f"- {n}" for n in outcome.notes)]
 
 
 def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Reply:

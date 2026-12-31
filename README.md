@@ -611,7 +611,7 @@ AI への案内も、プラグインと一緒に新しくなります。次に�
 | `confirm_by` | 確かめた記録を、だれの分から数えるか(`other`・`self`)。[ページの状態](#ページの状態)を参照。`rules` ブランチで決めていない wiki に効く |
 | `min_verifications` | 確定に要る、確かめた人の数(1 以上)。同じ人が何度確かめても 1 人と数える。1 人で使う wiki で 2 以上にすると、確定にならない。変えると、公開済みのページの状態も、読むときに決め直される。`rules` ブランチで決めていない wiki に効く |
 | `valid_days` | 確かめてから要再確認になるまでの日数。短くすると、公開済みのページにも効く |
-| `max_pages_per_save`・`max_page_lines`・`max_evidence_chars`・`max_name_length`・`max_tags`・`max_keywords`・`max_contradictions` | 1 回に渡せるページの変更の数(書く・確かめる・移すなどを、それぞれ 1 と数える)、ページの行数、根拠の文字数、名前の長さ、タグ・keywords・未決着の矛盾の数の上限 |
+| `max_pages_per_save`・`max_page_lines`・`max_evidence_chars`・`max_name_length`・`max_tags`・`max_keywords`・`max_contradictions` | 1 回に渡せるページの変更の数(書く・確かめる・移すなどを、それぞれ 1 と数える。同じページをほかにも直す・移す・まとめるなら、そのページを「見直した」という分は数えない)、ページの行数、根拠の文字数、名前の長さ、タグ・keywords・未決着の矛盾の数の上限 |
 | `similar_threshold` | 似たページとみなす近さ(0〜1)。新しいページを書くときの知らせと、見直しで挙げる重複の両方に使う |
 | `search_results`・`search_other_scopes` | 検索で出す件数と、そのうちほかの scope の件数 |
 | `max_reviews` | 審査をやり直す回数の上限 |
