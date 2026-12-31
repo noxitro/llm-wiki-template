@@ -85,8 +85,6 @@ class Draft:
             session.notes += back_notes(back or [])
             if canceled(waiting) and back is not None:
                 raise WikiError(f"{draft_id} は、取り消しを頼まれていたので、公開せずに消した。いま渡したものは受け取っていない。書くなら、`--id` を付けずに、全部を新しく渡す", state="errors")
-            if back is not None and waiting.get("stop") and waiting["stop"]["again"]:
-                session.notes.append(waiting["stop"]["again"])
             session.reload()
         data = read_json(draft_file(session.repo, draft_id))
         if isinstance(data, dict):

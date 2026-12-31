@@ -128,8 +128,7 @@ def give_back(repo: Repo, change: dict, state: str, reason: str, owed: bool = Fa
     """
     draft = change.get("draft")
     if draft:
-        gone = {*without}
-        draft = {**draft, "sections": [s for s in draft["sections"] if s["kind"] == "evidence" or not gone & {s["name"], page_path(s["head"].get("to") or "")}]} if gone else draft
+        draft = {**draft, "sections": [s for s in draft["sections"] if s["kind"] == "evidence" or not touches(s, without)]}
         # 戻した後に、中身はそのままで番号だけを替えると、その間に入った相手の直しを消すことになる
         clashed = {s["name"]: s["head"].get("base", "") for s in draft["sections"] if s["kind"] == "page"}
         # updated が 0 なら、次に探すか書いた人に、すぐ知らせる
@@ -137,6 +136,19 @@ def give_back(repo: Repo, change: dict, state: str, reason: str, owed: bool = Fa
             # 審査に戻すなら、前の審査は使わない(同じ中身に見えても、次の審査を 1 回と数え、max_reviews で必ず止まるように)
             write_json(draft_file(repo, draft["id"]), {**draft, **({"review": {}} if owed or state == "review" else {}), **({"owed": True} if owed else {}),
                                                        "tries": 0, "state": state, "reason": one_line(reason), "clashed": clashed, "updated": 0})
+
+
+def touches(section: dict, gone: Iterable[str]) -> bool:
+    """下書きの区切りが、消すページ(gone)のものか、そこへまとめるか移すものか。"""
+    return section["name"] in gone or bool(section["head"].get("to")) and page_path(section["head"]["to"]) in gone
+
+
+def tied_to(change: dict, path: str) -> tuple[list[str], bool]:
+    """消すページ(path)と、この書き込みでその文章をまとめたか移した先(消したい中身が入っている)と、それを外しても残るページがあるか。"""
+    sections, gone = [s for s in (change.get("draft") or {}).get("sections", []) if s["kind"] != "evidence"], [path]
+    for at in gone:  # 先が、さらに移っていることもある
+        gone += [to for s in sections if s["kind"] in ("move", "retire") and s["name"] == at and s["head"].get("to") and (to := page_path(s["head"]["to"])) not in gone]
+    return gone, any(not touches(s, gone) for s in sections)
 
 
 def paths_of(change: dict) -> list[str]:
@@ -714,6 +726,12 @@ def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, 
         refused = keep and canceled(change)  # 取り消したものを、後から渡された直しで、下書きに戻さない
         if not refused:
             change["stop"] = {**stop.onto(change.get("stop")), "keep": keep and bool(change.get("draft"))}
+
+        def check_later() -> None:
+            """前に頼まれた、最後にすること(消し終えたかの確かめ)は、いま頼んだ人への返事には出ないので、残す。"""
+            if change["stop"]["again"] and not stop.again:
+                news.keep(repo, [f"{names_of(change)}: {change['stop']['again']}"])
+
         if change.get("tried"):
             problem = repo.sync() if problem is None else problem
             if problem:  # 届いていたかは、次につながったときに確かめる(_push_all)。それまでに、直す前の文章や、取り消した答えを出さない
@@ -721,9 +739,11 @@ def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, 
                 raise Doubtful("取り消しを頼まれているので、いま渡したものは受け取らない。書くなら、`--id` を付けずに、全部を新しく渡す" if refused else stop.then, problem)
             if (before := _already_in(repo, [change]).get(change["id"])) is not None:  # 返事が届かなかったか、出した直後に落ちて、片付けだけが残っていた
                 # 取り下げられなかったことは、いま頼んだ人への返事で伝わる。何が変わったかだけを残す
+                check_later()
                 _settle(repo, outbox, {**change, "stop": None}, _arrived(repo, before, change, config, now, repo.state().get("lost") or {}))
                 refresh_view(repo, config, now)
                 return None
+        check_later()
         _drop(repo, change)
         remember_lost(repo, change)
         outbox.remove(change)
