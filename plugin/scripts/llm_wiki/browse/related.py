@@ -14,7 +14,7 @@ from functools import cached_property, lru_cache
 from typing import Iterable, NamedTuple
 
 from .. import pages, search
-from ..common import MAX_LINE, scope_of, short
+from ..common import MAX_LINE, short
 from ..repo import Repo, is_page
 from .library import Library, Page
 

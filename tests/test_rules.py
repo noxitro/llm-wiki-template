@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import NOW, WikiTest, evidence, git, page, section, swapped
+from helpers import NOW, WikiTest, evidence, git, page, swapped
 from llm_wiki import common, custom, manage
 from llm_wiki.browse import wikis
 from llm_wiki.output import FENCE_NOTE, POLICY_NOTE

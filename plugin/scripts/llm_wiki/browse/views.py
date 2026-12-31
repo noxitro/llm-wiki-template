@@ -6,10 +6,10 @@ from typing import Callable
 from urllib.parse import unquote
 
 from .. import pages
-from ..common import BUNDLE, HOME_PAGE, INDEX, X_AUTO, X_EVIDENCE, X_FROM, X_KIND, X_PURGED, X_RECHECK_WHEN, X_USER, X_WITH, WikiError, format_time, is_evidence, one_line, page_path, parse_time, path_of_resource, reveal, scope_of, short
+from ..common import BUNDLE, HOME_PAGE, INDEX, X_AUTO, X_EVIDENCE, X_FROM, X_KIND, X_RECHECK_WHEN, X_USER, X_WITH, WikiError, format_time, is_evidence, one_line, page_path, parse_time, path_of_resource, reveal, short
 from ..frontmatter import dicts_of, text_of
 from . import history, markup
-from .library import Library, Page, closing_of, names, parse
+from .library import Library, Page, names, parse
 
 # リンク元の 1 ページから見せる行の数と、行も一緒に返すリンク元の数(これより後ろは、場所だけ)
 LINES, BACK_LINES = 3, 50
@@ -65,7 +65,7 @@ def page(library: Library, name: str) -> dict:
             "out": [{"path": short(p), "count": n} for p, n in (+library.links[path]).items()], "broken": [short(p) for p in library.broken.get(path, [])], "outside": found.outside,
             "moved": [short(p) for p in library.moved.get(path, [])], "successor": short(library.successor(path)) if found.deprecated and not found.closed else "",
             # 使わないことにした日・人・理由。scope は、scope ごと閉じてあるときの、その名前
-            "closed": {**closing_of(found.meta), "scope": "" if pages.closed(doc) else scope_of(path)} if found.closed else None,
+            "closed": {"at": found.meta["closed_at"], "user": found.meta["closed_user"], "why": found.meta["closed_why"]} if found.closed else None,
             "against": [short(p) for p in library.against.get(path, [])], "question": "" if found.closed else one_line(text_of(pages.question_of(doc).get("text"))),
             "unused": [short(path_of_resource(r)) for r in found.meta["unused"] if library.has(path_of_resource(r))], "odd": found.meta["odd"], "props": {k: v for k, v in doc.fields.items()}}
 
@@ -167,7 +167,7 @@ def _evidence(library: Library, path: str, text: str | None) -> dict:
     written = doc.get("generated") if isinstance(doc.get("generated"), dict) else {}
     urls = [u for s in dicts_of(doc.get("sources")) if re.match(r"https?://", u := text_of(s.get("resource")))]
     # 根拠は、見たままの記録。Markdown として飾らずに、書かれたとおりに見せる
-    return {**base, "title": one_line(text_of(doc.get("title"))) or title, "kind": text_of(doc.get(X_KIND)), "from": one_line(text_of(doc.get(X_FROM))), "urls": urls, "purged": doc.get(X_PURGED) is True,
+    return {**base, "title": one_line(text_of(doc.get("title"))) or title, "kind": text_of(doc.get(X_KIND)), "from": one_line(text_of(doc.get(X_FROM))), "urls": urls,
             "user": one_line(text_of(written.get(X_USER))), "by": one_line(text_of(written.get("by"))), "at": text_of(written.get("at")), "text": reveal(doc.body.strip("\n"))}
 
 

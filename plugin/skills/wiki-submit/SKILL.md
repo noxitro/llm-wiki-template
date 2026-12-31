@@ -10,7 +10,7 @@ allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(pytho
 
 - wiki のファイルや `~/.llm-wiki/` を直接読み書きしない。いつも `<wiki>` を通す。
 - 出力の最後に `[1/2]` のように出たら、そこに書いてあるとおりに `--part 2` を付けて、続きを読む。
-- `state: not_set_up` が返ったら、人に頼まれていたときだけ `wiki-manage` スキルを案内する。自分から使ったときは、何も言わずに元の作業へ戻る。
+- `state: not_set_up` が返ったら、人に頼まれていたときだけ、`/wiki-settings` と打って設定するよう伝える。自分から使ったときは、何も言わずに元の作業へ戻る。
 - 人に頼まれて使うときは、`<wiki>` のコマンドに `--asked` を付ける。自分から使って `state: off` が返ったら、何も言わずに元の作業へ戻る。
 - `python` が無ければ `python3` で試す。
 

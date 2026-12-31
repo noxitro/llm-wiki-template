@@ -15,7 +15,7 @@ from itertools import islice
 from typing import Callable, NamedTuple
 
 from .. import search
-from ..common import MAX_LINE, X_PURGED, one_line, path_of_resource, reveal, short
+from ..common import MAX_LINE, one_line, path_of_resource, reveal, short
 from ..frontmatter import text_of
 from ..pages import FENCE_START_RE, FOOTNOTE_REF_RE, LINK_RE, mark_code, mask_code
 from . import query, views
@@ -93,7 +93,7 @@ class Proofs:
     @staticmethod
     def _read(text: str) -> Proof:
         doc = parse(text)
-        body = "" if doc and doc.get(X_PURGED) is True else reveal(doc.body.strip("\n") if doc else text)
+        body = reveal(doc.body.strip("\n") if doc else text)
         return Proof(one_line(text_of(doc.get("title"))) if doc else "", body, fold(body))
 
     def get(self, path: str) -> Proof | None:

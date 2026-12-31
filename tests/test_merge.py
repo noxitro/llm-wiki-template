@@ -484,7 +484,7 @@ class LinkCase(WikiTest):
 
 class LinkTest(LinkCase):
     def test_a_broken_link_is_fixed_without_a_review(self) -> None:
-        self.a.admin("purge", "common/gone", "--yes")
+        self.world.seed({"wiki/common/gone.md": None})
         self.assertIn("リンクの先が無い: common/gone", self.b.wiki("lint"))
         for text in ("**要点**: [前](/common/live.md) と [今](/common/live.md) を見る。", "**要点**: 前 と [今](/common/live.md) を見る。"):
             with self.subTest(text=text):
@@ -505,7 +505,7 @@ class LinkTest(LinkCase):
         reviewed("**要点**: [前](/common/live.md) と [今](/common/live.md) を見る。")  # 生きているリンクの行き先を替えた
         reviewed("**要点**: 前 と [今](/common/live.md) を見る。")  # 生きているリンクを外した
         reviewed("**要点**: [前](/common/gone.md) と [今](/common/live.md#こちらが正しい) を見る。")  # 行き先の後ろに書いた
-        self.a.admin("purge", "common/gone", "--yes")
+        self.world.seed({"wiki/common/gone.md": None})
         reviewed("**要点**: 前 と [今](/common/live.md) を見る。", description="説明も変えた。")
         reviewed("**要点**: 前 と [今](/common/live.md) を読む。")
         self.assertIn("リンクの先が無い", self.assertState(self.fix("**要点**: [前](/common/nowhere.md) と [今](/common/live.md) を見る。"), "errors"))
@@ -556,7 +556,7 @@ class LinkTogetherTest(LinkCase):
 
     def test_the_missing_page_comes_back(self) -> None:
         """審査なしで受け取った直しは、出す時にも、リンクだけの直しでなければ出さない。"""
-        self.a.admin("purge", "common/gone", "--yes")
+        self.world.seed({"wiki/common/gone.md": None})
         self.b.wiki("search", "x")  # 消えたことを、先に取り込んでおく
         with mock.patch.object(Repo, "sync", return_value="つながらない"):
             reply = self.assertState(self.fix("**要点**: 前 と [今](/common/live.md) を見る。"), "pending")
@@ -568,7 +568,7 @@ class LinkTogetherTest(LinkCase):
 
     def test_the_missing_page_comes_back_during_a_review(self) -> None:
         """リンクを直しただけだったページが、審査の間に、文章を変えるページになったら、審査をやり直す。"""
-        self.a.admin("purge", "common/gone", "--yes")
+        self.world.seed({"wiki/common/gone.md": None})
         reply = self.b.save(evidence("n"), page("common/other", title="起動で落ちる", keywords="other", body="**要点**: 別。[^n]"), self.new("**要点**: 前 と [今](/common/live.md) を見る。"))
         token = self.b.review(reply)
         self.a.write(evidence(), page("common/gone", title="音が二重に鳴る", keywords="gone"))
@@ -578,7 +578,7 @@ class LinkTogetherTest(LinkCase):
     def test_what_the_reviewer_did_not_see_is_not_counted_as_reviewed(self) -> None:
         """審査を通らずに入ったページの、リンクだけを直す。ほかに審査の要るページがあれば、一緒に見せる。"""
         self.world.seed({"wiki/common/foo.md": self.world.read("common/foo").replace("を見る。", "を見る。根拠の無い文。")})
-        self.a.admin("purge", "common/gone", "--yes")
+        self.world.seed({"wiki/common/gone.md": None})
         fixed = self.new("**要点**: 前 と [今](/common/live.md) を見る。根拠の無い文。")
         other = page("common/other", title="起動で落ちる", keywords="other", body="**要点**: 別。[^n]")
         both = self.assertState(self.b.save(evidence("n"), other, fixed), "review")

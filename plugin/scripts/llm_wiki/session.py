@@ -5,8 +5,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
-from . import custom, pages, setup
-from .common import COMMON, FORMAT, HOME_PAGE, NOT_READ, WikiError, load_config, now, some_of
+from . import custom, setup
+from .common import COMMON, FORMAT, NOT_READ, WikiError, load_config, now, some_of
 from .publish import EMPTY, NOT_FETCHED, OUTDATED, not_started, offline, read_view, refresh, release, wiki_format
 from .repo import HALTED, Repo, Tree, Unreadable, is_page, wiki_key
 from .search import Index
@@ -42,7 +42,7 @@ class Session:
         # どれも無ければ、登録した wiki の先頭(既定)
         url = chosen or self.project.get("wiki") or next(iter(self.person.get("wikis") or []), "")
         if not url:
-            raise WikiError("この PC でも、このプロジェクトでも、まだ wiki を使う設定をしていない。人に頼まれていれば wiki-manage スキルで設定する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
+            raise WikiError("この PC でも、このプロジェクトでも、まだ wiki を使う設定をしていない。人に頼まれていれば、`/wiki-settings` と打って設定してもらう。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
         # このプロジェクトの scope。設定の無いプロジェクトでは None
         self.scope = setup.project_scope(self.project)
         mine = setup.registered(self.person, url)
@@ -55,8 +55,6 @@ class Session:
         self.absent: list[str] = []  # 索引を作るときに、中身を取り寄せられなかったページ
         self._tree: Tree | None = None
         self._hidden: list[str] = []
-        self._shut: dict[str, dict] | None = None
-        self.shut_unread = False  # wiki/index.md の中身を取り寄せられず、どの scope が閉じてあるかが分からない
         self._own: custom.Rules | None = None  # `rules` ブランチの、この wiki だけの決まり
         self.unsure = ""  # それを読めなかった理由
 
@@ -87,7 +85,6 @@ class Session:
     def reload(self) -> None:
         """読む位置を取り直す(手元の書き込みを取り消した後など)。"""
         self._tree, self._hidden = read_view(self.repo)
-        self._shut = None
         try:
             self._own, self.unsure = custom.read(self.repo), ""
         except Unreadable as e:  # 読むのは、プラグインの設定で続ける。書くのは止める
@@ -114,20 +111,10 @@ class Session:
     def hidden_pages(self) -> list[str]:
         return [p for p in self.hidden if is_page(p)]
 
-    @property
-    def shut(self) -> dict[str, dict]:
-        """閉じた scope と、その日・人・理由。読めなければ、閉じていないものとして続ける(注意を付ける)。"""
-        tree = self.open()
-        if self._shut is None:
-            text = tree.read(HOME_PAGE)
-            self.shut_unread = text is None and HOME_PAGE in tree
-            self._shut = pages.closed_scopes(text or "")
-        return self._shut
-
     def index(self, quiet: bool = False) -> Index:
         """quiet なら、ほかのページのことを引くだけ。取り寄せるのを長くは待たず(つながらなかった直後と、続きの部では、待ちもしない)、取り寄せられなかったページがあっても、答えの注意にはしない。"""
         wait = None if not quiet else 0 if self.local or offline(self.repo) else QUIET_WAIT
-        index = Index(self.repo, self.open(), self.config, shut=self.shut, wait=wait)
+        index = Index(self.repo, self.open(), self.config, wait=wait)
         if not quiet:
             self.absent = index.absent
         return index
@@ -138,7 +125,7 @@ class Session:
         lines = [] if self.registered else [f"注意: この人が登録していない wiki({wiki_key(self.url)})を、プロジェクトの設定に従って読んでいる。書くことはできない"]
         missing = self._missing()
         if missing:
-            lines.append(f"注意: {NOT_FETCHED}" if missing == NOT_FETCHED else "注意: wiki がまだ空。使い始めるときは、人が wiki-manage スキルで最初の中身を作る")
+            lines.append(f"注意: {NOT_FETCHED}" if missing == NOT_FETCHED else "注意: wiki がまだ空。使い始めるときは、人が設定の画面(`/wiki-settings`)で最初の中身を作る")
         if self._outdated():
             lines.append(f"注意: {OUTDATED}")
         return "\n".join(lines)
@@ -146,8 +133,6 @@ class Session:
     def unread(self) -> list[str]:
         """読めなかったページの注意。"""
         lines = [f"注意: {self.unsure}。確定かどうかは、プラグインの条件で決めている"] if self.unsure else []
-        if self.shut_unread:
-            lines.append(f"注意: {HOME_PAGE} の{NOT_READ}ので、使わないことにした scope があっても、そのページが混ざる。つながるときに、もう一度行う")
         if self.absent:
             lines.append(f"注意: {len(self.absent)} ページの{NOT_READ}ので、下の答えには入っていない({some_of(self.absent)})。つながるときに、もう一度行う")
         if self.hidden_pages:
@@ -182,7 +167,7 @@ class Session:
 
     def require_writable(self) -> None:
         if not self.registered or not self.user:
-            raise WikiError(f"この人は、まだ {wiki_key(self.url)} に書く設定をしていない。人に頼まれて書いているなら、wiki-manage スキルを案内する。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
+            raise WikiError(f"この人は、まだ {wiki_key(self.url)} に書く設定をしていない。人に頼まれて書いているなら、`/wiki-settings` と打って設定してもらう。頼まれていなければ、何も言わずに元の作業を続ける", state="not_set_up")
         missing = self._missing()
         if self.repo.rewritten():
             raise WikiError(HALTED, state="rewritten")
@@ -202,4 +187,4 @@ class Session:
             raise WikiError(f"{wiki_key(self.url)} に書く権限が無いか、GitHub にログインしていない。人に 1 行で伝えて、元の作業を続ける。書けるようになったら、もう一度行う\n\ngit の返事: {said}", state="stopped")
 
     def writable_scopes(self) -> list[str]:
-        return [COMMON, *([self.scope] if self.scope and self.scope != COMMON and self.scope not in self.shut else [])]
+        return [COMMON, *([self.scope] if self.scope and self.scope != COMMON else [])]

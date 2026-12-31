@@ -46,89 +46,6 @@ class TreeTest(WikiTest):
                 self.assertFalse(a.repo.had(*args), args)
 
 
-class PurgeTest(WikiTest):
-    def test_a_title_is_not_left_in_a_page_that_was_not_read(self) -> None:
-        a = self.world.pc("alice")
-        a.write(evidence(title="消したい題名"), page())
-        raw = self.world.doc("common/build/foo").get("sources")[0]["resource"][1:]
-        with self.world.out_of_reach("common/build/foo"):
-            for args in ((), ("--yes",)):
-                with self.subTest(args=args):
-                    self.assertIn(f"common/build/foo の{LOST}", a.admin("purge", raw, *args))
-                    self.assertEqual(a.code, 1)
-        self.assertIn("消したい題名", self.world.read(f"wiki/{raw}"))
-        self.assertIn("消した(", a.admin("purge", raw, "--yes"))
-        for name in (f"wiki/{raw}", "common/build/foo"):
-            self.assertNotIn("消したい題名", self.world.read(name))
-
-    def test_what_is_erased_is_not_brought_here(self) -> None:
-        """根拠を消すのに、前の中身は要らない。消したい中身をこの PC に取り寄せず、サーバーが渡せなくても消せる。"""
-        a, b = self.world.pc("alice"), self.world.pc("bob")
-        for lost, name, title in ((True, "three", "起動で落ちる"), (False, "two", "影がちらつく")):
-            with self.subTest(lost=lost):
-                a.write(evidence(name, body=f"> 消したい中身 {name}"), page(f"common/{name}", title=title, keywords=name, body=f"**要点**: 直す。[^{name}]"))
-                raw = self.world.doc(f"common/{name}").get("sources")[0]["resource"][1:]
-                oid = git("rev-parse", f"main:wiki/{raw}", cwd=self.world.remote).strip()
-                if lost:
-                    (self.world.remote / "objects" / oid[:2] / oid[2:]).rename(self.world.dir / "kept")
-                self.assertIn("消した(", b.admin("purge", raw, "--yes"))
-                self.assertEqual(b.repo._here([oid]), [])
-                self.assertIn("(中身を消した根拠)", self.world.read(f"wiki/{raw}"))
-
-    def test_what_waits_is_not_taken_back_for_nothing(self) -> None:
-        """消せないのに、消すファイルに触れている未公開の書き込みだけを、下書きに戻さない。"""
-        a = self.world.pc("alice")
-        a.write(evidence(), page())
-        a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
-        entry = self.world.doc("common/build/foo").get("sources")[0]
-        with mock.patch.object(Repo, "push", return_value="通信できない"):
-            a.approve(a.save(page(base=a.base("common/build/foo"), body=f"**要点**: 直した。[^{entry['id']}]")))
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md") + "\n"})
-        for lost, name in (("common/two", "common/two"), ("wiki/index.md", "index")):
-            with self.subTest(lost=lost), self.world.out_of_reach(lost):
-                told = a.admin("purge", entry["resource"], "--yes")
-                self.assertIn(f"何も消していない。{name} の{LOST}", told)
-                self.assertNotIn("下書きに戻した", told)
-                self.assertEqual(len(a.outbox()), 1)
-        self.assertIn("下書きに戻した", a.admin("purge", entry["resource"], "--yes"))
-        self.assertEqual(a.outbox(), [])
-
-    def test_what_changes_while_removing(self) -> None:
-        """下見の後で読めなくなっても、題名を残したまま「消した」と答えない。"""
-        a = self.world.pc("alice")
-        a.write(evidence(title="消したい題名"), page())
-        raw = self.world.doc("common/build/foo").get("sources")[0]["resource"][1:]
-        with self.world.out_of_reach("common/build/foo"), mock.patch("wiki_admin._must_read"), mock.patch("wiki_admin._left_beside", return_value=""):
-            told = a.admin("purge", raw, "--yes")
-        self.assertIn("まだ消せていない(公開されたまま)", told)
-        self.assertIn(f"common/build/foo の{LOST}", told)
-        self.assertEqual((a.code, a.outbox()), (1, []))
-        self.assertIn("消したい題名", self.world.read(f"wiki/{raw}"))
-
-    def test_pages_that_point_to_the_page(self) -> None:
-        a = self.world.pc("alice")
-        a.write(evidence(), page())
-        a.write(evidence("two"), page("common/two", title="別の話", keywords="two", body="**要点**: [元](/common/build/foo.md) を見る。[^two]"))
-        with self.world.out_of_reach("common/two"):
-            for args in ((), ("--yes",)):
-                self.assertIn(f"common/two の{LOST}", a.admin("purge", "common/build/foo", *args))
-        self.assertIn("wiki/common/build/foo.md", self.world.files())
-        self.assertIn("リンクが切れるページ: common/two", a.admin("purge", "common/build/foo"))
-
-
-    def test_the_title_does_not_come_back_with_an_old_text(self) -> None:
-        """消した根拠の題名が、前に読んだ文章からの直しで、ページに戻らない。"""
-        a, b = self.world.pc("alice"), self.world.pc("bob")
-        a.write(evidence(), evidence("two", title="消したい題名"), page(body="**要点**: bar.lib が要る。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^two]"))
-        log, two = (s["id"] for s in self.world.doc("common/build/foo").get("sources"))
-        base, raw = b.base("common/build/foo"), self.world.doc("common/build/foo").get("sources")[1]["resource"][1:]
-        a.write(page(base=a.base("common/build/foo"), body=f"**要点**: bar.lib が要る。[^{log}]\n\n- 一つ目。[^{log}]"))
-        self.assertIn("消した(", a.admin("purge", raw, "--yes"))
-        b.write(page(base=base, body=f"**要点**: bar.lib と baz.lib が要る。[^{log}][^{two}]\n\n- 一つ目。[^{log}]\n\n- 二つ目。[^{two}]"))
-        self.assertIn(f"[^{two}]", self.world.read("common/build/foo"))
-        self.assertNotIn("消したい題名", self.world.read("common/build/foo"))
-
-
 class ReadTest(WikiTest):
     def setUp(self) -> None:
         super().setUp()
@@ -634,46 +551,9 @@ class WaitingTest(WaitingCase):
         self.b.wiki("search", "x")
         self.assertIn("もう一度起動する。", self.world.read("common/three"))
 
-    def test_a_page_that_waits_is_taken_back_with_a_word_about_its_evidence(self) -> None:
-        """重ねられない未公開のページを消すとき、公開済みの根拠が残ることを、黙っていない。"""
-        entry = self.world.doc("common/build/foo").get("sources")[0]
-        self.pending(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None), page("common/two", title="影がちらつく", keywords="shadow", body=f"**要点**: 影。[^{entry['id']}]"))
-        self.pending(section("move", "common/two", base=self.b.base("common/two"), to="common/new"))
-        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{entry['id']}]"))
-        with self.world.out_of_reach("common/build/foo"):
-            for args in (("common/two",), ("common/new",), ("common/new", "--yes")):
-                self.assertIn(f"そのまま残る、このページの根拠: {entry['resource'][1:-3]}(", self.b.admin("purge", *args))
-        self.assertEqual(self.b.outbox(), [])
-
 
 class WaitingLaterTest(WaitingCase):
-    """重ねられない書き込みがあるときの続き。根拠・消えたページ・番号と日時。"""
-
-    def test_the_evidence_a_later_writing_added(self) -> None:
-        """前の書き込みは重ねて読めて、その上に重ねた書き込みだけを読めないときも、後の方が足した公開済みの根拠を、黙っていない。"""
-        entry = self.world.doc("common/build/foo").get("sources")[0]
-        self.pending(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
-        two = re.search(r"\[\^(two-[0-9a-f]{8})\]", self.b.wiki("show", "common/two"))[1]
-        self.pending(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None), page("common/two", base=self.b.base("common/two"), body=f"**要点**: 影。[^{two}] foo も要る。[^{entry['id']}]"))
-        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{entry['id']}]"))
-        with self.world.out_of_reach("common/build/foo"):
-            self.assertNotIn(entry["id"], self.b.wiki("show", "common/two"))
-            for args in ((), ("--yes",)):
-                self.assertIn(f"そのまま残る、このページの根拠: {entry['resource'][1:-3]}(", self.b.admin("purge", "common/two", *args))
-        self.assertEqual(self.b.outbox(), [])
-
-    def test_the_evidence_another_waiting_writing_holds(self) -> None:
-        """消すページの根拠を持っているのが、取り消さない、別の未公開の書き込みのときも、黙っていない。"""
-        stem = self.world.doc("common/build/foo").get("sources")[0]["id"]
-        self.pending(evidence("three"), page("common/three", title="起動で落ちる", keywords="boot", body="**要点**: 起動。[^three]"))
-        three = re.search(r"\[\^(three-[0-9a-f]{8})\]", self.b.wiki("show", "common/three"))[1]
-        self.pending(page("common/two", title="影がちらつく", keywords="shadow", body=f"**要点**: 影。[^{three}]"))
-        self.pending(page(base=self.b.base("common/build/foo"), description="bob の説明。", body=None), page("common/two", base=self.b.base("common/two"), description="もう一度直した。", body=None))
-        self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{stem}]"))
-        with self.world.out_of_reach("common/build/foo"):
-            for args in ((), ("--yes",)):
-                self.assertRegex(self.b.admin("purge", "common/two", *args), rf"そのまま残る、このページの根拠: raw/[0-9/]+/{three}\(")
-        self.assertEqual(len(self.b.outbox()), 1)
+    """重ねられない書き込みがあるときの続き。消えたページ・番号と日時。"""
 
     def test_a_page_someone_removed_is_gone(self) -> None:
         """公開されていたページが消されたのは、この PC の書き込みを重ねて読めなくても分かる。「まだ読めない」とは言わない。"""
@@ -683,7 +563,7 @@ class WaitingLaterTest(WaitingCase):
                      page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
         self.pending(section("move", "common/two", base=self.b.base("common/two"), to="common/new"), page("common/three", base=self.b.base("common/three"), description="もう一度直した。", body=None))
         self.a.write(page(base=self.a.base("common/build/foo"), body=f"**要点**: alice の文。[^{entry['id']}]"))
-        self.a.admin("purge", "common/three", "--yes")
+        self.world.seed({"wiki/common/three.md": None})
         self.b.repo.update_state(retry_after=0)
         with self.world.out_of_reach("common/build/foo"):
             told = self.b.wiki("show", "common/three", "common/two", "common/new")
@@ -833,16 +713,6 @@ class SilentTest(WriteCase):
         with self.world.silent("common/build/foo") as waits:
             self.assertIn("影。", self.b.wiki("show", "common/two"))
         self.assertEqual(len(waits), 1)
-
-    def test_unpublished_writing_is_taken_back(self) -> None:
-        """関係の無いページを読めないだけで、消すのを頼まれた未公開の書き込みを残し、後で公開しない。"""
-        for args, said in ((("common/build/foo",), f"common/build/foo の{LOST}"), (("common/two",), "取り消す"), (("common/two", "--yes"), "どこにも公開していない")):
-            with self.world.silent("common/build/foo") as waits:
-                self.assertIn(said, self.b.admin("purge", *args))
-            self.assertEqual(len(waits), 1, args)
-        self.b.repo.update_state(retry_after=0)
-        self.b.wiki("search", "x")
-        self.assertNotIn("wiki/common/two.md", self.world.files())
 
     def test_discard_says_what_it_did(self) -> None:
         with self.world.silent("common/build/foo"):

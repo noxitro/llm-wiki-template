@@ -1,33 +1,25 @@
 #!/usr/bin/env python3
-"""LLM Wiki の、設定と管理の入口。人に頼まれたときだけ、wiki-manage スキルか、設定の画面から動かす。
+"""LLM Wiki の、設定と管理の入口。人が端末で打つか、設定の画面から動かす。AI は、スキルからは動かさない。
 
 どのコマンドも、`--yes` を付けるまでは「何をするか」を見せるだけ(先に最新を取り込むので、出せずに残っていた書き込みは、このときに送り直される)。
-purge だけは、消したい中身を公開してしまわないように、送り直さない。`--yes` のときも、消すのを先に出し、残っていた分は、その後のページに当て直す。消せなければ、手元に残さず、もう一度頼んでもらう。
 ふだん使う `wiki.py` と分けてあるのは、許可を別にするため(スキルの許可には、こちらを入れない)。
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 import difflib
 import json
-import secrets
 import sys
-import time
 from pathlib import Path
-from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from llm_wiki import custom, launcher, manage, pages, settings, setup  # noqa: E402
-from llm_wiki.common import BUNDLE, COMMON, CONFIRM_BY, FORMAT, INDEX, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, is_evidence, load_config, now, one_line, page_path, plain_failures, resource_of, short, unmangle, visible  # noqa: E402
-from llm_wiki.frontmatter import Doc, YamlError, text_of  # noqa: E402
+from llm_wiki import custom, launcher, manage, settings, setup  # noqa: E402
+from llm_wiki.common import COMMON, CONFIRM_BY, WIKI_CONFIG, WikiError, load_config, one_line, plain_failures  # noqa: E402
 from llm_wiki.output import emit, fence, setup_streams  # noqa: E402
-from llm_wiki.publish import NOT_FETCHED, OUTDATED, RETRY_SECONDS, Outbox, back_notes, layers_of, left_on_pc, names_of, on_top_of, paths_of, publish, read_view, refresh, settle, sources_of, switched, why_returned, wiki_format, withdraw  # noqa: E402
-from llm_wiki.repo import RULES_BRANCH, Busy, Repo, Tree, check_url, open_to_all, run_git, ssh_env, wiki_key  # noqa: E402
-from llm_wiki.save import drafts_with  # noqa: E402
+from llm_wiki.publish import switched  # noqa: E402
+from llm_wiki.repo import RULES_BRANCH, Repo, Tree, check_url, open_to_all, wiki_key  # noqa: E402
 
-UNSEEN = "ほかに残る写しと、ここへのリンクを全部は確かめられないので、何も消していない。"
 DRY = "まだ何も変えていない。人に見せて、よければ同じコマンドに `--yes` を付けて動かす。"
 
 
@@ -43,103 +35,6 @@ def _url(args: argparse.Namespace, person: dict) -> str:
     if not url:
         raise WikiError("--wiki に、ページのリポジトリの URL を書く")
     return check_url(url, trusted=True)
-
-
-def _purge_unpublished(repo: Repo, person: dict, name: str, yes: bool, notes: list[str]) -> str | None:
-    """まだ公開していない書き込みのファイルなら、書き込みごと取り消す。公開済みのファイルもあれば、None を返して先へ進む。"""
-    if not Outbox(repo).load():  # まだ手元に写しが無いこともある
-        return None
-    view = manage.open_latest(repo, person, notes, send=False)  # 公開済みかは、最新で決める。送り直すと、消したい中身まで公開してしまう
-    main, wanted, queue = Tree(repo, repo.tip()), [name, page_path(name)], Outbox(repo).load()
-    published = any(p in main for p in wanted)
-    places = [page_path(name)]
-    for change in [] if published else reversed(queue):  # 移すのをまだ公開していなければ、文章は、移す前の場所にある
-        source = sources_of(change).get(places[-1])
-        places += [source] if source and source not in places else []
-    home = places[-1]
-    if home not in main:  # まるごと未公開なら、移しただけの分のほかに、書いた分も取り消す(残すと、次に公開される)
-        wanted += places
-    # 公開済みの根拠を消すときは、それを引用している文章も出さない(消したい中身が写してあるかもしれない)
-    citing = [c for c in queue if published and is_evidence(places[0]) and any(pages.stem_of(places[0]) in pages.cited_ids(op.get("text") or "") for op in c["ops"])]
-    changes = [c for c in queue if c in citing or any(p in wanted for p in [*(e["path"] for e in c.get("evidence", [])), *paths_of(c)])]
-    if not changes:
-        return None
-    names = " / ".join(names_of(c) for c in changes)
-    left = [f"取り消すのは、まだ公開していない分だけ。元の文章は {short(home)} に公開されていて、そのまま残る。それも消すなら、続けて `purge {short(home)}` を行う"] if not published and home in main else []
-    together = [e["path"] for c in changes for e in c.get("evidence", [])]
-    beside = "" if published or left or is_evidence(places[0]) else _left_beside(view, places[:1], together)
-    if not (published or left or is_evidence(places[0]) or places[0] in view and places[0] not in read_view(repo)[1]):  # 今のページに重ねられなかった。書き込みの本文からも、残る根拠を探す
-        seen = "\n".join(view.read_all(places[:1], UNSEEN).values())
-        there = {*main.paths(), *view.paths(), *(e["path"] for c in queue for e in c.get("evidence", []))}
-        cited = {i for c in changes for op in c["ops"] if op["path"] in places for i in pages.cited_ids(op.get("text") or (op.get("base") or {}).get("text") or "")}
-        beside = _beside(sorted(p for p in there if is_evidence(p) and p not in together and (pages.stem_of(p) in cited or resource_of(p) in seen)), "このページの根拠")
-    # 公開済みのページを消すときに、一緒に書いてあった別のページの文章まで消さない
-    kept = [c for c in changes if c in citing or published and not any(e["path"] in wanted for e in c.get("evidence", [])) and any(p not in wanted and s not in wanted for p, s in sources_of(c).items())]
-    dropped = [c for c in changes if c not in kept]
-    if not yes:
-        above = [c for c in on_top_of([c["id"] for c in changes], Outbox(repo).load()) if c not in changes]
-        plan = [*([f"{page_path(name)}: まだ公開していない書き込み({' / '.join(map(names_of, dropped))})を、公開せずに取り消す"] if dropped else []),
-                *([f"{page_path(name)}: {'これを引用している' if citing else '別のページも書いている'}、まだ公開していない書き込み({' / '.join(map(names_of, kept))})は、下書きに戻す"] if kept else []), *left,
-                *([f"この上に重ねて書いた分は、公開せずに下書きに戻す: {' / '.join(map(names_of, above))}"] if above else []),
-                *(["`--yes` で動かすまで、`wiki.py` は使わず、ほかの AI にもこの wiki に書かせない(この書き込みが、先に公開されることがある)"] if any(c.get("draft") and not c.get("held") for c in changes) else [])]
-        if published:  # 公開済みの分をどう消すかは、この後の下見に出る
-            notes += [*plan, "公開済みのファイルも消す。履歴には残る"]
-            return None
-        return "\n".join([*plan, *filter(None, [beside]), "", DRY])
-    if published:
-        _must_read(main)
-    # 上に重ねた方から取り消す(先に土台を取り消すと、消すはずの分が下書きに戻る)
-    done = [withdraw(repo, load_config(), now(), change, keep=change in kept, reason=f"{page_path(name)} を消すために、公開せずに戻した") for change in reversed(changes)]
-    back = back_notes([c for found in done for c in found or []])
-    if published or None in done:  # 取り消す前に、別のセッションが出し終えていたら、公開済みの分を消す方へ進む
-        for c in [c for c, found in zip(reversed(changes), done) if found is not None]:
-            rest = "消したい中身が写っていれば直し、無ければそのまま渡し直す" if c in citing else "残すページの分を渡し直す"
-            notes.append(f"{'この根拠を引用していた' if c in citing else 'このファイルに触れていた'}、まだ公開していない書き込み {(c.get('draft') or c)['id']}({names_of(c)})は、"
-                         + (f"下書きに戻した。wiki-ingest スキルで `save --id {c['draft']['id']}` を動かして中身を読み、{rest}" if c in kept and c.get("draft") else "取り消した"))
-        notes += back
-        return None
-    with contextlib.suppress(Busy), repo.lock(timeout=3):
-        repo.update_state(retry_after=0)  # 取り消し終えた。残りは、次に使うときに出してよい
-    return "\n".join([f"取り消した({names})。" + ("" if left else "どこにも公開していない"), *filter(None, [beside]), left_on_pc(repo), *left, *back])
-
-
-def _must_read(main: Tree) -> None:
-    """消すのに要るものを、先に全部読む。読めないか、この版では消せないなら、まだ何も変えないうちに止まる。"""
-    main.read_all([*main.pages(), f"{BUNDLE}/{INDEX}"], UNSEEN)
-    if wiki_format(main) > FORMAT:
-        raise WikiError(OUTDATED, state="outdated")
-
-
-def _pointing(tree: Tree, target: str) -> tuple[list[str], list[str]]:
-    """消すページを指しているページ。(案内だけの廃止ページ, 本文からリンクしているページ)。"""
-    docs = {}
-    for path, text in tree.read_all(tree.pages(), UNSEEN).items():
-        try:
-            docs[path] = Doc.parse(text)
-        except (YamlError, RecursionError):
-            continue
-    guides, gone = [], {target}
-    while True:
-        more = [p for p, d in docs.items() if p not in gone and text_of(d.get("status")) == "deprecated" and text_of(d.get("superseded_by")) in map(resource_of, gone)]
-        if not more:
-            break
-        guides += more
-        gone |= set(more)
-    return guides, [p for p, d in docs.items() if p not in gone and any(pages.resolve(p, link) in gone for link in pages.links_in(d.body))]
-
-
-def _left_beside(tree: Tree, removed: list[str], together: Iterable[str] = ()) -> str:
-    """消した後も残る、同じ中身を写してありそうなファイル。根拠なら引用しているページ、ページならその根拠(together は、一緒に消える根拠)。"""
-    if is_evidence(removed[0]):
-        found, what = [p for p, text in tree.read_all(tree.pages(), UNSEEN).items() if resource_of(removed[0]) in text], "この根拠を引用しているページ"
-    else:
-        text = "\n".join(tree.read_all(removed, UNSEEN).values())
-        found, what = [p for p in tree.paths() if is_evidence(p) and p not in together and resource_of(p) in text], "このページの根拠"
-    return _beside(found, what)
-
-
-def _beside(found: list[str], what: str) -> str:
-    return f"そのまま残る、{what}: {', '.join(map(short, found))}(消したい中身がそこにもあれば、続けて `purge` で消すか、ページなら wiki-ingest スキルで直す)" if found else ""
 
 
 def _settings(args: argparse.Namespace) -> str:
@@ -275,21 +170,13 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         folder, scopes = Path(args.dir).resolve(), manage.scopes(repo, manage.started(tree))
         if args.scope and args.scope not in scopes:
             raise WikiError(f"scope「{args.scope}」は無い。今あるのは: {', '.join(scopes) or 'なし'}")
-        manage.refuse_closed(tree, args.scope or "", setup.project_in(folder)[0], url)
         changed = setup.set_up_project(folder, url, args.scope, scopes, "" if args.write == "none" else args.write or None, dry_run=not args.yes)
         return "\n".join([f"wiki: {url}", f"scope: {args.scope or '決めない(common だけを使う)'}", f"書く場所: {folder}", *setup.placement(folder), *([f"注意: {told}"] if not args.yes and (told := manage.exposed(folder, url)) else []), "書くファイル:", *(f"- {c}" for c in changed or ["(変わらない)"]), "",
                           "書いた。変わったファイルをコミットして、プロジェクトの全員で共有する。" if args.yes else DRY])
     if args.command == "scopes":
         tree = manage.open_latest(repo, person, notes)
-        shut = manage.closed(manage.started(tree))
-        return "\n".join([f"wiki: {url}", "", *(f"{s}(使わない: {shut[s]['closed_at'][:10]}、{shut[s]['closed_user']}。理由: {one_line(shut[s]['closed_why'])})" if s in shut else s for s in manage.scopes(repo, tree)), *([] if manage.scopes(repo, tree) else ["まだ無い"])])
-    name = unmangle(args.path).replace("\\", "/") if args.command == "purge" else ""
-    if name:  # 先に見る(この後で下書きに戻した分は、返事に出る)
-        notes += drafts_with(repo, page_path(name))
-    done = _purge_unpublished(repo, person, name, args.yes, notes) if name else None
-    if done:
-        return f"wiki: {url}\n{done}"
-    tree = manage.open_latest(repo, person, notes, send=not name)  # purge は、消すのを先に出す。ためてある分は、その後の木に当て直す
+        return "\n".join([f"wiki: {url}", "", *(manage.scopes(repo, manage.started(tree)) or ["まだ無い"])])
+    tree = manage.open_latest(repo, person, notes)
     if args.command == "init-wiki":
         if args.yes and args.confirm_by:
             return f"wiki: {url}\n{manage.init(repo, tree, person, notes, args.confirm_by)}"
@@ -306,28 +193,6 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
         if not args.yes and not manage.scope_there(repo, tree, args.name):
             return "\n".join([f"{url} に scope `{args.name}`({manage.scope_about(person, args.description)})を足す。この名前は、wiki を読める人全員に見える。", "", DRY])
         return f"wiki: {url}\n{manage.add_scope(repo, tree, person, notes, args.name, args.description)}"
-    if args.command in ("close-scope", "open-scope"):
-        why = one_line(args.why).strip() if args.command == "close-scope" else None
-        if args.yes or (there := manage.mark_there(tree, person, args.name, why)):
-            return f"wiki: {url}\n{manage.mark_scope(repo, tree, person, notes, args.name, why) if args.yes else there}"
-        count = sum(1 for p in tree.pages() if p.split("/")[1] == args.name)
-        return "\n".join([f"{url} の scope `{args.name}` を、使わないことにする(理由: {why})。この scope の {count} ページが、検索・似たページ・見直しに出なくなり、新しいページを置けなくなる。ページは書き換えないので、`open-scope` で元に戻る。理由は、wiki を読める人全員に見える。" if why is not None
-                          else f"{url} の scope `{args.name}` を、また使えるようにする。{count} ページが、閉じる前と同じように出る。", "", DRY])
-    main = Tree(repo, repo.tip())  # 消すのは公開済みの分。未公開の分を重ねて見ると、案内だけのページも、残る根拠も違ってくる
-    path = next((p for p in main.paths() if visible(p) in (args.path, name)), page_path(name))
-    if path not in main:
-        raise WikiError(f"{args.path} が無い")
-    _must_read(main)
-    tree = tree if is_evidence(path) else main
-    guides, linking = ([], []) if is_evidence(path) else _pointing(tree, path)
-    beside = _left_beside(tree, [path, *guides])
-    kept = "\n".join([*([beside] if beside else []), "公開済みなので、履歴には残る。鍵が入っていたなら、その鍵を無効にする。履歴からも消すには、リポジトリの管理者が履歴を書き直す(題名・説明・理由・質問は、コミットの文にも入っている)。"])
-    if not args.yes:
-        what = "中身を消す(ファイルは残し、消したことだけを書く)" if is_evidence(path) else "ファイルを消す"
-        return "\n".join([f"wiki: {url}", f"{visible(path)}: {what}", *([f"このページへの案内だけのページも、一緒に消す: {', '.join(map(short, guides))}"] if guides else []),
-                          *([f"リンクが切れるページ: {', '.join(map(short, linking))}(消した後に、wiki-ingest スキルでリンクを直す)"] if linking else []), kept, "", DRY])
-    also = f"このページへの案内だけのページも、一緒に消した: {', '.join(map(short, guides))}\n" if guides else ""  # 下見の後に増えていることがある
-    return manage.publish_own(repo, person, notes, *({"op": "purge", "path": p} for p in (path, *guides)), done="消した") + "\n" + also + kept
 
 
 def parser() -> argparse.ArgumentParser:
@@ -368,11 +233,6 @@ def parser() -> argparse.ArgumentParser:
     p = add("add-scope", "scope を足す")
     p.add_argument("name")
     p.add_argument("--description", required=True)
-    p = add("close-scope", "scope ごと、使わないことにする(ページは残り、検索と見直しに出なくなる)")
-    p.add_argument("name")
-    p.add_argument("--why", required=True, help="使わない理由(1 行。wiki を読める人全員に見える)")
-    p = add("open-scope", "使わないことにした scope を、また使えるようにする")
-    p.add_argument("name")
     p = add("wiki-config", "この wiki の確定の条件を、見せるか変える(管理者が、rules ブランチに書く)")
     p.add_argument("--file", default="", help=f"{'・'.join(custom.KEYS)} を書いた JSON のファイル(今の中身と入れ替える。空なら消す)")
     p.add_argument("--mark", default="", help="見せたときに出た、今の中身の印。その後に変わっていれば、上書きせずに止まる(省くと、確かめない)")
@@ -380,8 +240,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--scope", default=COMMON, help="どの scope の方針か(省くと、すべてのページに効く common)")
     p.add_argument("--file", default="", help="方針を書いた Markdown のファイル(今の中身と入れ替える。空なら消す)")
     p.add_argument("--mark", default="", help="見せたときに出た、今の中身の印。その後に変わっていれば、上書きせずに止まる(省くと、確かめない)")
-    p = add("purge", "根拠の中身か、余分なファイルを消す")
-    p.add_argument("path")
     p = add("launcher", "AI を使わずに wiki をブラウザで開くアイコンを、この PC に置く")
     p.add_argument("--remove", action="store_true", help="置いたアイコンを消す")
     return top

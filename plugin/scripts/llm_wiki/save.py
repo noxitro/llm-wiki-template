@@ -209,12 +209,6 @@ def _pages_in(data: dict) -> str:
     return ", ".join(short(s["name"]) for s in data["sections"] if s["kind"] != "evidence") or "(書くページが無い)"
 
 
-def drafts_with(repo: Repo, path: str) -> list[str]:
-    """path に置く中身を持っている下書きと、その消し方。"""
-    found = [d for d in waiting_drafts(repo) if any(path == (evidence_path(d, s) if s.kind == "evidence" else s.name) for s in map(Section.from_dict, d["sections"]) if s.kind in ("evidence", "page"))]
-    return [f"{short(path)} の中身は、まだ出していない書きかけの下書き {d['id']}({_pages_in(d)})にもある。人に確かめて、`wiki.py` の `discard {d['id']}` で、下書きごと消す(wiki が {repo.url} のプロジェクトのフォルダで動かす。ほかの所では「無い」と出る)" for d in found]
-
-
 def left_behind(session: Session, older_than: float = FORGOTTEN_SECONDS) -> list[str]:
     """途中のまま置かれている下書きを、続け方と一緒に。0 なら、渡している途中のものと、あきらめたものも挙げる。"""
     waiting = [d for d in waiting_drafts(session.repo, older_than) if not _expired(session, d)]
@@ -439,7 +433,7 @@ class Builder:
                 *(c["id"] for c in Outbox(self.session.repo).load() for e in c.get("evidence", []) if pages.stem_of(e["path"]) in cited and e["path"] in self.view and e["path"] not in main)], list(dict.fromkeys(i for p in guides for i in self.layers.get(p, [])))
 
     def _scope_problem(self, path: str) -> str | None:
-        problem = scope_problem(path, self.view.scopes(), self.session.shut)
+        problem = scope_problem(path, self.view.scopes())
         if problem and f"{BUNDLE}/{scope_of(path)}/.gitkeep" in self.session.hidden:
             raise Unreadable([f"{BUNDLE}/{INDEX}"], f"scope「{scope_of(path)}」を足す書き込みは、まだ公開していなくて、重ねて読めない。")
         # 別のプロジェクトで書きかけた下書きの続きは、書いた時の scope にも置ける

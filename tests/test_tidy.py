@@ -8,12 +8,12 @@ from contextlib import contextmanager
 from unittest import mock
 
 from helpers import MARK, NOW, WikiTest, evidence, git, page, section, swapped
-from llm_wiki import check, pages, save, search, settings
+from llm_wiki import check, pages, save, search
 from llm_wiki.browse import find, views
 from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library
 from llm_wiki.browse.related import Related
-from llm_wiki.common import X_CLOSED, X_QUESTION, X_SEEN, X_SEEN_BY_PERSON, X_UNUSED, WikiError
+from llm_wiki.common import X_CLOSED, X_QUESTION, X_SEEN, X_SEEN_BY_PERSON, X_UNUSED
 from llm_wiki.repo import GitError, Repo, Tree
 from llm_wiki.session import QUIET_WAIT, Session
 from test_browse_wiki import OTHER, raw
@@ -375,95 +375,6 @@ class CloseTogetherTest(Case):
         self.assertIn("「使わない」にしてよいか", self.a.wiki("status"))
 
 
-class ScopeTest(Case):
-    def setUp(self) -> None:
-        super().setUp()
-        self.put(net__tls__a=sound("証明書の話", "証明書。", tags='["cert"]'), net__tls__b=raw("前の話", "前。", status="deprecated", superseded_by='"/common/c.md"'), common__c=sound("ほかの証明書", "[証明書](../net/tls/a.md)も見る。"))
-        self.world.seed({"wiki/index.md": self.world.read("wiki/index.md").rstrip("\n") + "\n* [net](net/) - 通信まわり\n* [render](render/)\n"})
-        self.index = self.world.read("wiki/index.md")
-
-    def shut(self, pc=None, *args: str) -> str:
-        return (pc or self.a).admin("close-scope", "net", "--why", WHY, *(args or ("--yes",)))
-
-    def test_pages_are_hidden_without_being_rewritten(self) -> None:
-        text, count = self.world.read("net/tls/a"), self.world.commits()
-        self.assertIn("まだ何も変えていない", self.shut(self.a, "--wiki", self.world.url))
-        self.assertEqual(self.world.commits(), count)
-        self.assertIn("公開した", self.shut())
-        self.assertEqual((self.world.commits(), self.world.read("net/tls/a")), (count + 1, text))
-        self.assertIn("scope net を閉じる", git("log", "-1", "--format=%s", "main", cwd=self.world.remote))
-        for args in (("search", "証明書"), ("list",), ("maintain",), ("search", "--tag", "tls")):
-            with self.subTest(args=args):
-                got = self.b.wiki(*args)
-                self.assertNotIn("net/tls/a", got)
-        self.assertEqual(self.hits(self.b, "前の話"), ["common/c"])  # ほかの scope への案内は、そのまま
-        shown = self.b.wiki("show", "net/tls/a")
-        for told in ("状態: 使わない(2026-12-22、alice が決めた) / 書いた人", "scope net ごと、使わないことにしてある(2026-12-22、alice が決めた)", f"closed_why: {WHY}", "証明書。"):
-            self.assertIn(told, shown)
-        self.assertIn("net/tls/a(使わない", self.b.wiki("list", "--state", "closed"))
-        self.assertIn("net(使わない: 2026-12-22、alice", self.b.admin("scopes"))
-        self.assertIn("エラー 0 件 / 警告 0 件", self.b.wiki("lint"))
-        self.assertIn("もう閉じてある", self.shut(self.b))
-        # 開けると、前と 1 文字も違わない
-        self.assertIn("公開した", self.b.admin("open-scope", "net", "--yes"))
-        self.assertEqual(self.world.read("wiki/index.md"), self.index)
-        self.assertEqual(self.hits(self.a, "証明書"), ["common/c", "net/tls/a"])
-        self.assertIn("閉じていない", self.a.admin("open-scope", "net", "--yes"))
-
-    def test_no_new_pages(self) -> None:
-        c = self.world.pc("carol", scope="net")
-        self.shut()
-        got = self.assertState(c.save(evidence(), page("net/x")), "errors")
-        self.assertIn("「使わない」にしてあるので、新しいページを置けない", got)
-        self.assertNotIn("`net/`", c.guide("ingest"))
-        self.assertIn("scope net は、使わないことにしてある", c.guide("ingest"))
-        self.assertState(self.a.save(section("move", "common/c", base=self.a.base("common/c"), to="net/c"), maintain=True), "errors")
-        # 今あるページは直せる
-        self.assertState(c.approve(c.save(evidence(), page("net/tls/a", title="証明書の話", body="**要点**: 期限。[^log]", base=c.base("net/tls/a")))), "published")
-
-    def test_a_page_that_was_waiting_does_not_slip_in(self) -> None:
-        c = self.world.pc("carol", scope="net")
-        c.wiki("search", "x")
-        self.offline(True)
-        self.assertState(c.approve(c.save(evidence(), page("net/x"))), "pending")
-        self.offline(False)
-        self.shut()
-        self.assertIn("「使わない」にした scope", c.wiki("search", "x"))
-        self.assertNotIn("wiki/net/x.md", self.world.files())
-
-    def test_what_cannot_be_closed(self) -> None:
-        for args, told in ((("close-scope", "common", "--why", WHY), "閉じられない"), (("close-scope", "none", "--why", WHY), "は無い"), (("close-scope", "net", "--why", " "), "1 行"),
-                           (("close-scope", "net", "--why", f"鍵 {KEY}"), "書けないもの"), (("add-scope", "x", "--description", "説明 **使わない**(2026-01-01 a: b)"), "書けない")):
-            with self.subTest(args=args[:2]):
-                got = self.a.admin(*args, "--yes")
-                self.assertIn(told, got)
-                self.assertNotIn(KEY, got)
-        self.assertEqual(self.world.read("wiki/index.md"), self.index)
-        # 手で common に付けても、効かない。点検が知らせる
-        self.world.seed({"wiki/index.md": re.sub(r"(\[common\]\(common/\)[^\n]*)", r"\1 **使わない**(2026-01-01 a: b)", self.index)})
-        self.assertEqual(self.hits(self.a, "証明書"), ["common/c", "net/tls/a"])
-        self.assertIn("印を読めない行がある", self.a.wiki("lint"))
-
-    def test_together_with_another_scope(self) -> None:
-        """つながらない間に閉じた分と、その間にほかの人が足した scope が、両方とも残る。"""
-        self.b.wiki("search", "x")
-        self.offline(True)
-        self.assertIn("まだ公開できていない", self.shut(self.b))
-        self.offline(False)
-        self.a.admin("add-scope", "audio", "--description", "音まわり", "--yes")
-        self.b.wiki("search", "x")
-        rows = pages.scope_rows(self.world.read("wiki/index.md"))
-        self.assertEqual((rows["audio"], rows["net"][1]["closed_why"]), (("音まわり", None), WHY))
-
-    def test_when_the_list_is_out_of_reach(self) -> None:
-        self.shut()
-        c = self.world.pc("carol")
-        with self.world.out_of_reach("wiki/index.md"):
-            got = c.wiki("search", "証明書")
-        self.assertIn("net/tls/a", got)
-        self.assertIn("使わないことにした scope があっても", got)
-
-
 class QuestionTest(Case):
     ASK = "人に聞くことが残っている"
 
@@ -647,24 +558,10 @@ class ScreenTest(ScreenCase):
         self.assertEqual(self.found(library, "state:/使わ/"), ["common/b"])
         self.assertEqual(self.found(library, "from:common/a"), ["common/b"])
         got = views.page(library, "common/b")
-        self.assertEqual((got["state"], got["next"], got["successor"], got["closed"]), ("deprecated", "", "", {"at": NOW, "user": "alice", "why": WHY, "scope": ""}))
+        self.assertEqual((got["state"], got["next"], got["successor"], got["closed"]), ("deprecated", "", "", {"at": NOW, "user": "alice", "why": WHY}))
         self.assertTrue(got["blocks"])
         self.assertEqual(views.page(library, "common/a")["broken"], [])
         self.assertIsNone(views.page(library, "common/c")["closed"])
-
-    def test_a_closed_scope_and_back(self) -> None:
-        index = self.world.read("wiki/index.md")
-        self.put(net__a=sound("影の話", "影。"))
-        first = self.library()
-        self.a.admin("close-scope", "net", "--why", WHY, "--yes")
-        shut = self.library(first)
-        self.assertEqual([self.found(at, "影") for at in (first, shut)], [["net/a"], []])
-        self.assertEqual(views.page(shut, "net/a")["closed"], {"at": NOW, "user": "alice", "why": WHY, "scope": "net"})
-        self.assertEqual({s["name"]: (s["description"], bool(s["closed"])) for s in shut.scopes}["net"], ("", True))
-        self.assertNotIn("net/a", json.dumps(Checked().look(shut)["rows"]))
-        self.world.seed({"wiki/index.md": index})
-        self.assertEqual(self.found(self.library(shut), "影"), ["net/a"])
-        self.assertNotEqual(first.version, shut.version)
 
     def test_a_settled_page_comes_first(self) -> None:
         self.put(common__a=sound("影の話", "影。", status="draft", verified="[]"), common__b=sound("影の話", "影。"))
@@ -708,40 +605,6 @@ class ReopenTest(Case):
             with self.subTest(name=name):
                 self.assertState(self.a.save(section("reopen", name, base=self.a.base(name))), "published")
                 self.assertNotEqual(self.world.doc(name).get("status"), "deprecated")
-
-    def test_together_with_its_scope(self) -> None:
-        self.put(net__a=sound("甲の話", "甲。"), net__b=sound("乙の話", "乙。"))
-        self.close(self.a, "net/a")
-        self.a.admin("close-scope", "net", "--why", WHY, "--yes")
-        shown = self.b.wiki("show", "net/a")
-        self.assertIn("scope net も、使わないことにしてある(2026-12-22、alice が決めた)", shown)
-        self.assertIn("open-scope", shown)
-        for name in ("net/a", "net/b"):  # net/b は、自分は閉じていない
-            with self.subTest(name=name):
-                got = self.assertState(self.b.save(section("reopen", name, base=self.b.base(name))), "published")
-                self.assertIn(f"{name}: scope net ごと閉じてある", got)
-        self.assertEqual(self.hits(self.b, "甲の話"), [])
-
-    def test_leaving_the_closed_scope(self) -> None:
-        """閉じた scope から、開いている scope へ移す・まとめるなら、検索に出ないとは言わない。"""
-        self.put(net__a=sound("甲の話", "甲。"), net__b=sound("乙の話", "乙。", status="draft", verified="[]"), common__c=sound("丙の話", "丙。"))
-        for name in ("net/a", "net/b"):
-            self.close(self.a, name)
-        self.a.admin("close-scope", "net", "--why", WHY, "--yes")
-        base = self.b.base("net/a")
-        got = self.assertState(self.b.save(section("reopen", "net/a", base=base), section("move", "net/a", base=base, to="render/a")), "published")
-        self.assertNotIn("ごと閉じてある", got)
-        self.assertIn("render/a", self.hits(self.a, "甲の話"))
-        base = self.b.base("net/b")
-        got = self.b.save(section("reopen", "net/b", base=base), section("retire", "net/b", base=base, to="common/c", to_base=self.b.base("common/c")))
-        self.assertNotIn("ごと閉じてある", self.assertState(self.b.approve(got), "published"))
-
-    def test_a_reason_with_a_link(self) -> None:
-        """閉じた理由に、これから足す scope へのリンクがあっても、一覧の行は足される。"""
-        self.put(net__a=sound("甲の話", "甲。"))
-        self.a.admin("close-scope", "net", "--why", "[audio](audio/) に移した", "--yes")
-        self.a.admin("add-scope", "audio", "--description", "音まわり", "--yes")
-        self.assertEqual(pages.scope_rows(self.world.read("wiki/index.md"))["audio"], ("音まわり", None))
 
 
 class AnswerTest(Case):
@@ -1281,8 +1144,8 @@ class CountTest(Case):
     """使わないページと、未点検のページの数え方。"""
 
     def test_closed_pages_do_not_crowd_out_a_twin(self) -> None:
-        self.put(common__one=sound("Gradle のキャッシュが壊れて止まる", "甲。"), **{f"net__p{i}": sound(f"Gradle のキャッシュが壊れる {i}", "乙。") for i in range(35)})
-        self.a.admin("close-scope", "net", "--why", WHY, "--yes")
+        mark = f'{{ by: "claude-code/x", at: "{NOW}", x-llm-wiki-user: "alice", why: "{WHY}" }}'
+        self.put(common__one=sound("Gradle のキャッシュが壊れて止まる", "甲。"), **{f"net__p{i}": sound(f"Gradle のキャッシュが壊れる {i}", "乙。", status="deprecated", x_llm_wiki_closed=mark) for i in range(35)})
         got = self.assertState(self.a.save(evidence(), page("common/new", title="Gradle のキャッシュが壊れる", keywords="gradle")), "similar")
         self.assertIn("common/one", got)
 
@@ -1301,22 +1164,15 @@ class CountTest(Case):
         self.assertNotRegex(got, r"似た名前のタグ: .*linker\b")
 
 
-class ShutScreenTest(ScreenCase):
-    """閉じた scope と、画面の返事・設定。"""
+class AroundTest(ScreenCase):
+    """画面に出す、変更の一覧と、近いページ。"""
 
     def test_the_change_is_told(self) -> None:
         self.put(net__a=sound("影の話", "影。"))
-        self.a.admin("close-scope", "net", "--why", WHY, "--yes")
+        self.a.admin("add-scope", "audio", "--description", "音まわり", "--yes")
         first = views.changes(self.library(), limit=2)
         self.assertEqual([(c["files"], c["home"]) for c in first[:1]], [([], True)])
         self.assertFalse(first[1]["home"])
-
-    def test_a_page_that_cannot_be_read_is_still_closed(self) -> None:
-        self.put(net__a=sound("影の話", "影。"))
-        self.a.admin("close-scope", "net", "--why", WHY, "--yes")
-        with self.world.out_of_reach("net/a"):
-            library = Library(Session(url=self.world.url, latest=True))
-        self.assertEqual(library.states["wiki/net/a.md"], "deprecated")
 
     def test_closed_pages_are_not_recommended(self) -> None:
         mark = f'{{ by: "claude-code/x", at: "{NOW}", x-llm-wiki-user: "alice", why: "{WHY}" }}'
@@ -1327,22 +1183,3 @@ class ShutScreenTest(ScreenCase):
         self.assertNotIn("common/b", got)
         self.assertEqual(got["common/c"], ["link"])
         self.assertIn("tag", got["common/d"])
-
-    def test_the_project_cannot_start_using_it(self) -> None:
-        self.put(net__a=sound("影の話", "影。"))
-        folder = self.world.dir / "somewhere"
-        folder.mkdir()
-        project = {"do": "project", "folder": str(folder), "wiki": self.world.url, "write": ""}
-        self.assertTrue(self.ask(**project, scope="net", yes=True)["exists"])
-        self.a.admin("close-scope", "net", "--why", WHY, "--yes")
-        self.assertEqual(self.ask(do="wiki", wiki=self.world.url)["shut"], ["net"])
-        # 前からそうなっているプロジェクトの、ほかの設定は変えられる
-        self.assertTrue(self.ask(**{**project, "write": "ask"}, scope="net", yes=True)["changed"])
-        self.ask(**project, scope="render", yes=True)
-        self.assertRaisesRegex(WikiError, "open-scope net", self.ask, **project, scope="net")
-        self.assertIn("open-scope net", self.assertState(self.a.admin("setup-project", "--dir", str(folder), "--scope", "net"), "errors"))
-        self.a.admin("open-scope", "net", "--yes")
-        self.assertTrue(self.ask(**project, scope="net")["changed"])
-
-    def ask(self, yes: bool = False, **wanted) -> dict:
-        return settings.handle({**wanted, "yes": yes})

@@ -60,7 +60,7 @@ class PageTest(MessageCase):
             with self.subTest(fields=fields):
                 self.assertState(self.a.save(section("page", FOO, base=self.a.base(FOO), **fields)), "published")
                 self.assertNote(f"wiki: タグや日数を直す「{TITLE}」", "", f"- タグや日数を直す: {FOO}")
-        self.a.admin("purge", "common/gone", "--yes")
+        self.world.seed({"wiki/common/gone.md": None})
         for fields, *lines in (({}, f"wiki: リンクを直す「{TITLE}」", "", f"- リンクを直す: {FOO}"),
                                ({"tags": "msvc"}, f"wiki: リンクを直す「{TITLE}」(ほか 1 件)", "", f"- リンクを直す: {FOO}「{TITLE}」", f"- タグや日数を直す: {FOO}「{TITLE}」")):
             with self.subTest(fields=fields):
@@ -329,10 +329,6 @@ class OwnTest(MessageCase):
     def test_scopes(self) -> None:
         self.a.admin("add-scope", "gpu", "--description", "GPU まわり", "--yes")
         self.assertNote("wiki: scope gpu を足す", "", "GPU まわり")
-        self.a.admin("close-scope", "gpu", "--why", "もう作っていない", "--yes")
-        self.assertNote("wiki: scope gpu を閉じる", "", "もう作っていない")
-        self.a.admin("open-scope", "gpu", "--yes")
-        self.assertNote("wiki: scope gpu を開ける")
 
     def test_what_a_scope_is_for_is_checked(self) -> None:
         """説明は、`wiki/index.md` にも、コミットの文にも残る。どこから足しても、同じ確かめをする。"""
@@ -348,21 +344,10 @@ class OwnTest(MessageCase):
         """PC のユーザー名が GitHub の名前と同じ人は、ページの文章と同じように、自分のリポジトリのことを書ける。"""
         text = "https://gitlab.com/alice/app の話"
         with mock.patch.object(check, "local_names", return_value=["alice"]):
-            for args, head in ((("add-scope", "gpu", "--description"), "wiki: scope gpu を足す"), (("close-scope", "gpu", "--why"), "wiki: scope gpu を閉じる")):
-                with self.subTest(head=head):
-                    self.assertIn("この PC のユーザー名", self.assertState(self.b.admin(*args, text, "--yes"), "errors"))
-                    self.a.admin(*args, text, "--yes")
-                    self.assertNote(head, "", text)
-
-    def test_what_is_erased_is_not_named(self) -> None:
-        """消すものの題名は、履歴に写さない。"""
-        self.a.write(evidence("two", title="消したい根拠"), page("common/two", body="**要点**: 影。[^two]", **SHADOW))
-        [path] = [f for f in self.world.files() if "/raw/" in f]
-        self.a.admin("purge", path, "--yes")
-        self.assertNote(f"wiki: {path[5:-3]} を消す")
-        self.assertState(self.a.save(section("move", "common/two", base=self.a.base("common/two"), to="render/two")), "published")
-        self.a.admin("purge", "render/two", "--yes")  # 移した跡の案内も、一緒に消える
-        self.assertNote("wiki: render/two を消す(ほか 1 件)", "", "- 消す: render/two", "- 消す: common/two")
+            args = ("add-scope", "gpu", "--description", text, "--yes")
+            self.assertIn("この PC のユーザー名", self.assertState(self.b.admin(*args), "errors"))
+            self.a.admin(*args)
+            self.assertNote("wiki: scope gpu を足す", "", text)
 
     def test_a_title_that_cannot_be_read(self) -> None:
         for text in (None, "---\ntitle: [\n---\n", "本文だけ"):
@@ -408,7 +393,7 @@ class WhyTest(WrittenCase):
         """リンクだけの直しに付いた理由は、どこにも残らないので、審査役にも見せない。"""
         self.a.write(evidence(), page("common/gone", title="音が途切れる", keywords="gone"))
         self.a.write(page(base=self.a.base(FOO), body=f"**要点**: [前](/common/gone.md) を見る。[^{self.stem()}]", why=WHY))
-        self.a.admin("purge", "common/gone", "--yes")
+        self.world.seed({"wiki/common/gone.md": None})
         shown = self.a.wiki("packet", self.a.save(evidence("two"), page("common/two", body="**要点**: 影。[^two]", **SHADOW), section("page", FOO, base=self.a.base(FOO), why="リンクを外した。") + f"\n---\n**要点**: 前 を見る。[^{self.stem()}]").id)
         self.assertIn("行き先の無くなったリンクだけを直し", shown)
         self.assertNotIn("リンクを外した。", shown)

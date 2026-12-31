@@ -837,7 +837,7 @@ class ReadOnlyTest(WikiTest):
             self.assertIn("登録していない wiki", got)
             self.assertIn("common/build/foo", got)
             self.assertState(a.save(evidence(), page("common/x", title="x の話", keywords="x")), "not_set_up")
-        self.assertIn("先に setup-user で", a.admin("purge", "common/build/foo", "--wiki", self.world.url, "--yes"))
+        self.assertIn("先に setup-user で", a.admin("add-scope", "gpu", "--description", "計算", "--wiki", self.world.url, "--yes"))
         self.assertEqual((self.world.commits(), a.outbox()), (before, []))
 
     def test_an_old_plugin_reads_but_does_not_write(self) -> None:

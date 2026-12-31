@@ -11,9 +11,8 @@ import unittest
 from unittest import mock
 
 from helpers import APART, BY, MARK, NOW, ROOT, SCRIPTS, WikiTest, evidence, git, page, repo_module, section
-import wiki_admin
 from llm_wiki import publish as publish_module, save
-from llm_wiki.common import write_text
+from llm_wiki.common import parse_time, write_text
 from llm_wiki.repo import MAIN, VIEW, Busy, Done, Repo, file_lock
 
 THREE = "**要点**: a。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^log]"
@@ -921,7 +920,7 @@ class ResendTest(PublishCase):
         self.offline(True)
         self.assertState(b.approve(b.save(evidence("chk"), checked)), "pending")
         self.offline(False)
-        self.assertIn("消した", a.admin("purge", "common/build/foo", "--yes"))
+        self.world.seed({"wiki/common/build/foo.md": None})
         self.retry_now(b)
         b.wiki("search", "x")
         self.assertEqual(b.outbox(), [])
@@ -1446,25 +1445,6 @@ class RefusedTest(PublishCase):
             self.assertState(a.approve(fixed), "published")
         self.assertNotIn("NGWORD", self.everything())
 
-    def test_purge_of_evidence_that_was_never_published(self) -> None:
-        a = self.world.pc("alice")
-        with self.refuse("NGWORD"):
-            self.assertState(a.approve(a.save(evidence(body="NGWORD"), page())), "pending")
-        on_top = f"**要点**: 重ねた文。[^{self.stem_of(a, 'common/build/foo')}]"
-        a.repo.update_state(retry_after=time.time() + 60)
-        top = self.assertState(a.save(page(base=a.base("common/build/foo"), body=on_top)), "review")
-        with mock.patch.object(Repo, "push", return_value="通信できない"):
-            self.assertState(a.approve(top), "pending")
-        path = next(e["path"] for f in a.outbox() for e in json.loads(f.read_text(encoding="utf-8"))["evidence"])
-        self.retry_now(a)
-        self.assertIn("まだ公開していない書き込み", a.admin("purge", path[len("wiki/"):]))
-        self.assertEqual((len(a.outbox()), self.world.commits()), (2, 1))
-        self.assertIn("取り消した", a.admin("purge", path[len("wiki/"):], "--yes"))
-        self.assertEqual(a.outbox(), [])
-        self.assertIn(top.id, a.wiki("search", "x"))  # 上に重ねた分は、下書きに戻る
-        a.write(evidence(), page("common/next", title="次の話", keywords="next"))
-        self.assertNotIn("NGWORD", self.everything())
-
     def test_discard_an_unpublished_change(self) -> None:
         a = self.world.pc("alice", submit="manual")
         reply = a.save(evidence(), page())
@@ -1484,14 +1464,6 @@ class RefusedTest(PublishCase):
         self.assertIn("取り消した", got)
         self.assertIn(f"{top.id}(common/build/foo)は、公開せずに下書きに戻した", got)
         self.assertIn(f"- {top.id}(errors): common/build/foo — 土台にした書き込み(common/build/foo)を取り消した", a.wiki("status"))
-
-    def test_cancelling_all_the_layers_of_a_page_leaves_no_draft(self) -> None:
-        a = self.world.pc("alice", submit="manual")
-        self.assertState(a.approve(a.save(evidence(), page())), "queued")
-        text = f"**要点**: 重ねた文。[^{self.stem_of(a, 'common/build/foo')}]"
-        self.assertState(a.approve(a.save(page(base=a.base("common/build/foo"), body=text))), "queued")
-        self.assertIn("どこにも公開していない", a.admin("purge", "common/build/foo", "--yes"))
-        self.assertEqual((a.outbox(), list((a.repo.dir / "drafts").glob("*.json"))), ([], []))
 
     def test_the_reason_stays_until_it_is_fixed(self) -> None:
         """断られた理由は、別のセッションが中身を読むだけでは消えず、直すまで先へ進まない。"""
@@ -1527,22 +1499,13 @@ class RefusedTest(PublishCase):
         reply = a.save(evidence(body="NGWORD"), page())
         self.offline(True)
         self.assertState(a.approve(reply), "pending")
+        [seen] = publish_module.Outbox(a.repo).load()
         self.offline(False)
-        real = publish_module.withdraw
-
-        def late(*args, **kwargs):
-            self.retry_now(a)
-            with mock.patch("llm_wiki.save.withdraw", real), mock.patch.object(wiki_admin, "withdraw", real):
-                other = subprocess.run([*APART, "search", "x"], cwd=a.project, env={**os.environ, "LLM_WIKI_HOME": str(a.home)}, capture_output=True)
-                self.assertEqual(other.returncode, 0)
-            return real(*args, **kwargs)
-
-        with mock.patch.object(wiki_admin, "withdraw", late):
-            out = a.admin("purge", "common/build/foo", "--yes")
-        self.assertIn("鍵が入っていたなら、その鍵を無効にする", out)
-        self.assertNotIn("どこにも公開していない", out)
-        self.assertNotIn("wiki/common/build/foo.md", self.world.files())
+        self.retry_now(a)
+        a.wiki("search", "x")
+        self.assertIsNone(publish_module.withdraw(a.repo, {}, parse_time(NOW), seen, keep=False))
         self.assertIn("もう公開されている", a.wiki("discard", reply.id))
+        self.assertIn("wiki/common/build/foo.md", self.world.files())
         self.assertIn("これで終わり", self.assertState(a.save_again(reply.id), "published"))
 
     def test_the_reviewer_does_not_send_for_others(self) -> None:

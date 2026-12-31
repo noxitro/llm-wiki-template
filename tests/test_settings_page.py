@@ -203,7 +203,7 @@ class WarningTest(PageCase):
         for do in ("wiki", "init", "scope", "confirm", "policy", "history"):
             with self.subTest(do=do):
                 self.assertIn("登録していない wiki", self.refused(pc, yes=True, do=do, wiki="https://example.com/other/wiki.git"))
-        self.assertIn("分からない", self.refused(pc, yes=True, do="purge", wiki=self.world.url))
+        self.assertIn("分からない", self.refused(pc, yes=True, do="none", wiki=self.world.url))
         self.assertIn("外すものが無い", self.refused(pc, yes=True, do="remove", wiki="https://example.com/other/wiki.git"))
 
     def test_a_wiki_anyone_can_read_is_told(self) -> None:

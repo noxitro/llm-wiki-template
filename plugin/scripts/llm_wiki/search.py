@@ -180,13 +180,12 @@ def fts5_available() -> bool:
 class Index:
     """ある読む位置の、全ページの索引。"""
 
-    def __init__(self, repo: Repo, tree: Tree, config: dict, use_fts: bool | None = None, shut: dict[str, dict] | None = None, wait: float | None = None) -> None:
-        """shut は、閉じた scope(pages.closed_scopes)。索引のファイルには書かず、読むときに当てる(開け閉めしても、ページの番号は変わらない)。wait は、手元に無いページを待つ秒数(Tree.read_many)。"""
+    def __init__(self, repo: Repo, tree: Tree, config: dict, use_fts: bool | None = None, wait: float | None = None) -> None:
+        """wait は、手元に無いページを待つ秒数(Tree.read_many)。"""
         self.repo = repo
         self.wait = wait
         self.tree = tree
         self.config = config
-        self.shut = shut or {}
         self.use_fts = fts5_available() if use_fts is None else use_fts
         self.absent: list[str] = []  # 中身を取り寄せられなかったページ。索引に前の文章があっても、読んだ結果には入れない
         self.db = self._open()
@@ -301,10 +300,7 @@ class Index:
     # -- 読む
 
     def all(self) -> dict[str, dict]:
-        return self._read(lambda: {path: self._meta(path, meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta not in ("{}", "null") and path not in self.absent})
-
-    def _meta(self, path: str, meta: str) -> dict:
-        return pages.as_closed(json.loads(meta), self.shut.get(scope_of(path)))
+        return self._read(lambda: {path: json.loads(meta) for path, meta in self.db.execute("SELECT path, meta FROM pages ORDER BY path") if meta not in ("{}", "null") and path not in self.absent})
 
     def unreadable(self) -> list[str]:
         """壊れていて、ページとして読めないもの。検索には出ない。"""
@@ -327,7 +323,7 @@ class Index:
                                    "JOIN pages ON pages.id = best.id ORDER BY best.score, pages.path", (match, limit)).fetchall()
         else:
             rows = self._scan(tokens)[:limit if limit >= 0 else None]
-        return [(-score, path, self._meta(path, meta)) for score, path, meta in rows if path not in self.absent]
+        return [(-score, path, json.loads(meta)) for score, path, meta in rows if path not in self.absent]
 
     def _scan(self, tokens: list[str]) -> list[tuple[float, str, str]]:
         """FTS5 の無い Python のための、FTS5 の bm25 と同じ点数付け(小さいほど、よく当たっている)。"""

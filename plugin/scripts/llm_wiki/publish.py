@@ -36,7 +36,7 @@ UNREVIEWED = "Wiki-Unreviewed"
 _CHANGE_ID = r"[0-9]{14}-[0-9a-z]{8,12}"
 _BASE_RE = re.compile(r"^(u?)([0-9a-f]{40}(?:[0-9a-f]{24})?)((?:\+" + _CHANGE_ID + ")*)$")
 OUTDATED = "プラグインが古いので、この wiki には書けない。人に、プラグインの更新を頼む"
-EMPTY = "wiki がまだ空。先に、人が wiki-manage スキルで最初の中身を作る"
+EMPTY = "wiki がまだ空。先に、人が設定の画面(`/wiki-settings`)で最初の中身を作る"
 NOT_FETCHED = "この PC には、wiki の中身をまだ取り込めていない(空なのかどうかは分からない)。つながるときに、もう一度動かす"
 
 
@@ -53,14 +53,6 @@ def wiki_format(tree: Tree) -> int:
     except YamlError:
         value = None
     return value if isinstance(value, int) else FORMAT
-
-
-def _removes(change: dict) -> bool:
-    """ファイルを消す操作か。ためてある分があっても、先に、これだけを出す。
-
-    後に当てると、下見で見せていないページまで消える。一緒に出すと、消せなかったときに、ほかの分を「消すページが無い」という理由で下書きに戻してしまう。
-    """
-    return any(op["op"] == "purge" for op in change["ops"])
 
 
 class Outbox:
@@ -88,12 +80,7 @@ class Outbox:
         return self.dir / f"{change['id']}.json"
 
     def save(self, change: dict) -> None:
-        """ロックの中で呼ぶ。順番は番号で持つ(時計は、戻ることも、同じ秒に重なることもある)。
-
-        消す操作は残さない。後で自動で出すと、その間にほかの人が同じ名前で書いたページまで消すことがある。出せなければ、もう一度頼んでもらう。
-        """
-        if _removes(change):
-            return
+        """ロックの中で呼ぶ。順番は番号で持つ(時計は、戻ることも、同じ秒に重なることもある)。"""
         if not change.get("seq"):
             change["seq"] = max((c.get("seq") or 0 for c in self.load()), default=0) + 1
         write_json(self._file(change), change)
@@ -160,8 +147,8 @@ def remember_lost(repo: Repo, change: dict) -> None:
 
 
 def _name(op: dict) -> str:
-    """見せるときの、操作の相手の名前。消すファイルの名前は、UTF-8 でないことがある。"""
-    return f"scope {op['name']}" if op["op"] in ("shut", "unshut", "scope") else visible(short(op["path"]))
+    """見せるときの、操作の相手の名前。"""
+    return f"scope {op['name']}" if op["op"] == "scope" else visible(short(op["path"]))
 
 
 def names_of(change: dict) -> str:
@@ -315,12 +302,12 @@ VERBS = {
     "new": "新しく書く", "page": "直す", "links": "リンクを直す", "tags": "タグや日数を直す", "status": "状態を決め直す", "restore": "状態を決め直して、確定にする", "term": "期限を決め直す", "tidy": "書き方をそろえる",
     "verify": "確かめる", "settle": "確かめて、確定にする", "move": "移す", "retire": "まとめる", "close": "使わないことにする", "reopen": "また使う", "leave": "根拠だけを残す",
     "seen": "見直す", "spared": "使わない根拠の印を外す", "question": "人に聞くことを残す", "answered": "答えの済んだ質問を外す",
-    "shut": "閉じる", "unshut": "開ける", "scope": "足す", "init": "始める", "purge": "消す",
+    "scope": "足す", "init": "始める",
 }
-# 題名を書かないもの。消すものの題名は、履歴に写さない
-UNTITLED = ("shut", "unshut", "scope", "init", "purge")
+# 相手がページでないので、題名を書かないもの
+UNTITLED = ("scope", "init")
 # 呼び名に添える 1 行(何のことか・なぜか)が、操作のどの項目にあるか。ここに無いものには添えない(審査を通していない `why` が付いていることがある)
-_TOLD = {"page": "why", "close": "why", "shut": "why", "scope": "description", "question": "text", "answered": "text"}
+_TOLD = {"page": "why", "close": "why", "scope": "description", "question": "text", "answered": "text"}
 # コミットの文にあると、読んだ側が動く書き方と、動かなくするための空白の入れ方
 _ACTS = (
     (re.compile(r"\[(skip[ _-][\w-]+|[\w-]+[ _-]skip|no[ _-]ci)\]", re.ASCII | re.IGNORECASE), r"[ \1 ]"),  # GitHub や GitLab が、ワークフローを動かさない
@@ -466,7 +453,7 @@ def publish(repo: Repo, config: dict, now: datetime, own: dict | None = None, he
         problem = repo.sync()
         queue = [c for c in outbox.load() if held or not c.get("held")]
         if own:
-            queue.insert(0 if _removes(own) else len(queue), own)
+            queue.append(own)
         result.synced = not problem
         if problem:
             result.pending = problem
@@ -523,7 +510,7 @@ def _push_all(repo: Repo, config: dict, now: datetime, queue: list[dict], own: d
             if not batch:
                 result.pending = NOT_FETCHED if tip is None and repo.unsure() else EMPTY
                 break
-        if one_by_one or _removes(batch[0]):
+        if one_by_one:
             batch = batch[:1]
         for change in batch:
             answering = change is own or bool(held and change.get("held"))
@@ -790,7 +777,7 @@ def is_published(repo: Repo, number: str) -> bool:
 def _resting(repo: Repo) -> bool:
     """少し前に出せなかったので、休んでいる。
 
-    時計が大きく戻った PC で、いつまでも待ち続けない。合わせ直されて少し戻っただけなら、休んだままにする(purge の下見の後に、消したい書き込みを出さない)。
+    時計が大きく戻った PC で、いつまでも待ち続けない。合わせ直されて少し戻っただけなら、休んだままにする。
     """
     return 0 < float(repo.state().get("retry_after") or 0) - time.time() <= RETRY_SECONDS * 2
 
@@ -829,7 +816,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
         with repo.lock(timeout=30 if repo.torn() else 3):  # 写しが壊れていれば、別のセッションが作り直すのを待つ
             if offline(repo):  # 待つ間に、別のセッションが、つながらないのを確かめた
                 return rest
-            if waiting and not _resting(repo):  # ロックを待つ間に、purge の下見が、出すのを止めていることがある
+            if waiting and not _resting(repo):  # ロックを待つ間に、別のセッションが、出せないのを確かめていることがある
                 result = publish(repo, config if latest else {**config, "push_attempts": min(config["push_attempts"], QUICK_ATTEMPTS)}, now)
                 notes += result.notes()
                 problem = "" if result.synced else result.pending
