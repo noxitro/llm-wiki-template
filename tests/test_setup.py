@@ -1306,7 +1306,7 @@ class MaintainTest(WikiTest):
         a = self.world.pc("alice")
         a.write(evidence(), page())
         self.world.seed({"wiki/common/build/foo.md": self.world.read("common/build/foo").replace("bar.lib が要る。[", "baz.lib が要る。[")})
-        note = "wiki: x を書く\n\nWiki-Change: 20261222000000-aaaaaaaa\nWiki-Review: pass a/b\n"
+        note = "wiki: 新しく書く「x」\n\n- 新しく書く: net/x\n\nWiki-Change: 20261222000000-aaaaaaaa\nWiki-Review: pass a/b\n"
         stream = "".join(f"commit refs/heads/main\ncommitter b <b@x.y> {1798000000 + i} +0000\ndata {len(note.encode())}\n{note}" + ("from refs/heads/main^0\n" if not i else "")
                          + f"M 100644 inline wiki/net/n{i % 9}.txt\ndata {len(str(i))}\n{i}\n\n" for i in range(700))
         git("fast-import", "--quiet", cwd=self.world.remote, data=stream.encode())

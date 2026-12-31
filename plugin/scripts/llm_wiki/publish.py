@@ -345,7 +345,7 @@ def _told(op: dict) -> str:
 
 def _missed(op: dict, change: dict) -> str:
     """入れなかった操作の呼び名。ふだんの作業の `seen` は、答えの済んだ質問を外すだけ。質問が無ければ、入っていても何も変わらなかったので、空。"""
-    return VERBS[op["op"]] if op["op"] != "seen" or maintains(change) else VERBS["answered"] if op.get("question") else ""
+    return VERBS[op["op"]] if op["op"] != "seen" or maintains(change) else VERBS["answered"] if op["question"] else ""
 
 
 def message(change: dict, outcome: Outcome, tree: Tree) -> str:
@@ -388,7 +388,7 @@ def message(change: dict, outcome: Outcome, tree: Tree) -> str:
     # 一緒に触れただけ(確かめた・タグや日数だけを変えた・移した)のページの文章は、審査していない(report.unreviewed と、画面の履歴が読む)
     only = [path for path in outcome.touched if is_page(path) and path not in (*outcome.rewritten, *outcome.relinked, *outcome.retired)] if reviewed.startswith("pass ") else []
     # 末尾の行の間には、空行を入れない(git が、最後のまとまりだけを読む)
-    return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change.get('plugin'))}Wiki-Review: {reviewed}", *(["Wiki-Unattended: yes"] if change.get("unattended") else []),
+    return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change['plugin'])}Wiki-Review: {reviewed}", *(["Wiki-Unattended: yes"] if change.get("unattended") else []),
                       *(f"{UNREVIEWED}: {path}" for path in only)]) + "\n"
 
 
@@ -398,7 +398,7 @@ def places(subject: str, body: str) -> list[str]:
     return [place for place in found if place not in subject.split()]
 
 
-def plugin_line(version: str | None) -> str:
+def plugin_line(version: str) -> str:
     """書いた時の、プラグインの版。分からなければ、行ごと省く。"""
     return f"Wiki-Plugin: {version}\n" if version else ""
 
@@ -701,7 +701,7 @@ def refresh_view(repo: Repo, config: dict, now: datetime) -> None:
             layers = above
         layered[change["id"]] = laid
     repo.set_view(tree.commit if tree else None)
-    # どの読む位置と書き込みのことかも書く。この記録を知らない版が重ね直すと、これだけが残る
+    # どの読む位置のことかも書く。読む位置を替えてからこの記録を書くまでの間に読まれると、食い違う(read_view が見分ける)
     repo.update_state(view=key, layered=layered, hidden=[tree.commit if tree else tip, skipped])
 
 

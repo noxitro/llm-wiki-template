@@ -207,17 +207,17 @@ class Applier:
     # -- 人への質問
 
     def _answered(self, op: dict, doc: Doc) -> bool:
-        """人への質問に、答えが出たとみなすか。読んだ時に付いていたのと同じ質問で、人がいる作業が渡した直しのときだけ。分からなければ、答えは出ていない。"""
+        """人への質問に、答えが出たとみなすか。読んだ時に付いていたのと同じ質問で、人がいる作業が渡した直しのときだけ。"""
         there = pages.question_of(doc)
-        return bool(there and op.get("attended") and not self.change.get("unattended") and there == op.get("question"))
+        return bool(there and op["attended"] and not self.change.get("unattended") and there == op["question"])
 
     def _replies(self, path: str, doc: Doc) -> list[dict]:
         """同じ変更で、path(まとめる先)に人の答えとして渡した、文章の直しと `seen`。`seen` は後で当たるので、当たらないものは数えない。"""
         def fits(op: dict) -> bool:
             if op["op"] == "page":
                 return path in self.outcome.rewritten
-            return op["path"] not in self.give_up and not any(i in self.lost for i in op.get("needs") or []) and op.get("read") in (None, self.before.get(op["path"]) or text_mark(doc))
-        return [op for op in self.change["ops"] if op["op"] in ("page", "seen") and op.get("attended") and self._live(op["path"]) == path and fits(op)]
+            return op["path"] not in self.give_up and not any(i in self.lost for i in op.get("needs") or []) and op["read"] == (self.before.get(op["path"]) or text_mark(doc))
+        return [op for op in self.change["ops"] if op["op"] in ("page", "seen") and op["attended"] and self._live(op["path"]) == path and fits(op)]
 
     def _tell_asked(self) -> None:
         """直した後も質問が残っているページを、返事に出す。"""
@@ -580,7 +580,7 @@ class Applier:
             if not alone and path not in self.outcome.rewritten:
                 doc.set(X_SEEN_BY_PERSON, format_time(self.now))
             doc.set(X_UNUSED, [r for r in strings_of(doc.get(X_UNUSED)) if r not in op["unused"]] or None)
-        elif not op.get("question"):
+        elif not op["question"]:
             self.outcome.notes.append(f"{short(path)}: 質問は付いていない。ふだんの作業の seen は、答えの済んだ質問を外すだけ(見直した印は、見直しの作業で付ける)")
         if answered := self._answered(op, doc):
             doc.set(X_QUESTION, None)
@@ -732,7 +732,7 @@ def text_mark(doc: Doc) -> str:
     日時で比べると、自分のまだ公開していない書き込みの上に重ねた操作が、当て直すたびに「変わった」とみなされる。
     """
     title = text_of(doc.get("title"))
-    parts = [*(text_of(doc.get(key)) for key in TEXT_FIELDS.values() if key != X_RECHECK_WHEN or doc.get(key)), pages.clean_text(doc.body, title)]
+    parts = [*(text_of(doc.get(key)) for key in TEXT_FIELDS.values()), pages.clean_text(doc.body, title)]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8", "replace")).hexdigest()[:16]
 
 

@@ -116,7 +116,7 @@ class DoubtTest(ProposeCase):
             self.assertNotIn("要らないものとして", self.assertState(self.a.save_again(reply.id), "ask"))
             self.assertState(self.a.wiki("save", "--id", reply.id, "--later", "範囲", stdin=""), "later")
         self.assertIn("要らないものとして", self.assertState(self.a.save_again(reply.id), "ask"))
-        self.assertEqual(json.loads(self.drafts()[0].read_text(encoding="utf-8"))["state"], "doubt")  # 前の版が、日数で消さない名前
+        self.assertEqual(json.loads(self.drafts()[0].read_text(encoding="utf-8"))["state"], "doubt")  # 日がたっても消さない
 
     def test_what_is_waiting_to_go_out_stays_when_refused(self) -> None:
         path = self.a.home / ".llm-wiki.json"

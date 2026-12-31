@@ -547,7 +547,7 @@ class WaitingTest(WaitingCase):
             self.assertState(self.b.save(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]")), "review")
 
     def test_the_record_belongs_to_one_view(self) -> None:
-        """重ねられなかったという記録は、その時の読む位置のもの。別の版か別のセッションが重ね直したら、使わない。"""
+        """重ねられなかったという記録は、その時の読む位置のもの。別のセッションが重ね直したら、使わない。"""
         foo, stem = "common/build/foo", self.world.doc("common/build/foo").get("sources")[0]["id"]
         self.pending(evidence("two"), page(base=self.b.base(foo), description="bob の説明。", body=None), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
         self.a.write(page(base=self.a.base(foo), body=f"**要点**: alice の文。[^{stem}]"))
@@ -559,12 +559,12 @@ class WaitingTest(WaitingCase):
             with self.b.repo.lock():
                 refresh_view(self.b.repo, self.config, self.now)
             self.assertEqual(self.b.repo.state()["hidden"][1], {})
-            self.b.repo.update_state(hidden=before)  # 1.2.0 までは、この記録を書き直さない
+            self.b.repo.update_state(hidden=before)  # 読む位置を替えてから、この記録を書くまでの間
         self.assertNotIn("重ねられない", self.b.wiki("show", foo))
         self.assertState(self.b.save(page(base=self.b.base(foo), description="二つ目の説明。", body=None)), "review")
 
     def test_the_record_ends_with_the_writing(self) -> None:
-        """この記録を知らない版(1.2.0 まで)が、書き込みを取り消しても、もう無い書き込みのことで止め続けない。"""
+        """書き込みを取り消してから、重ね直すまでの間に読んでも、もう無い書き込みのことで止め続けない。"""
         foo, stem = "common/build/foo", self.world.doc("common/build/foo").get("sources")[0]["id"]
         self.pending(page(base=self.b.base(foo), description="bob の説明。", body=None))
         self.a.write(page(base=self.a.base(foo), body=f"**要点**: alice の文。[^{stem}]"))
