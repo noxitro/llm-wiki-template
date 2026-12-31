@@ -69,7 +69,7 @@ class Outcome:
         # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)。確定のままの延長は入らない
         self.settled: list[str] = []
         self.evidence: list[str] = []
-        # 何かを変えた操作。`did` は呼び名(ふつうは操作の種類)。頼まれたのと違うことをしたら、呼び名も場所も、したことの方。コミットの文には、これだけを並べる
+        # 実際に変わったこと。操作に、呼び名(`did`。publish.VERBS のどれか)を添えたもの。頼まれたのと違う所に入れたら、場所もその方。コミットの文には、これだけを並べる
         self.did: list[dict] = []
         self.conflicts: list[Conflict] = []
         # 送り直しで外した操作(確かめた記録と、見直した印)
@@ -86,6 +86,11 @@ class Outcome:
     def needs_review(self) -> bool:
         """文章を書いた・変えた・消したか、確かめた記録で確定に変わったか。"""
         return bool(self.rewritten or self.retired or self.settled)
+
+
+def maintains(change: dict) -> bool:
+    """見直しの作業で書いた変更か。ふだんの作業では、ページの全部は見ていない。"""
+    return bool((change.get("draft") or {}).get("maintain"))
 
 
 def load(tree: Tree, path: str, soft: bool = False) -> Doc | None:
@@ -194,7 +199,8 @@ class Applier:
                     continue
                 done = self._leave(op, c)
             if self.tree.changes != before:
-                self.outcome.did.append({**op, "did": op["op"], **(done or {})})
+                first, *more = done or [{}]
+                self.outcome.did += [{**op, "did": op["op"], **first}, *({"op": op["op"], "path": op["path"], **it} for it in more)]
         self._tell_asked()
         return self.outcome
 
@@ -334,7 +340,7 @@ class Applier:
         doc.body = pages.build_body(title, pages.clean_text(doc.body, title), entries)
         self._write(path, doc)
 
-    def _leave(self, op: dict, conflict: Conflict) -> dict | None:
+    def _leave(self, op: dict, conflict: Conflict) -> list[dict] | None:
         """確かめた記録は諦め、根拠だけを、今あるページに置いておく。見直しの作業が拾う。返すのは、下の操作と同じ。"""
         self.outcome.dropped.append(op)
         stems = [i for i in op.get("evidence") or [] if i in self.evidence]
@@ -349,23 +355,24 @@ class Applier:
                 break
         what = {"verify": "確かめた記録", "seen": "見直した印", "question": "人への質問"}.get(op["op"], "この分")
         self.outcome.notes.append(f"{short(op['path'])}: 今のページに合わせられなかったので、{what}は入れず{f'、根拠だけを {short(placed)} に置いた' if placed else 'に終えた'}")
-        return {"did": "leave", "path": placed} if placed else None
+        return [{"did": "leave", "path": placed}] if placed else None
 
     def _keep_unused(self, doc: Doc, resources: Iterable[str]) -> None:
         """まだ文章に使われていない根拠として、ページに付ける。"""
         used = {text_of(e.get("resource")) for e in dicts_of(doc.get("sources"))}
         doc.set(X_UNUSED, [r for r in dict.fromkeys([*strings_of(doc.get(X_UNUSED)), *resources]) if r not in used] or None)
 
-    # -- 操作。頼まれたのと違うことをしたら、その違い(呼び名の `did`・場所の `path` と `to`)を返す
+    # -- 操作。操作の種類だけでは言い表せないときは、したこと(呼び名の `did` と、違っていれば場所の `path`・`to`)を、変わった項目から決めて返す
 
-    def _page(self, op: dict) -> dict | None:
+    def _page(self, op: dict) -> list[dict]:
         path, base = op["path"], op.get("base")
         if load(self.tree, path) is None and base is None:
             self._new_page(op)
-            return None
+            return [{"did": "new"}]
         doc = self._open(op)
         if base is None:
             raise Conflict("exists", path)
+        was = Doc(doc.fields)
         self.before[path] = text_mark(doc)
         current = snapshot(doc, path, self.tree)
         text = pages.one_sentence_per_line(pages.rewrite_links(op["text"], path, self.tree.__contains__, follow=self._live)) if op.get("text") is not None else base["text"]
@@ -383,14 +390,13 @@ class Applier:
         odd = pages.odd_status(doc)
         if odd and self.change.get("unattended") and (relinked or not changed):  # 確定から外した人の代わりに、AI が戻さない
             self.outcome.notes.append(f"{short(path)}: status の「{odd[:40]}」は、この wiki が知らない値。人が見ていない実行なので、残した(人がいる作業で直す)")
-            odd = ""
         elif odd:
             doc.set("status", "draft")  # この後で、記録から決め直す
             self.outcome.notes.append(f"{short(path)}: status の「{odd[:40]}」は、この wiki が知らない値なので、記録から決め直した")
         expired, before, limit = not self._in_term(doc) and pages.expected_status(doc, self.config)[0] == "stable", doc.get(X_VALID_DAYS), doc.get("stale_after")
         own = pages.own_limit(doc, self.config)
         doc.set(X_VALID_DAYS, merged["valid_days"])
-        if own:  # 前の日数で決めた期限を、ほかの道具が決めた早い期限と取り違えない
+        if own and (merged["valid_days"] != before or not pages.odd_status(doc)):  # 前の日数で決めた期限を、ほかの道具が決めた早い期限と取り違えない。知らない status を残すなら、期限も残す(pages.settle)
             doc.set("stale_after", None)
         if expired and (relinked or not changed) and self._in_term(doc):  # 確かめ直しも審査も無しに、確定へ戻る道になる
             doc.set(X_VALID_DAYS, before)
@@ -413,11 +419,17 @@ class Applier:
                 doc.set(X_CREATED, format_time(self.now)[:10])
         doc.body = merged["text"]
         self._finish(path, doc, base)
-        if not odd or path in self.outcome.rewritten:
-            return None
-        if self._in_term(doc):  # 文章はそのままで確定になるので、審査を通す
+        if path in self.outcome.rewritten:
+            return [{"did": "page"}, *_answers(was, doc)]
+        if odd and self._in_term(doc):  # 文章はそのままで確定になるので、審査を通す
             self.outcome.settled.append(path)
-        return {"did": "status"}
+        turned = _turned(was, doc)
+        did = [*(["links"] if relinked else []), *(["tags"] if turned & {"tags", X_KEYWORDS, X_VALID_DAYS} else [])]
+        if "status" in turned:
+            did.append("restore" if self._in_term(doc) else "status")
+        elif "stale_after" in turned and X_VALID_DAYS not in turned:
+            did.append("term")
+        return [{"did": name} for name in did or ["tidy"]]
 
     def _welcome(self, path: str) -> None:
         """使わないことにした scope には、文章を増やさない。書いた後、出すまでの間に閉じられていることもある。"""
@@ -444,7 +456,7 @@ class Applier:
         self.outcome.rewritten.append(op["path"])
         self._finish(op["path"], doc)
 
-    def _verify(self, op: dict) -> None:
+    def _verify(self, op: dict) -> list[dict] | None:
         path, doc = op["path"], self._open(op)
         written, _ = pages.generated_of(doc)
         at = max(self.saved_at, written) if written and written <= self.now + CLOCK_SKEW else self.saved_at
@@ -453,19 +465,19 @@ class Applier:
             why = "書いたのと同じ作業の中か、別の作業だと確かめられないので、確かめた記録は足さない。後の別の作業で確かめたときに足す" if self.config["confirm_by"] == "self" else \
                 "今の文章を書いた本人なので、確かめた記録は足さない(見直しの作業なら、代わりに seen を渡す)"
             self.outcome.notes.append(f"{short(path)}: {why}")
-            return
+            return None
         auto, settled = bool(self.change.get("auto")), self._in_term(doc)
         if auto and pages.expected_status(doc, self.config)[0] != "stable":
             self.outcome.notes.append(f"{short(path)}: 自動の見直しなので、下書きは確定にしない。確かめた記録は足さない(人がいる作業で確かめたときに足す)")
-            return
+            return None
         if auto and not settled and pages.within(pages.auto_until(doc, self.config), self.now):
             self.outcome.notes.append(f"{short(path)}: 自動の見直しの分は、もう 1 人分として数えてあるので、足さない。期限は、人がいる作業で確かめると延びる")
-            return
+            return None
         last = max(pages.counted(doc, self.config, auto=True), default=None)
         happened = doc.get(X_RECHECK_WHEN) and last and at - last >= pages.ANOTHER_WORK  # きっかけの出来事が起きて、期限の前に確かめ直した分
         if settled and not happened:
             self.outcome.notes.append(f"{short(path)}: すでに確定していて期限内なので、足さない")
-            return
+            return None
         event = {"by": self.change["by"], "at": format_time(at), X_USER: self.change["user"], X_READ: read_mark(doc), X_EVIDENCE: list(op["evidence"]), **({X_SESSION: mark} if mark else {}), **({X_AUTO: True} if auto else {})}
         own, limit, needed = pages.own_limit(doc, self.config), parse_time(doc.get("stale_after")), self.config["min_verifications"]
         doc.set("verified", [*list_of(doc.get("verified")), event])
@@ -480,8 +492,10 @@ class Applier:
             self.outcome.notes.append(f"{short(path)}: status に、この wiki が知らない値「{odd[:40]}」が書いてあるので、確かめた記録を足しても確定にはならない。人がそうした理由が無いと分かれば、page で直す")
         if not settled and self._in_term(doc):
             self.outcome.settled.append(path)
-        elif auto and not settled:
+            return [{"did": "settle"}]
+        if auto and not settled:
             self.outcome.notes.append(f"{short(path)}: 確かめた記録を足した。ただし、自動の見直しの分は 1 人分なので、期限は、残りの人が確かめると延びる")
+        return None
 
     def _move(self, op: dict) -> None:
         path, target = op["path"], op["to"]
@@ -495,7 +509,7 @@ class Applier:
         self._write(target, moved)
         self._guide(path, doc, target, text_of(doc.get("title")))
 
-    def _retire(self, op: dict) -> dict:
+    def _retire(self, op: dict) -> list[dict]:
         path = op["path"]
         doc = self._open(op)
         target = self._live(op["to"])
@@ -512,7 +526,7 @@ class Applier:
         if refused := self.refused[path]:
             raise Conflict("stay", path, refused=refused)
         pages.root_sources(new, target)
-        unused, asked = strings_of(doc.get(X_UNUSED)), pages.question_of(doc)
+        unused, asked, did = strings_of(doc.get(X_UNUSED)), pages.question_of(doc), [{"to": target}]
         # まとめることは、答えとみなさない。質問は残す方に移し、外すのは、残す方に答えを渡したときだけ
         kept, replies = pages.question_of(new), self._replies(target, new)
         if asked and asked != kept and not (replies and self._answered(op, doc)):
@@ -523,6 +537,7 @@ class Applier:
         else:
             if asked and asked != kept:  # 書き足してまとめただけで、聞いていないこともある
                 self.outcome.notes.append(f"{short(path)}: 残っていた人への質問「{one_line(text_of(asked.get('text')))}」は、{short(target)} への直しか seen で、答えが出たとみなして外した。まだなら、{short(target)} に question で付け直す")
+                did.append({"did": "answered", "text": text_of(asked.get("text"))})
             asked = {}
         # 残す方に書き足した文章には、廃止する方の文章が入っている。まだ確かめられていない文章なら、それを書いた人の確認も数えない
         inherits = target in self.outcome.rewritten and pages.expected_status(doc, self.config)[0] != "stable"
@@ -534,7 +549,7 @@ class Applier:
             self._write(target, new)
         self._guide(path, doc, target, text_of(new.get("title")))
         self.outcome.retired.append(path)
-        return {"to": target}
+        return did
 
     def _guide(self, path: str, doc: Doc, target: str, title: str) -> None:
         """案内だけのページにする。ほかの道具が足した項目は残す。"""
@@ -553,15 +568,11 @@ class Applier:
         if path not in self.outcome.rewritten:  # 同じ変更で文章を直したなら、新しい文章は、まだ見直していない
             doc.set(X_SEEN, format_time(self.now))
 
-    @property
-    def _maintains(self) -> bool:
-        """見直しの作業か。ふだんの作業では、ページの全部は見ていない。"""
-        return bool((self.change.get("draft") or {}).get("maintain"))
-
-    def _seen(self, op: dict) -> dict | None:
+    def _seen(self, op: dict) -> list[dict]:
         path, doc, alone = op["path"], self._open(op), self.change.get("unattended")
+        was = Doc(doc.fields)
         # 外すのは、読んだ時に付いていた分だけ。その後に付いた根拠と質問は、まだだれも見ていない
-        if self._maintains:
+        if maintains(self.change):
             self._look(path, doc)
             # 根拠の鍵のように、人が頼んだ見直しにだけ挙がることがある。自動の見直しが付けた印で、それも見終えたことにしない
             if not alone and path not in self.outcome.rewritten:
@@ -571,20 +582,21 @@ class Applier:
             self.outcome.notes.append(f"{short(path)}: 質問は付いていない。ふだんの作業の seen は、答えの済んだ質問を外すだけ(見直した印は、見直しの作業で付ける)")
         if answered := self._answered(op, doc):
             doc.set(X_QUESTION, None)
-        if self._maintains or answered:
+        if maintains(self.change) or answered:
             self._write(path, doc)
-        return None if self._maintains else {"did": "answered"}
+        return _looked(was, doc)
 
-    def _question(self, op: dict) -> dict | None:
+    def _question(self, op: dict) -> list[dict] | None:
         """決められなかったことを、人に聞くまで、ページに残す。前の質問が残っていれば、見直した印だけを付ける。"""
         doc = self._open(op)
-        if self._maintains:
+        was = Doc(doc.fields)
+        if maintains(self.change):
             self._look(op["path"], doc)
         if pages.question_of(doc):
             self.outcome.notes.append(f"{short(op['path'])}: 答えの出ていない質問が、もう残っているので、上書きしていない")
-            if self._maintains:
+            if maintains(self.change):
                 self._write(op["path"], doc)
-            return {"did": "seen"}
+            return _looked(was, doc)
         doc.set(X_QUESTION, {"text": op["text"], "at": format_time(self.saved_at), X_USER: self.change["user"]})
         self._write(op["path"], doc)
         return None
@@ -698,6 +710,24 @@ class Applier:
             title = text_of(doc.get("title"))
             doc.body = pages.build_body(title, pages.clean_text(doc.body, title), entries)
             self._write(page, doc)
+
+
+def _turned(was: Doc, doc: Doc) -> set[str]:
+    """変わった項目の名前。was は、操作の前のページ。"""
+    return {key for key in {*was.fields, *doc.fields} if was.get(key) != doc.get(key)}
+
+
+def _answers(was: Doc, doc: Doc) -> list[dict]:
+    """答えが出たとみなして外した、人への質問。"""
+    asked = pages.question_of(was)
+    return [{"did": "answered", "text": text_of(asked["text"])}] if asked and not pages.question_of(doc) else []
+
+
+def _looked(was: Doc, doc: Doc) -> list[dict]:
+    """文章を変えずに、見直しの印と質問だけを動かした操作の、したこと。"""
+    turned = _turned(was, doc)
+    did = "seen" if turned & {X_SEEN, X_SEEN_BY_PERSON} else "spared" if X_UNUSED in turned else ""
+    return [*([{"did": did}] if did else []), *_answers(was, doc)] or [{"did": "tidy"}]
 
 
 def read_mark(doc: Doc) -> str:

@@ -321,7 +321,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
     tree = tree if is_evidence(path) else main
     guides, linking = ([], []) if is_evidence(path) else _pointing(tree, path)
     beside = _left_beside(tree, [path, *guides])
-    kept = "\n".join([*([beside] if beside else []), "公開済みなので、履歴には残る。鍵が入っていたなら、その鍵を無効にする。履歴からも消すには、リポジトリの管理者が履歴を書き直す(題名・説明・直した理由は、コミットの文にも入っている)。"])
+    kept = "\n".join([*([beside] if beside else []), "公開済みなので、履歴には残る。鍵が入っていたなら、その鍵を無効にする。履歴からも消すには、リポジトリの管理者が履歴を書き直す(題名・説明・理由・質問は、コミットの文にも入っている)。"])
     if not args.yes:
         what = "中身を消す(ファイルは残し、消したことだけを書く)" if is_evidence(path) else "ファイルを消す"
         return "\n".join([f"wiki: {url}", f"{visible(path)}: {what}", *([f"このページへの案内だけのページも、一緒に消す: {', '.join(map(short, guides))}"] if guides else []),
