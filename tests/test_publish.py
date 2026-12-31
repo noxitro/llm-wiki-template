@@ -1491,7 +1491,7 @@ class RefusedTest(PublishCase):
         self.offline(False)
         self.retry_now(a)
         a.wiki("search", "x")
-        self.assertIsNone(publish_module.withdraw(a.repo, {}, parse_time(NOW), seen, keep=False))
+        self.assertIsNone(publish_module.withdraw(a.repo, {}, parse_time(NOW), seen, False, publish_module.CANCELED))
         self.assertIn("もう公開されている", a.wiki("discard", reply.id))
         self.assertIn("wiki/common/build/foo.md", self.world.files())
         self.assertIn("これで終わり", self.assertState(a.save_again(reply.id), "published"))

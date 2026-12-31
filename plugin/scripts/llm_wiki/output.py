@@ -8,6 +8,7 @@ import sys
 from typing import Iterable
 
 from .common import WikiError, home, one_line, read_json, reveal, write_json
+from .news import News, forget
 
 # Copilot CLI は 20,480 バイト、Claude Code は約 30,000 文字を超えると、そのまま見せない
 PART_BYTES = 16000
@@ -22,20 +23,24 @@ def setup_streams() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
 
 
+def _bytes(text: str) -> int:
+    return len(text.encode("utf-8", "replace"))
+
+
 def split_parts(text: str, limit: int = PART_BYTES) -> list[str]:
     """行の切れ目で、limit バイトまでの塊に分ける。長すぎる行だけは途中で分ける。"""
     parts: list[str] = []
     current: list[str] = []
     size = 0
     for line in text.split("\n"):
-        while len(line.encode("utf-8", "replace")) > limit:
+        while _bytes(line) > limit:
             head = line.encode("utf-8", "replace")[:limit].decode("utf-8", "ignore")
             if current:
                 parts.append("\n".join(current))
                 current, size = [], 0
             parts.append(head)
             line = line[len(head):]
-        length = len(line.encode("utf-8", "replace")) + 1
+        length = _bytes(line) + 1
         if current and size + length > limit:
             parts.append("\n".join(current))
             current, size = [], 0
@@ -44,30 +49,34 @@ def split_parts(text: str, limit: int = PART_BYTES) -> list[str]:
     return [*parts, "\n".join(current)] if current else parts
 
 
-def emit(text: str, part: int = 1, again: str = "", notes: Iterable[str] = ()) -> None:
+def emit(text: str, part: int = 1, again: str = "", notes: Iterable[str] = (), said: Iterable[str] = ()) -> None:
     """again は、続きを読むときに動かすコマンド(省くと、同じコマンド)。
 
     notes は、ほかの書き込みがどうなったかなど、このとき 1 回しか出ない知らせ。text に混ぜると、
     次に続きを読むときに切れ目がずれて、間の行がどこにも出ない。分けずに、頼まれた部に付ける。
+    said は、text の中で伝える、残してある知らせ。text を 1 回で出し切れなければ、消さずに、次の返事に出す。
     """
     # 点検を通らずに入ったページもあるので、出すときにも、画面を書き換える文字と目に見えない文字を、見える形に替える
     parts = split_parts(reveal(text.strip("\n")))
     part = min(max(part, 1), len(parts))
-    told = _told(notes)
+    told, shown = _told(notes)
     # 返事は 1 行目の state で決まるので、後ろに付ける
     before, after = ([], ["", *told]) if text.startswith("state:") else ([*told, ""], [])
     print("\n".join([*(before if told else []), *_reopened(parts, part), parts[part - 1], *(after if told else [])]))
     if len(parts) > 1:
         rest = f"続きは、{f'`{again}`' if again else '同じコマンド'} に `--part {part + 1}` を付けて読む" if part < len(parts) else "ここで終わり"
         print(f"\n[{part}/{len(parts)}] {rest}")
+    sys.stdout.flush()  # 出し終える前に消すと、間で落ちたときに、どこにも出ない
+    forget([*shown, *(said if len(parts) == 1 else [])])
 
 
-def _told(notes: Iterable[str]) -> list[str]:
-    out, size, left = [], 0, [f"- {one_line(n)}" for n in dict.fromkeys(notes)]
-    while left and (not out or size + len(left[0].encode("utf-8", "replace")) <= NOTE_BYTES):
-        out.append(split_parts(left.pop(0), NOTE_BYTES)[0])
-        size += len(out[-1].encode("utf-8", "replace"))
-    return ["知らせ:", *out, *([f"- ほか {len(left)} 件(`status` で見る)"] if left else [])] if out else []
+def _told(notes: Iterable[str]) -> tuple[list[str], list[str]]:
+    """知らせの行と、そこに出した知らせ。入りきらない分は、次の返事に回す。"""
+    given = sorted(dict.fromkeys(notes), key=lambda n: isinstance(n, News))  # 次に回せるものを、後に置く
+    rows = [row if _bytes(row) <= NOTE_BYTES else split_parts(row, NOTE_BYTES - _bytes("…"))[0] + "…" for row in (f"- {one_line(n)}" for n in given)]
+    count = next((n for n in range(1, len(rows)) if sum(map(_bytes, rows[:n + 1])) > NOTE_BYTES), len(rows))
+    more = [f"- ほか {len(rows) - count} 件(公開した分は、次に探すか書くときの返事に出す。まだ出していない分は、`status` で見る)"] if rows[count:] else []
+    return ["知らせ:", *rows[:count], *more] if rows else [], given[:count]
 
 
 def _reopened(parts: list[str], part: int) -> list[str]:

@@ -20,7 +20,7 @@ from llm_wiki.output import emit, fence, setup_streams  # noqa: E402
 from llm_wiki.publish import switched  # noqa: E402
 from llm_wiki.repo import RULES_BRANCH, Repo, Tree, check_url, open_to_all, wiki_key  # noqa: E402
 
-DRY = "まだ何も変えていない。人に見せて、よければ同じコマンドに `--yes` を付けて動かす。"
+DRY = "まだ何も変えていない。よければ、同じコマンドに `--yes` を付けて動かす。"
 
 
 def _url(args: argparse.Namespace, person: dict) -> str:
@@ -31,7 +31,7 @@ def _url(args: argparse.Namespace, person: dict) -> str:
     wanted = setup.folder_rule(person, folder).get("wiki") or setup.find_project(folder)[1].get("wiki") or ""
     url = setup.registered(person, wanted) if wanted else next(iter(person.get("wikis") or []), "")
     if url is None:  # 既定に落とすと、読んでいるのとは別の wiki を変えてしまう
-        raise WikiError(f"このプロジェクトの wiki({wiki_key(setup.foreign_url(wanted))})は、この人が登録していない。使ってよいかを人に確かめ、よければ先に `setup-user --wiki <URL>` で登録する。別の wiki のことなら、--wiki で渡す")
+        raise WikiError(f"このプロジェクトの wiki({wiki_key(setup.foreign_url(wanted))})は、この人が登録していない。使ってよければ、先に `setup-user --wiki <URL>` で登録する。別の wiki のことなら、--wiki で渡す")
     if not url:
         raise WikiError("--wiki に、ページのリポジトリの URL を書く")
     return check_url(url, trusted=True)
@@ -68,7 +68,7 @@ def _remove(args: argparse.Namespace, person: dict) -> str:
     if not args.wiki:
         raise WikiError("--wiki に、外す wiki の URL を書く", state="errors")
     done = manage.remove(person, args.wiki, args.erase, yes=args.yes)
-    more = ["残っている分も消すなら、消してよいかを人に確かめて、`--erase` も付ける"] if done["left"] and not args.erase and not args.yes else []
+    more = ["残っている分も消すなら、`--erase` も付ける"] if done["left"] and not args.erase and not args.yes else []
     return "\n".join([f"wiki を外す: {done['wiki']}", *(f"- {t}" for t in done["told"]), *more, "", "外した。" if args.yes else DRY])
 
 
@@ -180,7 +180,7 @@ def run(args: argparse.Namespace, notes: list[str]) -> str:
     if args.command == "init-wiki":
         if args.yes and args.confirm_by:
             return f"wiki: {url}\n{manage.init(repo, tree, person, notes, args.confirm_by)}"
-        choices = ["確定の条件を、人に選んでもらい、`--confirm-by` で渡す(後からでも変えられる):", *(f"- {value}: {name}({about})" for value, name, about in settings.CHOICES["confirm_by"])]
+        choices = ["確定の条件を選び、`--confirm-by` で渡す(後からでも変えられる):", *(f"- {value}: {name}({about})" for value, name, about in settings.CHOICES["confirm_by"])]
         if args.yes:
             raise WikiError("\n".join(choices), state="errors")
         if manage.HOME_PAGE in tree:

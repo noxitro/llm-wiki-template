@@ -101,7 +101,7 @@ def problems(rules: Rules, scopes: Iterable[str]) -> list[Finding]:
 
 
 def policies(rules: Rules, scopes: Iterable[str]) -> list[str]:
-    """この scope の方針を、AI に見せる行。1 つも無ければ、見出しごと出さない。読み方は、決まり(ingest.md と review.md)に書いてある。"""
+    """この scope の方針を、AI に見せる行。1 つも無ければ、見出しごと出さない。読み方は、決まり(conditions.md と review.md)に書いてある。"""
     out: list[str] = []
     for path in dict.fromkeys(map(policy_path, scopes)):
         text = rules.texts.get(path, "").strip()

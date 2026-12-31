@@ -68,6 +68,20 @@ class EmptyTest(WikiTest):
                 self.assertIn("公開した", a.admin("init-wiki", "--confirm-by", "self", "--yes"))
                 self.assertIn("wiki/index.md", world.files())
 
+    def test_the_answer_for_the_first_contents_does_not_come(self) -> None:
+        """最初の中身は届いたのに、サーバーの返事だけが届かなくても、ふだんと同じ返事になる。"""
+        a, real, sent = self.world.pc("alice"), Repo.push, []
+
+        def push(repo: Repo, commit: str, rules: bool = False) -> str | None:
+            reason = real(repo, commit, rules)
+            sent.append(rules)
+            return "fatal: the remote end hung up unexpectedly" if sent.count(False) == 1 and not rules else reason
+
+        with mock.patch.object(Repo, "push", push):
+            got = a.admin("init-wiki", "--confirm-by", "self", "--yes")
+        self.assertEqual(("公開した" in got, "もう公開されていた" in got, sent.count(False)), (True, False, 1), got)
+        self.assertIn("wiki/index.md", self.world.files())
+
     def test_an_empty_repository_is_explained(self) -> None:
         a = self.world.pc("alice")
         got = a.wiki("search", "x")
@@ -440,19 +454,19 @@ class NoPermissionTest(WikiTest):
     def test_stops_before_the_draft(self) -> None:
         a, said = self.world.pc("alice"), "ERROR: Permission to acme/team-wiki.git denied to alice."
         with mock.patch.object(Repo, "unwritable", return_value=said) as asked:
-            for got in (a.wiki("guide", "ingest"), a.wiki("guide", "maintain"), a.save(evidence(), page())):
+            for got in (a.wiki("guide", "delegate"), a.wiki("guide", "ingest"), a.wiki("guide", "maintain"), a.save(evidence(), page())):
                 self.assertIn("書く権限が無いか、GitHub にログインしていない", self.assertState(got, "stopped"))
                 self.assertIn(said, got)
-            self.assertEqual(asked.call_count, 3)
+            self.assertEqual(asked.call_count, 4)
             self.assertNotIn("書く権限が無い", a.wiki("search", "x"))
-            self.assertEqual(asked.call_count, 3, "読むだけなら確かめない")
+            self.assertEqual(asked.call_count, 4, "読むだけなら確かめない")
             a.repo.update_state(retry_after=time.time() + 60)
             self.assertState(a.wiki("guide", "ingest"), "stopped")  # 出せずに休んでいる理由が、権限のこともある
-            self.assertEqual(asked.call_count, 4)
+            self.assertEqual(asked.call_count, 5)
             with mock.patch.object(Repo, "sync", return_value="通信できない"):
                 a.repo.update_state(unsynced=True)
                 self.assertNotIn("書く権限が無い", a.wiki("guide", "ingest"))
-            self.assertEqual(asked.call_count, 4, "つながらなかった直後は、確かめない")
+            self.assertEqual(asked.call_count, 5, "つながらなかった直後は、確かめない")
         self.assertEqual(list((a.repo.dir / "drafts").glob("*.json")), [])
 
     def test_a_person_who_only_asks_is_not_told_every_time(self) -> None:
@@ -460,7 +474,7 @@ class NoPermissionTest(WikiTest):
         a = self.world.pc("alice")
         a.screen(set={"write": "ask"})
         with mock.patch.object(Repo, "unwritable", return_value="ERROR: Permission to a/b denied to alice.") as asked:
-            for got in (a.wiki("guide", "ingest"), a.save(evidence(), page())):
+            for got in (a.wiki("guide", "delegate"), a.wiki("guide", "ingest"), a.save(evidence(), page())):
                 self.assertState(got, "off")
             asked.assert_not_called()
             for got in (a.wiki("guide", "ingest", "--asked"), a.save(evidence(), page(), args=("--asked",))):
@@ -862,6 +876,55 @@ class LeftoverTest(WikiTest):
         person = json.loads(file.read_text(encoding="utf-8"))
         file.write_text(json.dumps({**person, "wikis": ["https://example.com/other/wiki.git", *person["wikis"]]}), encoding="utf-8")
         self.assertIn("render", a.admin("scopes"))
+
+    def test_a_name_that_is_not_utf8(self) -> None:
+        bad = b"wiki/common/\x83\x81\x83\x82.md"
+        stream = b"commit refs/heads/main\ncommitter x <x@example.com> 1798000000 +0000\ndata 1\nx\nfrom refs/heads/main^0\nM 100644 inline " + bad + b"\ndata 1\nx\n\n"
+        git("fast-import", "--quiet", cwd=self.world.remote, data=stream)
+        self.assertRegex(self.world.pc("alice").wiki("lint"), r"wiki/common/\S*udc83\S*\.md\s+名前に、表示できない文字がある")
+
+    def test_the_title_does_not_come_back_with_an_old_text(self) -> None:
+        """根拠の題名を git で書き換えた後に、前に読んだ文章から直しても、前の題名はページに戻らない。"""
+        a, b = self.world.pc("alice"), self.world.pc("bob")
+        a.write(evidence(), evidence("two", title="消したい題名"), page(body="**要点**: bar.lib が要る。[^log]\n\n- 一つ目。[^log]\n\n- 二つ目。[^two]"))
+        (log, _), (two, raw) = ((s["id"], s["resource"][1:]) for s in self.world.doc("common/build/foo").get("sources"))
+        base = b.base("common/build/foo")
+        a.write(page(base=a.base("common/build/foo"), body=f"**要点**: bar.lib が要る。[^{log}]\n\n- 一つ目。[^{log}]"))
+        self.world.seed({f"wiki/{raw}": self.world.read(f"wiki/{raw}").replace("消したい題名", "直した題名")})
+        b.write(page(base=base, body=f"**要点**: bar.lib と baz.lib が要る。[^{log}][^{two}]\n\n- 一つ目。[^{log}]\n\n- 二つ目。[^{two}]"))
+        text = self.world.read("common/build/foo")
+        self.assertEqual(("直した題名" in text, "消したい題名" in text), (True, False))
+
+    def test_a_clock_that_steps_back_keeps_resting(self) -> None:
+        """出せなかった直後に、時計が合わせ直されて少し戻っても、出すのを休んだままにする。"""
+        a, real = self.world.pc("alice"), time.time
+        reply = a.save(evidence(), page())
+        token = a.review(reply)
+        with mock.patch.object(Repo, "push", return_value="通信できない"):
+            self.assertState(a.approve(reply, token), "pending")
+        with mock.patch("time.time", lambda: real() - 30):
+            a.wiki("search", "LNK2019")
+        self.assertEqual(len(a.outbox()), 1)
+
+    def test_another_session_failed_while_waiting_for_the_turn(self) -> None:
+        """順番を待つ間に、別のセッションが、出せないのを確かめたら、続けて出そうとしない。"""
+        a, lock, seen = self.world.pc("alice"), Repo.lock, []
+        reply = a.save(evidence(), page())
+        token = a.review(reply)
+        with mock.patch.object(Repo, "push", return_value="通信できない"):
+            self.assertState(a.approve(reply, token), "pending")
+        a.repo.update_state(retry_after=0)
+
+        def late(repo: Repo, timeout: float = 90):
+            if not seen:
+                seen.append(True)
+                with mock.patch.object(Repo, "lock", lock):
+                    repo.update_state(retry_after=time.time() + 60)
+            return lock(repo, timeout)
+
+        with mock.patch.object(Repo, "lock", late):
+            a.wiki("search", "LNK2019")
+        self.assertEqual((seen, len(a.outbox())), ([True], 1))
 
     def test_a_file_whose_name_cannot_be_shown(self) -> None:
         self.world.seed({"wiki/common/a\nb.md": "x", "wiki/common/two\nlines/x.md": "x", "wiki/common/two\nlines/y.md": "y"})

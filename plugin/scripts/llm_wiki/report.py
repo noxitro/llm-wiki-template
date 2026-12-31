@@ -13,7 +13,7 @@ from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, U
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark, place_for
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import UNREVIEWED, Outbox, base_of, catch_up, names_of, offline, places
+from .publish import STOPPED, UNREVIEWED, Outbox, base_of, catch_up, names_of, offline, places
 from .repo import HALTED, RULES_BRANCH, Busy, Tree, Unreadable, is_page, wiki_key
 from .save import HOW_TO_ASK, ONLY_ASKED, left_behind
 from .search import alike, disagreeing, pointed_out, used_tags
@@ -38,8 +38,7 @@ def forgotten(session: Session) -> str:
 # 1 ページを見せる
 # ---------------------------------------------------------------------------
 
-def show(session: Session, names: list[str], quiet: bool = False) -> str:
-    """quiet なら、人に聞くことが残っていても、知らせない(審査役は人に聞けない。知らせたと覚えると、書いた AI には、しばらく出なくなる)。"""
+def show(session: Session, names: list[str]) -> str:
     tree = session.open()
     out = [FENCE_NOTE, ""]
 
@@ -54,7 +53,7 @@ def show(session: Session, names: list[str], quiet: bool = False) -> str:
             text = tree.read(path)
             out += [f"# 根拠 {short(path)}", "", fence(short(path), text) if text is not None else UNREADABLE if path in tree or path in session.hidden else "無い", ""]
             continue
-        out += [*_show_page(session, tree, path, rivals, quiet), ""]
+        out += [*_show_page(session, tree, path, rivals), ""]
     return with_heading(session, "\n".join(out))
 
 
@@ -76,11 +75,12 @@ def _remind(session: Session, path: str) -> None:
         return
     with suppress(OSError):  # 覚えられなければ、次にもう一度知らせるだけ
         write_json(file, {**told, path: format_time(session.now)})
-    session.notes.append(f"{short(path)} には、{ASK}(下の question)。今の作業は止めずに、作業の区切りで 1 回だけ、{HOW_TO_ASK}。答えのとおりに wiki-ingest スキルで直す(変えないなら `seen` の区切りを渡す。{ALSO_SEEN})。聞けないか、「分からない」なら、何もしない")
+    session.notes.append(f"{short(path)} には、{ASK}(下の question)。今の作業は止めずに、作業の区切りで 1 回だけ、{HOW_TO_ASK}。答えがあれば、wiki-ingest スキルで、{WRITE_ANSWER}。{ANSWER_IS_ASKED if session.write == 'ask' else ''}聞けないか、「分からない」なら、何もしない")
 
 
 ASK = "人に聞くことが残っている"
-ALSO_SEEN = "移す・まとめる・確かめる・タグだけを直すときは、文章が変わらず、質問が残るので、同じ下書きに、このページの `seen` も入れる。移した・まとめたなら、移した先・残す方のパスで"
+ANSWER_IS_ASKED = "この人は、頼んだときだけ書く設定なので、答えがあれば、人に頼まれたものとして `--asked` を付ける。"
+WRITE_ANSWER = "そのとおりに直し、同じ下書きに、このページの `seen` も入れる(質問が外れるのは、`seen` を渡したときだけ。変えないなら `seen` だけ、`close` するなら `close` だけ。移すページなら、移した先のパスで渡す。まとめるページなら、廃止する方でも、質問の付いている方のパスで渡す)"
 
 
 def _person(user: str) -> str:
@@ -88,7 +88,7 @@ def _person(user: str) -> str:
     return user if USER_RE.match(user) else "(名前として読めない)"
 
 
-def _show_page(session: Session, tree: Tree, path: str, rivals: Callable[[], dict[str, list[str]]], quiet: bool) -> list[str]:
+def _show_page(session: Session, tree: Tree, path: str, rivals: Callable[[], dict[str, list[str]]]) -> list[str]:
     def read(p: str) -> Doc | None:
         text = tree.read(p)
         try:
@@ -125,7 +125,7 @@ def _show_page(session: Session, tree: Tree, path: str, rivals: Callable[[], dic
     if against := rivals().get(path):
         head.append(f"⚠️ 決着していない矛盾: {pointed_out(against)}")
     question = "" if closed else one_line(text_of(pages.question_of(doc).get("text")))
-    if question and not quiet:
+    if question:
         _remind(session, path)
     if odd := pages.odd_status(doc):
         head.append(f"status に、この wiki が知らない値「{odd[:40]}」が書いてある。確定とみなさない")
@@ -323,13 +323,13 @@ def candidates(session: Session, top: int | None = None, findings: list[Finding]
              # 質問の形の誤りは、人が答えて質問が外れると無くなる。知らない status は、人がいる作業でだけ直せる
              if is_page(p) and not (auto and (f.message.startswith(X_QUESTION) or f.message == BAD_STATUS))), skip_seen=False)
     if findings is None and not auto:  # 根拠を全部読むので、人が頼んだ見直しでだけ見る。自動の見直しでは、点検のエラーとして人に伝わる
-        collect(((p, f"根拠 {short(raw)} に、鍵か個人の情報らしいもの({kinds})がある", "根拠を show で読み、本物かを見る(値は、どこにも書かない)。本物なら、場所だけを人に伝える(鍵なら、すぐ使えなくしてもらう。" + BY_HAND + ")。"
+        collect(((p, f"根拠 {short(raw)} に、鍵か個人の情報らしいもの({kinds})がある", "根拠を show で読み、本物かを見る(値は、どこにも書かない)。本物なら、場所だけを人に伝える(鍵なら、すぐ使えなくしてもらう。" + BY_HAND + "。ファイルは残し、値だけを置き換える)。"
                   + ("違えば、何もしない(引用しているページが無いので、seen は付けられない)" if p == raw else "違えば seen"))
                  for p, raw, kinds in _leaks(session, live)), skip_seen=False)
     # 人の答えで決まることは、人が見ていない見直しでは、何度見ても決まらない
     decided = {p: m for p, m in live.items() if not (auto and m["question"])}
     if not auto:
-        collect(((p, ASK, f"show で question を読み、{HOW_TO_ASK}。多くて 3 問を、1 回にまとめる。答えのとおりに直す。変えないなら seen。「分からない」なら、seen を付けずに残す。{ALSO_SEEN}") for p in oldest(live) if live[p]["question"]), skip_seen=False)
+        collect(((p, ASK, f"show で question を読み、{HOW_TO_ASK}。多くて 3 問を、1 回にまとめる。答えがあれば、{WRITE_ANSWER}。「分からない」なら、seen を付けずに残す") for p in oldest(live) if live[p]["question"]), skip_seen=False)
     collect((p, "審査を通らずに入った", JUDGE)
             for p in oldest(p for p, at in unjudged.items() if p in live and live[p]["seen"] <= at))
     collect(((p, "まだ文章に使われていない根拠がある", "根拠を読み、文章に足すか、要らなければ seen") for p in oldest(decided) if live[p]["unused"]), skip_seen=False)
@@ -481,32 +481,36 @@ def status(session: Session) -> str:
         f"出すとき: {'頼んだとき(submit)' if session.manual else '書き終わるたび'}",
         f"自分から使う所: {'PC 全体' if session.person.get('everywhere') else '設定を置いたプロジェクトだけ'}" + (f"(このフォルダの設定: {session.rule['path']}{' では使わない' if session.rule.get('off') else ''})" if session.rule else ""),
         f"まだ出していない書き込み: {len(waiting)} 件" + ("(登録していないので、出さずに残してある。要らなければ `discard <番号>` で消す)" if waiting and not session.registered else ""),
-        *(f"- {(c.get('draft') or {}).get('id') or c['id']}: {names_of(c)}" for c in waiting),
+        *(f"- {(c.get('draft') or {}).get('id') or c['id']}: {names_of(c)}" + (f"(直しか取り消しを頼まれている。{STOPPED})" if c.get("stop") else "") for c in waiting),
     ]
     return "\n".join([*lines, "", *left_behind(session, 0)]).rstrip()
 
 
 CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記録を付けたとき", "self": "書いたときとは別の作業で、確かめた記録を付けたとき(書いた本人でもよい)"}
-GUIDES = {"query": ("query",), "ingest": ("ingest", "schema"), "review": ("review",), "maintain": ("maintain", "ingest", "schema")}
+GUIDES = {"query": ("query",), "delegate": ("delegate", "conditions"), "ingest": ("conditions", "ingest", "schema"), "review": ("review",), "maintain": ("maintain", "conditions", "ingest", "schema")}
 
 
 WRITES = {"auto": "自動。書いてよいかは聞かない。中身に迷った所だけを、下書きの前に聞く", "ask": "頼まれたときだけ書く",
           "propose": "提案。新しいページは、先に聞かずに下書きを `save` に渡す。人に選んでもらうよう `state: ask` が返るので、中身に迷った所も、そこで一緒に聞く。今あるページの直しで迷ったら、先に聞く"}
 ASKED = "人に頼まれた。「頼まれて書くとき」から始める"
+MYSELF = "裏には任せずに、下のとおりに自分で書く(人が見ていない実行か、人に頼まれた作業なので、任せても早くならない)。"
 
 
 def guide(session: Session, name: str, asked: bool = False) -> str:
     """決まりの本文と、その時点の種類・タグ・scope・上限。"""
+    myself = name == "delegate" and (asked or unattended())
+    name = "ingest" if myself else name
     names = [*(["asked"] if name == "ingest" and asked else []), *GUIDES[name]]
-    text = "\n\n".join((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in names)
+    text = "\n\n".join([*([MYSELF] if myself else []), *((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in names)])
     if name == "query":  # 方針は、書くときのもの
         return with_heading(session, text)
-    if name == "review":
+    if name != "review":
+        session.require_writable()
+        if name != "maintain" and session.write == "ask" and not asked:
+            raise WikiError(ONLY_ASKED, state="off")
+        session.require_permission()
+    if name in ("review", "delegate"):  # 判定するか、選ぶだけなので、ページの形も、今の wiki の様子も要らない
         return with_heading(session, "\n\n".join(filter(None, [text, "\n".join(session.policies(session.writable_scopes())).strip()])))
-    session.require_writable()
-    if name == "ingest" and session.write == "ask" and not asked:
-        raise WikiError(ONLY_ASKED, state="off")
-    session.require_permission()
     config = session.config
     with session.index() as index:
         metas = index.all()

@@ -324,7 +324,8 @@ def merge_problem(path: str, target: str, metas: dict[str, dict], config: dict, 
     """
     undo = [("retire", path), ("page", target)]
     if not can_merge(path, target, config):
-        return Refusal(f"{short(target)} とは scope が別なので、まとめない。両方を残す", undo)
+        # まとめるという答えのとおりにしないのに、質問だけが消えないように、答えも取り消す
+        return Refusal(f"{short(target)} とは scope が別なので、まとめない。両方を残す", [*undo, ("seen", path), ("seen", target)])
     stay, why = which_stays(path, target, metas, config, now)
     if stay == target:
         return None

@@ -9,10 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
-from . import custom, setup
+from . import custom, news, setup
 from .check import check_local, check_text
 from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
-from .publish import NOT_FETCHED, RACE_RE, Outbox, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
+from .publish import NOT_FETCHED, RACE_RE, STOPPED, Outbox, canceled, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
 from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, head_tip, is_page, left_urls, open_to_all, run_git, ssh_env, wiki_key
 from .save import waiting_drafts
 
@@ -43,7 +43,7 @@ def open_latest(repo: Repo, person: dict, notes: list[str]) -> Tree:
     repo.ensure_clone()
     with repo.lock():  # ほかの AI が書いていれば、終わるのを待つ。手元の古い分だけを見て「無い」と答えない
         repo.update_state(retry_after=0)  # つながらなかった直後でも、もう一度つなぐ
-        notes += refresh(repo, load_config(), now(), send=setup.registered(person, repo.url) is not None, latest=True)
+        notes += [*refresh(repo, load_config(), now(), send=setup.registered(person, repo.url) is not None, latest=True), *news.waiting(repo)]
         if repo.rewritten():
             notes.append(f"注意: {HALTED}")
         if repo.unsure() and not repo.tip():  # 公開済みかどうかが分からないまま、「無い」と答えない
@@ -79,9 +79,17 @@ def scopes(repo: Repo, tree: Tree) -> list[str]:
     return sorted({*tree.scopes(), *(p.split("/")[1] for p in read_view(repo)[1] if p.endswith("/.gitkeep"))})
 
 
+def _canceling(repo: Repo, path: str) -> str:
+    """そのファイルを足す操作が、取り消しを頼まれて、つながるのを待っているなら、その知らせ。"""
+    asked = any(canceled(c) and any(op["path"] == path for op in c["ops"]) for c in Outbox(repo).load())
+    return f"。ただし、取り消しを頼まれている。{STOPPED}。要るなら、つながるようになってから、もう一度行う" if asked else ""
+
+
 def unsent(repo: Repo, path: str) -> str:
     tip = repo.tip()
-    return "" if tip and path in Tree(repo, tip) else "。ただし、まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
+    if tip and path in Tree(repo, tip):
+        return ""
+    return _canceling(repo, path) or "。ただし、まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +105,8 @@ def publish_own(repo: Repo, person: dict, notes: list[str], op: dict) -> str:
     change = {"id": f"{moment:%Y%m%d%H%M%S}-admin{secrets.token_hex(3)}", "by": "llm-wiki/wiki_admin", "plugin": plugin_version(), "user": person["user"], "email": person["email"], "at": format_time(moment), "evidence": [], "ops": [op]}
     result = publish(repo, load_config(), moment, own=change)
     settle(notes, result)
-    others = "".join(f"\n- {n}" for n in result.notes(skip=change["id"]))  # できなかったときも、ほかの書き込みがどうなったかは伝える
+    notes += [n for n in news.waiting(repo) if n not in notes]
+    others = "".join(f"\n- {n}" for n in result.troubles(skip=change["id"]))  # できなかったときも、ほかの書き込みがどうなったかは伝える
     for _, outcome, problems in result.returned:
         raise WikiError(f"できなかった: {why_returned(outcome, problems)}{others}")
     for refused, reason in result.refused:

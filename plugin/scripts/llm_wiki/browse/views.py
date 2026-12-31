@@ -64,7 +64,7 @@ def page(library: Library, name: str) -> dict:
     return {**library.rows[library.numbers[path]], "readable": found.readable, "fetched": found.source is not None, **body, "sources": sources, "trust": trust(library, found), "back": backlinks(library, path),
             "out": [{"path": short(p), "count": n} for p, n in (+library.links[path]).items()], "broken": [short(p) for p in library.broken.get(path, [])], "outside": found.outside,
             "moved": [short(p) for p in library.moved.get(path, [])], "successor": short(library.successor(path)) if found.deprecated and not found.closed else "",
-            # 使わないことにした日・人・理由。scope は、scope ごと閉じてあるときの、その名前
+            # 使わないことにした日・人・理由
             "closed": {"at": found.meta["closed_at"], "user": found.meta["closed_user"], "why": found.meta["closed_why"]} if found.closed else None,
             "against": [short(p) for p in library.against.get(path, [])], "question": "" if found.closed else one_line(text_of(pages.question_of(doc).get("text"))),
             "unused": [short(path_of_resource(r)) for r in found.meta["unused"] if library.has(path_of_resource(r))], "odd": found.meta["odd"], "props": {k: v for k, v in doc.fields.items()}}
