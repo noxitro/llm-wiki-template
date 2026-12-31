@@ -885,7 +885,8 @@ class WaitingTest(WikiTest):
             while self.wiki.proofs.step(library):
                 pass
             self.assertIn("common/two", library.heading)
-            self.wiki.near("common/two")
+            with mock.patch.object(self.wiki, "look"):  # 裏のスレッドを動かさない。先に取り込みの順番を握られると、下の fetch が、取り込まずに戻る
+                self.wiki.near("common/two")
             self.assertEqual([views.source(library, name)["fetched"] for name in ("common/two", "common/three")], [False, True])
             self.assertEqual([name for name, row in rows.items() if row.get("behind")], ["common/build/foo"], "公開済みの、前の文章が見えている")
         rows = self.fetch()
