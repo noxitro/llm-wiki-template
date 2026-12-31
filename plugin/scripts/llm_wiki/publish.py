@@ -395,9 +395,10 @@ def message(change: dict, outcome: Outcome, tree: Tree) -> str:
     if missed := [f"{what} {_name(op)}" for op in outcome.dropped if (what := _missed(op, change))]:
         lines += [f"今のページに合わず、入れなかった操作: {', '.join(missed)}", ""]
     # 確かめた記録だけの審査は、文章の審査と分ける(審査を通らずに入った文章まで、審査に通ったことにしない)
-    reviewed = "not-needed" if not outcome.needs_review else "none" if not change.get("reviewer") else f"{'pass' if outcome.rewritten or outcome.retired else 'verify-pass'} {change['reviewer']}"
+    whole = [*outcome.rewritten, *outcome.retired, *outcome.restored]
+    reviewed = "not-needed" if not outcome.needs_review else "none" if not change.get("reviewer") else f"{'pass' if whole else 'verify-pass'} {change['reviewer']}"
     # 一緒に触れただけ(確かめた・タグや日数だけを変えた・移した)のページの文章は、審査していない(report.unreviewed と、画面の履歴が読む)
-    only = [path for path in outcome.touched if is_page(path) and path not in (*outcome.rewritten, *outcome.relinked, *outcome.retired)] if reviewed.startswith("pass ") else []
+    only = [path for path in outcome.touched if is_page(path) and path not in (*whole, *outcome.relinked)] if reviewed.startswith("pass ") else []
     # 末尾の行の間には、空行を入れない(git が、最後のまとまりだけを読む)
     return "\n".join([*lines, f"Wiki-Change: {change['id']}", f"Wiki-By: {change['by']}", f"{plugin_line(change.get('plugin'))}Wiki-Review: {reviewed}", *(["Wiki-Unattended: yes"] if change.get("unattended") else []),
                       *(f"{UNREVIEWED}: {path}" for path in only)]) + "\n"

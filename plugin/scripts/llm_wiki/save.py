@@ -1180,11 +1180,14 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
     out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
     cited: list[str] = []
     against: dict[str, str] = {}  # 食い違う相手の、今の場所 → この下書きを当てた後の場所
-    # 文章はそのままで、知らない status を決め直すと確定になるページ
-    restored = [op["path"] for op in outcome.did if op["did"] == "restore" and op["path"] in outcome.settled]
+    restored = outcome.restored
+    checked = {op["path"]: op["did"] for op in outcome.did if op["did"] in ("verify", "settle")}  # 確かめた記録を、実際に足すページ
     # リンクを直しただけのページも見せる(審査の結果は 1 回の書き込みに 1 つなので、見せないページまで、審査に通ったことになる)
     shown = [*outcome.rewritten, *outcome.relinked, *restored]
     origins = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}
+
+    def shut(old: Doc) -> list[str]:
+        return ["いまは「使わない」にしてある。この下書きで、また使えるようにする。", ""] if pages.closed(old) else []
 
     def beside(at: str, doc: Doc, rivals: list[str]) -> None:
         """一緒に読む、食い違う相手と根拠。"""
@@ -1209,25 +1212,32 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             if came:
                 old.body = pages.rewrite_links(old.body, op["path"], view.__contains__, old_source=came)
             now = snapshot(old, op["path"], view)
+            out += shut(old)
             if any(now[k] != op["base"][k] for k in (*TEXT_FIELDS, "text")):
                 out += ["書いた AI が読んだ後に、ほかの人が直している。上は、2 つの直しを、機械が合わせた文章。", ""]
             rivals += pages.rivals(old.body, op["path"])  # 消した印の相手も(もう食い違わないかを見る)
-            fields = [*_changed_fields(old, doc), *([f"status: {pages.odd_status(old)} → {text_of(doc.get('status'))}"] if op["path"] in restored else [])]
+            fields = _changed_fields(old, doc)
+            if op["path"] in restored:
+                fields.append("status: " + " → ".join([*(["deprecated"] if pages.closed(old) else []), restored[op["path"]], text_of(doc.get("status"))]))
             diff = list(difflib.unified_diff(old.body.split("\n"), doc.body.split("\n"), "前", "後", lineterm="", n=1))
             out += ["前の文章からの違い:", "", fence("違い", "\n".join([*fields, *diff]) or "(文章は変わらない)"), ""]
             if op["path"] in restored:
-                out += ["前の `status` は、この wiki が知らない値だった。それを直すと、前からある確かめた記録で、確定になる。", ""]
+                how = "それを直し、下の確かめた記録を足すと" if checked.get(op["path"]) == "settle" else "それを直すと、前からある確かめた記録で"
+                out += [f"{'その' if pages.closed(old) else ''}前の `status` は、この wiki が知らない値だった。{how}、確定になる。", ""]
             elif fields:
                 out += ["項目が変わっている。本文が同じでも、前からある根拠を読んで、新しい項目(とくに説明と確度)が言えるかを見る。", ""]
         if explained(op, outcome):
             out += ["直した理由(履歴に残り、公開した後は直せない):", "", fence("直した理由", op["why"]), ""]
         beside(op["path"], doc, rivals)
     for op in change["ops"]:
-        if op["op"] != "verify" or op["path"] not in outcome.settled or op["path"] in restored:
+        done, above = checked.get(op["path"]) if op["op"] == "verify" else None, op["path"] in shown
+        if not done or done != "settle" and not above:  # 確定にしない記録は、上に出したページの分だけ見せる(今回の根拠が、何のためのものかが分かるように)
             continue
         after = trial.read(op["path"]) or ""
-        out += [f"## 確かめたページ {short(op['path'])}(この記録で確定になる)", "", f"文章は{'上に出した' if op['path'] in shown else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", "",
-                *([] if op["path"] in shown else [fence(short(op["path"]), after), ""])]
+        out += [f"## 確かめたページ {short(op['path'])}({'この記録で確定になる' if done == 'settle' else 'この記録も足す'})", "",
+                *([] if above else shut(load(view, origins.get(op["path"], op["path"])) or Doc({}))),
+                f"文章は{'上に出した' if above else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", "",
+                *([] if above else [fence(short(op["path"]), after), ""])]
         doc = Doc.parse(after)
         beside(op["path"], doc, pages.rivals(doc.body, op["path"]))
     for op in change["ops"]:

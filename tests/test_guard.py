@@ -327,23 +327,58 @@ class SettleTest(GuardCase):
         self.assertIn("Wiki-Review: not-needed", self.note())
         self.assertState(self.verify_only(self.world.pc("carol")), "review")
 
+    def test_a_page_brought_back_and_settled(self) -> None:
+        """「使わない」から戻すのと一緒に確定にするなら、いまは「使わない」ことも見せる。"""
+        self.a.write(evidence(), page())
+        asked = self.assertState(self.a.save(section("close", NAME, base=self.a.base(NAME), why="もう使わない")), "ask")
+        self.assertState(self.a.wiki("save", "--id", asked.id, "--answered", stdin=""), "published")
+        base = self.b.base(NAME)
+        reply = self.assertState(self.b.save(section("reopen", NAME, base=base), evidence("again", "> build\nもう一度"), section("verify", NAME, base=base, evidence="again")), "review")
+        self.assertIn(f"## 確かめたページ {NAME}(この記録で確定になる)\n\nいまは「使わない」にしてある。", self.b.wiki("packet", reply.id))
+        self.assertState(self.b.approve(reply), "published")
+        self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+
     def test_a_status_put_right_is_shown(self) -> None:
-        """文章はそのままで、知らない status を決め直して確定に戻すときも、そのページと、前からある根拠の読み方を見せる。"""
+        """文章はそのままで、知らない status を決め直して確定にするときも、そのページと、なぜ確定になるかと、前からある根拠の読み方を見せる。"""
+        self.a.write(evidence(), page(recheck_when="foo 4.0 が出たとき"))
+        self.b.verify(NAME)
+        settled, soon, later = self.world.doc(NAME), self.b.now, "2027-02-28T10:00:00Z"
+        checked = lambda: (evidence("again", "> build\nもう一度"), section("verify", NAME, base=self.b.base(NAME), evidence="again"))
+        by_old, turned = "それを直すと、前からある確かめた記録で、確定になる。", "status: on-hold → stable"
+        for what, now, seeded, given, expected, checks in (
+                ("タグだけ", soon, {}, lambda: (), ("\n前の `status` は", turned, by_old), []),
+                ("もう確定していて、記録は足さない", soon, {}, checked, (turned, by_old), []),
+                ("記録も足して、期限が延びる", later, {}, checked, (turned, by_old), ["この記録も足す"]),
+                ("足した記録で確定になる", soon, {"verified": None}, checked, (turned, "それを直し、下の確かめた記録を足すと、確定になる。"), ["この記録で確定になる"]),
+                ("「使わない」から戻す", soon, {"status": "deprecated", "stale_after": None, "x-llm-wiki-closed": {"by": "x/y", "at": NOW, "x-llm-wiki-user": "alice", "why": "もう使わない", "was": {"status": "on-hold"}}},
+                 lambda: (section("reopen", NAME, base=self.b.base(NAME)),), ("いまは「使わない」にしてある。", "\nその前の `status` は", "status: deprecated → on-hold → stable", by_old), [])):
+            with self.subTest(what):
+                doc = Doc(settled.fields, settled.body)
+                for key, value in {"status": "on-hold", **seeded}.items():
+                    doc.set(key, value)
+                self.world.seed({f"wiki/{NAME}.md": doc.render(pages.PAGE_ORDER)})
+                self.b.now = now
+                reply = self.assertState(self.b.save(*given(), page(base=self.b.base(NAME), body=None, tags="linker")), "review")
+                packet = self.b.wiki("packet", reply.id)
+                for part in (f"## ページ {NAME}(直し。状態を決め直して、確定にする)", "bar.lib が要る。", "tags: msvc → linker", "show --quiet raw/2026/12/22/log-", *expected):
+                    self.assertIn(part, packet)
+                self.assertEqual(re.findall(rf"^## 確かめたページ {NAME}\((.*)\)$", packet, re.MULTILINE), checks)
+                self.assertState(self.b.approve(reply), "published")
+                self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+
+    def test_a_status_put_right_counts_as_reviewed(self) -> None:
+        """全文を根拠と読み比べるので、文章の審査に数える。ほかのページの直しと一緒でも同じ。"""
         self.a.write(evidence(), page())
         self.b.verify(NAME)
-        for more in ((), (evidence("again", "> build\nもう一度"), section("verify", NAME, base=self.a.base(NAME), evidence="again"))):  # 確かめた記録は、もう確定しているので足さない
-            with self.subTest(more=len(more)):
-                doc = self.world.doc(NAME)
-                doc.set("status", "on-hold")
-                self.world.seed({f"wiki/{NAME}.md": doc.render(pages.PAGE_ORDER)})
-                reply = self.assertState(self.a.save(page(base=self.a.base(NAME), body=None, tags=f"linker, t{len(more)}"), *more), "review")
-                packet = self.a.wiki("packet", reply.id)
-                self.assertIn(f"## ページ {NAME}(直し。状態を決め直して、確定にする)", packet)
-                for part in ("bar.lib が要る。", "status: on-hold → stable", f"→ linker, t{len(more)}", "show --quiet raw/2026/12/22/log-"):
-                    self.assertIn(part, packet)
-                self.assertNotIn("## 確かめたページ", packet)
-                self.assertState(self.a.approve(reply), "published")
-                self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+        self.a.write(evidence("two"), page("common/two", title="影がちらつく", keywords="shadow", body="**要点**: 影。[^two]"))
+        stem, doc = self.world.doc("common/two").get("sources")[0]["id"], self.world.doc(NAME)
+        doc.set("status", "on-hold")
+        for n, other in enumerate((lambda: (), lambda: (page("common/two", base=self.b.base("common/two"), body=f"**要点**: 濃い影。[^{stem}]"),))):
+            with self.subTest(n=n):
+                self.world.seed({f"wiki/{NAME}.md": doc.render(pages.PAGE_ORDER).replace("bar.lib が要る。[", f"bar.lib が要る。直接入れた文 {n}。[")})
+                self.b.write(page(base=self.b.base(NAME), body=None, tags="linker"), *other())
+                self.assertRegex(self.note(), r"Wiki-Review: pass \S+$")
+                self.assertNotIn("審査を通らずに入った", self.a.wiki("maintain"))
 
     def test_a_longer_term_needs_no_review(self) -> None:
         """きっかけの出来事が起きて、期限の前に確かめ直した分。"""

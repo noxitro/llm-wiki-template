@@ -68,6 +68,8 @@ class Outcome:
         self.retired: list[str] = []
         # 確かめた記録で「確定」に変わったページ(下書きからと、要再確認から)。確定のままの延長は入らない
         self.settled: list[str] = []
+        # 知らない status を決め直したページ → 前の値
+        self.odd: dict[str, str] = {}
         self.evidence: list[str] = []
         # 実際に変わったこと。操作に、呼び名(`did`。publish.VERBS のどれか)を添えたもの。頼まれたのと違う所に入れたら、場所もその方。コミットの文には、これだけを並べる
         self.did: list[dict] = []
@@ -86,6 +88,11 @@ class Outcome:
     def needs_review(self) -> bool:
         """文章を書いた・変えた・消したか、確かめた記録で確定に変わったか。"""
         return bool(self.rewritten or self.retired or self.settled)
+
+    @property
+    def restored(self) -> dict[str, str]:
+        """文章はそのままで、知らない status を決め直すと確定になるページ → 前の値。審査では、新しいページと同じに、全文を根拠と読み比べる。"""
+        return {path: self.odd[path] for path in self.settled if path in self.odd}
 
 
 def maintains(change: dict) -> bool:
@@ -392,6 +399,7 @@ class Applier:
             self.outcome.notes.append(f"{short(path)}: status の「{odd[:40]}」は、この wiki が知らない値。人が見ていない実行なので、残した(人がいる作業で直す)")
         elif odd:
             doc.set("status", "draft")  # この後で、記録から決め直す
+            self.outcome.odd[path] = odd
             self.outcome.notes.append(f"{short(path)}: status の「{odd[:40]}」は、この wiki が知らない値なので、記録から決め直した")
         expired, before, limit = not self._in_term(doc) and pages.expected_status(doc, self.config)[0] == "stable", doc.get(X_VALID_DAYS), doc.get("stale_after")
         own = pages.own_limit(doc, self.config)
