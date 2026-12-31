@@ -320,6 +320,10 @@ class GateTest(WikiTest):
         retire = section("retire", "common/two", base=at["two"], to="common/four", to_base=at["four"])
         for kind, extra in (("page", page("common/two", base=at["two"], body=None, tags="x")), ("seen", section("seen", "common/two", base=at["two"]))):
             self.assertIn(f"`remove {kind} common/two`", self.assertState(a.save(extra, retire), "errors"))
+        # 同じページを、移してまとめることはできない。移す先とまとめる先が同じでも、止まらずに、そう言う
+        for to in ("common/four", "common/five"):
+            got = a.save(section("move", "common/two", base=at["two"], to="common/five"), section("retire", "common/two", base=at["two"], to=to, to_base=at["four"]))
+            self.assertIn("`remove move common/two`", self.assertState(got, "errors"))
         # まとめ先を移すと、まとめ先のリンクの形が変わる
         for to in ("common/deep/four", "common/four"):
             self.assertState(a.save(section("move", "common/four", base=at["four"], to="common/deep/four"), section("retire", "common/two", base=at["two"], to=to, to_base=at["four"])), "review")

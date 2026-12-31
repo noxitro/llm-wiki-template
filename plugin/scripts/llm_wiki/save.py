@@ -14,7 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from . import pages
-from .apply import TEXT_FIELDS, TEXT_OPS, Outcome, canonical, load, merge_rule, snapshot, text_mark
+from .apply import TEXT_FIELDS, TEXT_OPS, Outcome, canonical, load, merge_rule, question_text, same_question, snapshot, text_mark
 from .check import QUESTION_MAX, WHY_MAX, Refusal, check_local, check_text, repeats_folder, scope_problem, tag_key
 from .common import (ACTOR_RE, BUNDLE, CONFIDENCES, INDEX, RAW, RULES_DIR, X_CONFIDENCE, X_KEYWORDS, X_RECHECK_WHEN, X_UNUSED, X_VALID_DAYS, WikiError, agent_mark, format_time, one_line, page_path,
                      plugin_version, read_json, resource_of, scope_of, short, some_of, unattended, work_mark, write_json)
@@ -273,6 +273,7 @@ class Builder:
         self.problems += self._overlaps()
         evidence = [self._evidence(s) for s in self.sections if s.kind == "evidence" and s.body is not None]
         ops = [op for op in (getattr(self, "_" + s.kind)(s) for s in self.sections if s.kind != "evidence") if op]
+        self.problems += self._both_ways(ops)
         # 廃止は、残す方のページを書いた後に当てる。新しいページは、そこへリンクするページより先に当てる
         ops.sort(key=lambda op: (ORDER.index(op["op"]), op.get("base") is not None))
         limit = self.session.config["max_pages_per_save"]
@@ -305,11 +306,21 @@ class Builder:
         if selves:  # 残すページなので、重なっている page を取り消させない
             return [f"retire {short(name)}: まとめ先が、このページ自身。`remove retire {short(name)}` で取り消す" for name in selves]
         return [*(f"{s.kind} {short(s.name)}: この下書きで廃止するページなので、要らない。`remove {s.kind} {short(s.name)}` で取り消す(残す事実は {short(gone[s.name])} に書く)"
-                  for s in self.sections if s.kind in ("page", "verify", "seen", "question") and s.name in gone),
+                  for s in self.sections if s.kind in ("page", "move", "verify", "seen", "question") and s.name in gone),
                 *(f"page {short(name)}: この下書きで {short(self._came_from(name))} から移すページなので、`base`(`show {short(self._came_from(name))}` の番号)が要る" for name in sorted(bare) if self._came_from(name)),
                 *(f"{s.kind} {short(s.name)}: この下書きで新しく書くページなので、まだ渡せない(`base` が無い)。`remove {s.kind} {short(s.name)}` で取り消し、公開された後に、show で読み直して渡す"
                   for s in self.sections if s.kind in ("verify", "seen", "question") and s.name in fresh),
                 *(f"retire {short(name)}: まとめ先の {short(kept)} も、この下書きで廃止する。`to` には、最後に残すページを書く" for name, kept in gone.items() if kept in gone)]
+
+    def _both_ways(self, ops: list[dict]) -> list[str]:
+        """答えが出たと `seen` で伝えた質問を、同じ文の `question` で、まだ聞くことにもしている所。どちらなのかは、渡した AI にしか分からない。"""
+        out = []
+        for path in [op["path"] for op in ops if op["op"] == "seen" and op["attended"] and not self.draft.unattended]:
+            asked = [question_text(op["question"]) for op in ops if (op["op"], op["path"]) == ("seen", path) or op["op"] == "retire" and op["to"] == path]
+            if any(op["op"] == "question" and op["path"] == path and any(same_question(op["text"], text) for text in asked) for op in ops):
+                name = short(path)
+                out.append(f"question {name}: 残っている質問と同じ文。`seen {name}` は、その質問に人の答えが出たという意味なので、一緒には渡せない。答えが出たなら `remove question {name}`、まだなら `remove seen {name}` で取り消す(質問は、何も渡さなくても残る)")
+        return out
 
     def _evidence(self, s: Section) -> dict:
         body, path = s.body or "", evidence_path(self.draft.data, s)
@@ -996,19 +1007,13 @@ def _ask_review(session: Session, draft: Draft, outcome: Outcome, same: bool, wh
     lines = [
         *([why, ""] if why else []),
         f"点検は通った。{'文章を書いた・変えた・まとめた' if outcome.rewritten or outcome.retired else '確かめた記録で、ページが確定になる'}ので、別の AI の審査が要る。",
-        *_about_questions(outcome),
+        *(["ページに残っていた、人への質問は、このまま公開すると、次のとおりになる。違っていれば、審査を頼む前に直す:", *(f"- {a}" for a in outcome.asks)] if outcome.asks else []),
         f"1. `wiki-review` のサブエージェントに、次の文だけを渡して頼む: 「`{_entry()} packet {draft.id}{session.picked}` を読んで審査する」",
         f"2. 合格なら、返ってきた合い言葉と審査役の名前で `save --id {draft.id} --review <合い言葉> --reviewer <ハーネス>/<モデル>` を動かす(下書きは渡さない)。",
         f"3. 不合格なら、指摘された区切りだけを直して `save --id {draft.id}` で渡し直す。{_next_mark()}",
     ]
     draft.store("review")
     return Reply("review", lines, draft)
-
-
-def _about_questions(outcome: Outcome) -> list[str]:
-    """ページに残っていた質問が、このまま公開するとどうなるか。取り違えていると、審査役が答えを知らずに断るか、聞いていない質問が外れる。"""
-    said = [f"{what}: {'、'.join(f'{short(path)}「{words}」' for path, words in found)}" for what, found in (("人の答えが出たとして外す", outcome.answered), ("まだ残す", outcome.asking)) if found]
-    return [f"- ページに残っていた、人への質問。{'。'.join(said)}。違っていれば、審査を頼む前に、`seen` を足すか取り消す(まとめるなら、残す方のパスで)"] if said else []
 
 
 def _no_more(session: Session, draft: Draft) -> str:
