@@ -145,9 +145,7 @@ def handle(asked: dict, by_hand: bool = False) -> dict:
         manage.open_latest(repo, person, notes)
         done = manage.change_rules(repo, person, path, words, text("mark"))
     elif do == "scope":
-        name, description = text("name"), text("description")
-        if not description or len(description) > manage.MAX_DESCRIPTION:
-            raise WikiError(f"scope の説明を、{manage.MAX_DESCRIPTION} 文字までの 1 行で書いてください", state="errors")
+        name, description = text("name"), manage.scope_about(person, text("description"))  # つなぎに行く前に
         tree = manage.open_latest(repo, person, notes)
         if there := manage.scope_there(repo, tree, name):  # 足したと思わせない。渡された説明は、どこにも残らない
             raise WikiError(f"{there}。説明は変えていない", state="errors")

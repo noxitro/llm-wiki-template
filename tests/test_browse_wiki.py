@@ -460,7 +460,7 @@ class HistoryTest(_Seen):
     def test_changes_and_diff(self) -> None:
         pc = self.world.pc("hina")
         first = pc.write(evidence("log"), page("render/shader/gap", body="**要点**: 1 行目。[^log]\n\n2 行目。"))
-        pc.write(section("page", "render/shader/gap", base=pc.base("render/shader/gap"), title="題を変えた"))
+        pc.write(section("page", "render/shader/gap", base=pc.base("render/shader/gap"), title="題を変えた", why="題を直した。"))
         library = self.read(self.library)
         found = views.changes(library, "render/shader/gap")
         self.assertEqual([(c["user"], c["files"][-1]["how"]) for c in found], [("hina", "M"), ("hina", "A")], first)

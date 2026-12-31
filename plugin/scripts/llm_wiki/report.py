@@ -9,11 +9,11 @@ from . import custom, pages, setup
 from .check import (BAD_LIMIT, BAD_STATUS, DEPTH_MAX, DESCRIPTION_MAX, ERROR, KEYWORD_MAX, QUESTION_MAX, RECHECK_MAX, TITLE_MAX, WARN, WHY_MAX, Finding, broad_tags, can_merge, check_page_path, check_text, check_tree, render as render_findings,
                     which_stays)
 from .common import (BUNDLE, CLOCK_SKEW, COMMON, NOT_READ, RULES_DIR, SLUG_RE, USER_RE, X_CONFIDENCE, X_KEYWORDS, X_QUESTION, X_RECHECK_WHEN, X_SEEN_BY_PERSON, X_UNUSED, X_VALID_DAYS, days, format_time, is_evidence, one_line, page_path, parse_time,
-                     WikiError, path_of_resource, read_json, resource_of, scope_of, short, unattended, unmangle, write_json)
+                     WikiError, path_of_resource, read_json, resource_of, scope_of, short, some_of, unattended, unmangle, write_json)
 from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
-from .publish import UNREVIEWED, Outbox, base_of, catch_up, names_of, offline
+from .publish import UNREVIEWED, Outbox, base_of, catch_up, names_of, offline, places
 from .repo import HALTED, RULES_BRANCH, Busy, Tree, Unreadable, is_page, wiki_key
 from .save import HOW_TO_ASK, ONLY_ASKED, left_behind
 from .search import alike, disagreeing, pointed_out, used_tags
@@ -188,9 +188,13 @@ def history(session: Session, name: str = "", count: int = 20) -> str:
     if not commit:
         return with_heading(session, "履歴が無い")
     path = [page_path(name)] if name else []
-    text = session.repo.log(f"-n{min(max(count, 1), 200)}", "--date=short", "--format=%ad%x09%an%x09%s", commit, "--", *(path or ["."]))
-    rows = [ln.split("\t", 2) for ln in text.splitlines() if ln.count("\t") >= 2]
-    return with_heading(session, "\n".join(f"- {when} {one_line(who)}: {one_line(what)}" for when, who, what in rows) or "履歴が無い", listed=True)
+    text = session.repo.log(f"-n{min(max(count, 1), 200)}", "--date=short", "--format=%x01%ad%x02%an%x02%s%x02%b", commit, "--", *(path or ["."]))
+    rows = []
+    for chunk in text.split("\x01")[1:]:
+        when, who, what, body = (chunk.split("\x02", 3) + [""] * 3)[:4]
+        where = some_of(p for p in places(what, body) if [page_path(p)] != path)  # 1 行目は題名なので、`show` に渡す場所を添える
+        rows.append(f"- {when} {one_line(who)}: {one_line(what)}" + (f" — {where}" if where else ""))
+    return with_heading(session, "\n".join(rows) or "履歴が無い", listed=True)
 
 
 # ---------------------------------------------------------------------------
