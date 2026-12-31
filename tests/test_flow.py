@@ -17,7 +17,7 @@ import wiki
 from llm_wiki import draft, output, save
 from llm_wiki.common import WikiError
 from llm_wiki.draft import SAMPLE_MARK
-from llm_wiki.repo import file_lock
+from llm_wiki.repo import Repo, file_lock
 from test_check import FAKE_KEY
 from llm_wiki import check
 
@@ -705,6 +705,22 @@ const char* const keys[] = {"a", "b"};
         self.assertState(self.a.approve(self.pass_on(path, "--id", number)), "queued")
         self.assertState(self.a.wiki("submit"), "published")
         self.assertIn("直した文", self.world.read("common/build/foo"))
+
+    def test_a_fix_for_a_draft_that_must_not_go_out_any_more(self) -> None:
+        """届いたかが分からず、つながらないので、まだ受け取れない直し。置いたままでも、ほかの分を出すのは止めない(直す前の文章は、もう出ない)。"""
+        self.a.admin("settings", "--submit", "manual", "--yes")
+        number, gone = self.assertState(self.a.approve(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page()))), "queued").id, self.world.dir / "gone"
+        with mock.patch.object(Repo, "push", lambda *_: self.world.remote.rename(gone) and "fatal: the remote end hung up unexpectedly"):
+            self.assertState(self.a.wiki("submit"), "pending")
+        path = self.put(self.assertState(self.a.save_again(number), "queued"), page(body="**要点**: 直した文。[^log]"))
+        self.assertIn("もう出さない", self.assertState(self.pass_on(path, "--id", number), "errors"))
+        self.assertIn("頼まれている分(common/build/foo)は、この PC からは、もう出さない。", self.assertState(self.a.wiki("submit"), "pending"))
+        gone.rename(self.world.remote)
+        self.assertIn("公開せずに下書きに戻した", self.assertState(self.a.wiki("submit"), "published"))
+        self.assertIn(path.as_posix(), self.assertState(self.a.save_again(number), "errors"))
+        self.assertState(self.a.approve(self.pass_on(path, "--id", number)), "queued")
+        self.assertState(self.a.wiki("submit"), "published")
+        self.assertEqual(("直した文" in self.world.read("common/build/foo"), self.world.commits()), (True, 2))
 
     def test_giving_up_leaves_the_unreadable_file(self) -> None:
         """受け取っていない直しは、置いたファイルにしか無い。"""

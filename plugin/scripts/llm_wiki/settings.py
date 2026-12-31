@@ -150,6 +150,5 @@ def handle(asked: dict, by_hand: bool = False) -> dict:
         if there := manage.scope_there(repo, tree, name):  # 足したと思わせない。渡された説明は、どこにも残らない
             raise WikiError(f"{there}。説明は変えていない", state="errors")
         done = manage.add_scope(repo, tree, person, notes, name, description)
-    out = {**manage.state_of(repo), "done": done, "told": list(map(str, notes))}
-    news.forget(notes)
-    return out
+    # 公開した分の知らせは、ここには出さない。書き直しを頼めるのは AI なので、残しておき、次の AI の返事に出す(画面は、開いたまま閉じられることもある)
+    return {**manage.state_of(repo), "done": done, "told": [n for n in notes if not isinstance(n, news.News)]}

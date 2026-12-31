@@ -75,7 +75,7 @@ def _told(notes: Iterable[str]) -> tuple[list[str], list[str]]:
     given = sorted(dict.fromkeys(notes), key=lambda n: isinstance(n, News))  # 次に回せるものを、後に置く
     rows = [row if _bytes(row) <= NOTE_BYTES else split_parts(row, NOTE_BYTES - _bytes("…"))[0] + "…" for row in (f"- {one_line(n)}" for n in given)]
     count = next((n for n in range(1, len(rows)) if sum(map(_bytes, rows[:n + 1])) > NOTE_BYTES), len(rows))
-    more = [f"- ほか {len(rows) - count} 件(公開した分は、次に動かすコマンドの返事に出す。まだ出していない分は、`status` で見る)"] if rows[count:] else []
+    more = [f"- ほか {len(rows) - count} 件(公開した分は、次に探すか書くときの返事に出す。まだ出していない分は、`status` で見る)"] if rows[count:] else []
     return ["知らせ:", *rows[:count], *more] if rows else [], given[:count]
 
 

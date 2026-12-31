@@ -1,4 +1,7 @@
-"""必ず 1 回は伝える知らせ。公開した分がどう変わったかは、後からでは分からないので、返事に出し終えるまで、この PC に残す。"""
+"""必ず 1 回は伝える知らせ。公開した分がどう変わったかは、後からでは分からないので、返事に出し終えるまで、この PC に残す。
+
+出すのは、書く AI のコマンド(wiki.py・wiki_admin.py)の返事だけ。審査役のコマンドと、人が見る画面では、出さず、消しもしない。
+"""
 from __future__ import annotations
 
 from contextlib import suppress
@@ -26,8 +29,10 @@ def _lock(repo: Repo) -> ContextManager[None]:
 def _rows(repo: Repo) -> list[str]:
     try:
         rows = read_json(_file(repo))
-    except WikiError:  # 壊れていれば、作り直す
-        rows = None
+    except WikiError as e:
+        if isinstance(e.__cause__, OSError):  # 今、ほかのプログラムが使っているなど。空とみなすと、残してある分を消してしまう
+            raise
+        rows = None  # 壊れているので、作り直す
     return [r for r in rows if isinstance(r, str)] if isinstance(rows, list) else []
 
 
@@ -37,11 +42,12 @@ def keep(repo: Repo, rows: Iterable[str]) -> None:
 
 
 def waiting(repo: Repo) -> list[str]:
-    """まだ伝えていない知らせ。伝え終えたら、forget に渡す。"""
+    """まだ伝えていない知らせ。伝え終えたら、forget に渡す。今は読めないだけなら、次の返事に出す。"""
     out = []
-    for row in _rows(repo):
-        out.append(News(row))
-        out[-1].repo = repo
+    with suppress(WikiError):
+        for row in _rows(repo):
+            out.append(News(row))
+            out[-1].repo = repo
     return out
 
 

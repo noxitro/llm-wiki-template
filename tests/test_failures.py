@@ -356,7 +356,7 @@ class KillWhileDroppingTest(StoppedCase):
 
         def check(reply: Reply) -> None:
             self.retry_now(self.a)
-            self.assertTold(reply, f"取り消しを頼まれていた書き込み({NAME})は、届いていなかったので、公開せずに取り消した")
+            self.assertTold(reply, f"届いたかが分からなかった書き込み({NAME})は、届いていなかったので、公開せずに取り消した")
             self.assertClean(1)
         self.everywhere("kill", ("search", "x"), check, {"fsync", "replace", "unlink"})
 
@@ -367,7 +367,7 @@ class KillWhilePuttingBackTest(StoppedCase):
 
         def check(reply: Reply) -> None:
             self.retry_now(self.a)
-            self.assertTold(reply, f"直しか `--later` を渡されていた書き込み({NAME})は、届いていなかったので、公開せずに下書きに戻した")
+            self.assertTold(reply, f"届いたかが分からなかった書き込み({NAME})は、届いていなかったので、公開せずに下書きに戻した")
             self.assertEqual((self.a.outbox(), [p.stem for p in self.drafts()], self.world.commits()), ([], [number], 1))
             self.assertState(self.a.save(page(body="**要点**: 直した。[^log]"), draft=number), "review")
         self.everywhere("kill", ("search", "x"), check, {"fsync", "replace", "unlink"})
