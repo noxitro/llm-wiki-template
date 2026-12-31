@@ -912,11 +912,11 @@ def _undo(sections: list[Section], refused: Refusal) -> str:
 def _unmerge(draft: Draft, change: dict, source: str) -> str:
     """まとめるのをやめるときに、取り消すもの。残す方に足した中身も外す(残すと、2 つのページの中身が重なる)。"""
     into = {op["path"]: op["to"] for op in change["ops"] if op["op"] == "retire"}  # 残す方の、今の場所(同じ下書きで移すなら、移した先)
-    given = {s.kind for s in draft.sections if s.name == into.get(source)}
-    shared = "page" in given and list(into.values()).count(into[source]) > 1  # ほかのページもまとめるなら、その分の中身は要る
-    undo = [("retire", source), *((kind, into[source]) for kind in ("page", "seen") if kind in given and not (shared and kind == "page"))]
-    text = " と ".join(f"`remove {kind} {short(path)}`" for kind, path in undo)
-    return text + (f" と、{short(source)} から足した分を除いた `page {short(into[source])}`(項目と本文の全部)" if shared else "")
+    given = {s.kind for s in draft.sections if s.name == into[source]}
+    undo = [("retire", source), *((kind, into[source]) for kind in ("page", "seen") if kind in given)]
+    others = [path for path, target in into.items() if target == into[source] and path != source]
+    keep = f"({'・'.join(map(short, others))} をまとめるのは続けるなら、`page` は消さずに、{short(source)} から足した分だけを除いて、項目と本文の全部を渡し直す)" if others and "page" in given else ""
+    return " と ".join(f"`remove {kind} {short(path)}`" for kind, path in undo) + keep
 
 
 def _conflict(draft: Draft, change: dict, outcome: Outcome) -> Reply:
