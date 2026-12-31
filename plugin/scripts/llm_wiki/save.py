@@ -539,6 +539,8 @@ class Builder:
 # 候補に添える、迷った所の長さ
 UNSURE_MAX = 500
 CHOOSE = "選択肢を出すツール(Claude Code は AskUserQuestion、Copilot は ask_user、OpenCode は question)で、1 回にまとめて聞く(1 問ずつしか出せないツールなら、続けて出す)。文章で聞かない。質問は、その画面だけを読めば答えられるように書く。"
+# ページに残った質問の聞き方
+HOW_TO_ASK = "選択肢を出して人に聞く(ページは、パスでなく題名で質問の文に書き、「分からない」も選べるようにする)"
 LAST_ONLY = "`--pick` と `--answered` は、`end` で終える最後の分と一緒に渡す。いま渡した分は受け取っていない"
 HAND_BACK = "裏で書いている `wiki-write` なら、聞かずに、この返事の全部を、頼んだ側に返して終わる。この質問への人の答えが届いたら(もう渡されていれば、返さずに)、下のとおりに続ける。"
 NOT_IN_REVIEW = "--later は、見直しの下書きでは使えない。決められなければ、`guide maintain` のとおりに `question` で、人に聞くことをページに残す"
@@ -727,6 +729,22 @@ def _doubt(draft: Draft) -> list[str]:
     return [f"まだ人に聞いていない、迷った所: {draft.data['unsure'] or '(書いていない。下書きを読んで決める)'}"] if "unsure" in draft.data else []
 
 
+def _each(about: str) -> str:
+    """2 ページ以上を、ページごとに選んでもらう聞き方。about は、題名に添えるもの。"""
+    return f"いくつでも選べる形にし、題名を選択肢に、{about}をその説明にする(選択肢に説明を付けられないツールなら、質問の文の下に、題名と{about}を並べる。選択肢の数に上限があれば、質問を分ける)"
+
+
+def _titles(session: Session, draft: Draft) -> list[str]:
+    """この下書きで書く・変えるページと、その題名。題名も変えるなら、新しい方。"""
+    came = {page_path(s.head["to"]): s.name for s in draft.sections if s.kind == "move" and s.head.get("to")}
+    found: dict[str, str] = {}
+    for s in draft.sections:
+        if s.kind != "evidence":
+            found[s.name] = s.head.get("title") or found.get(s.name) or text_of((load(session.open(), came.get(s.name, s.name)) or Doc({})).get("title"))  # 移した先は、まだ無い
+    twice = {came[path] for path in found if path in came}  # 移して直すページは、移した先だけを出す。題名が 2 つ並ぶと、別のページに見える
+    return [f"- {short(path)}" + (f": {one_line(title)}" if title else "") for path, title in found.items() if path not in twice]
+
+
 def _asked(op: dict) -> list[str]:
     """「使わない」にしてよいかを聞いた、ページと、そのときの文章と、理由。"""
     return [op["path"], op["read"], op["why"]]
@@ -758,20 +776,26 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
     if draft.alone:  # 使えないコマンドを案内しない
         left = f"。`remove close <パス>` を渡して外し、人に聞くことを 1 行で書いた `question <パス>` に替える(`save --id {draft.id}`)" if closing and not new else f"。{_leave_it(draft.id, draft.data['maintain'])}"
         return Reply("ask", [f"人に選んでもらってから進めるもの({_pages_in(draft.data)})だが、人が見ていない実行なので、ここでは決められない{left}{draft.way_back}。{_next_mark()}"], draft)
-    doubt = [*_doubt(draft), "", *alike] if unsure else []
+    doubt = ["迷った所に関わるページは、パスでなく題名で、質問の文に書く:", *_titles(session, draft), "", *_doubt(draft), "", *alike] if unsure else []
     how = f"- 場所を変えるなら、`remove page <前のパス>` と、新しいパスの `page`(項目と本文の全部)を渡す。{_next_mark()}"
     if closing and not new:
         draft.data["closing"] = [_asked(op) for op in closing]
         draft.store(DOUBT)
         titles = {op["path"]: text_of((load(session.open(), op["path"]) or Doc({})).get("title")) for op in closing}
-        only = "" if unsure or any(s.kind not in ("close", "evidence") for s in draft.sections) else f"(ほかに無ければ、`discard {draft.id}`)"
+        only = "" if unsure or any(s.kind not in ("close", "evidence") for s in draft.sections) else f"ほかに無ければ、`discard {draft.id}`"
+        if len(closing) == 1:
+            question = "「下記のページを「使わない」にしてよいですか?」その下に、行を分けて、題名と理由を書く。選択肢は「使わない」と「そのまま残す」(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える)"
+            yes, no, only = "「使わない」が選ばれたら", "「そのまま残す」なら", only and f"({only})"
+        else:
+            question = f"「下記のページのうち、どれを「使わない」にしますか?」{_each('理由')}。選んだページは検索・似たページ・見直しに出なくなること(本文と記録は残り、また使える)と、選ばないページはそのまま残ることも、質問の文に入れる"
+            yes, no, only = "全部が選ばれたら", "選ばれなかったページがあれば、その全部について", only and f"(どれも選ばれず、{only})"
         return Reply("ask", [
             HAND_BACK, "",
             f"「使わない」にするページは、人に選んでもらう。{CHOOSE}",
-            "質問の文: 「下記のページを「使わない」にしてよいですか?」その下に、行を分けて、題名と理由を書く。選択肢は「使わない」と「そのまま残す」(検索・似たページ・見直しに出なくなる。本文と記録は残り、また使える):",
+            f"質問の文: {question}:",
             *(f"- {short(op['path'])}: {one_line(titles[op['path']])} — {op['why']}" for op in closing), "", *doubt,
-            f"- 「使わない」が選ばれたら: `save --id {draft.id} --answered`(迷った所の答えで直す区切りがあれば、一緒に渡す)",
-            f"- 「そのまま残す」なら: `remove close <パス>` を、`save --id {draft.id} --answered` で渡す{only}",
+            f"- {yes}: `save --id {draft.id} --answered`(迷った所の答えで直す区切りがあれば、一緒に渡す)",
+            f"- {no}: `remove close <パス>` を、`save --id {draft.id} --answered` で渡す{only}",
             f"- 人が答えられないなら(選択肢を出すツールが無い、質問を閉じられた): `remove close <パス>` と、人に聞くことを 1 行で書いた `question <パス>` を、`save --id {draft.id}` で渡す(ページに残り、次に読んだ人に聞く){'。ほかの迷った所は、`--later` で残す' if unsure and not draft.data['maintain'] else ''}", how, *_written(draft)], draft)
     if not new:
         return Reply("ask", [
@@ -782,7 +806,7 @@ def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], lat
     return Reply("ask", [
         HAND_BACK, "",
         f"この新しいページは、人に選んでもらってから書く。{CHOOSE}",
-        "質問の文: 「下記の知見を wiki に新しく書きますか?」" + ("その下に、行を分けて、題名と説明を書く。選択肢は「書く」と「書かない」。" if len(new) == 1 else "いくつでも選べる形にし、題名を選択肢に、説明をその説明にする(選択肢に説明を付けられないツールなら、質問の文の下に、題名と説明を並べる。選択肢の数に上限があれば、質問を分ける)。"),
+        "質問の文: 「下記の知見を wiki に新しく書きますか?」" + ("その下に、行を分けて、題名と説明を書く。選択肢は「書く」と「書かない」。" if len(new) == 1 else f"{_each('説明')}。"),
         "題名と説明は、次の文のまま出す。言い換えたり縮めたりせず、「〜を書く」のような中身の予告にも替えない:",
         *(f"- {short(op['path'])}: {op['fields']['title']} — {op['fields']['description']}" for op in new), "", *doubt,
         "- 中身に迷う所があれば(決まりの「迷ったとき」)、別の質問として一緒に聞く。答えで変わる所は、下の `--pick` のコマンドに、直した区切りを付けて渡す(パスが変わるなら、新しいパスを選ぶ)",
@@ -801,7 +825,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         return _again(draft, "errors", ["直す所がある。直した区切りだけを渡し直す。", "", *(f"- {p}" for p in dict.fromkeys(builder.problems)), *(kept or _written(draft, builder.stale))])
     trial, outcome, problems = _try(session, view, change)
     if outcome.conflicts:
-        return _conflict(draft, outcome)
+        return _conflict(draft, change, outcome)
     if problems:
         return _again(draft, "errors", ["点検で直す所が見つかった。直した区切りだけを渡し直す。", "", *_found(problems), *kept])
     if not trial.changes:  # 書いた本人の verify だけ、など。ためも出しもせずに終える
@@ -908,7 +932,18 @@ def _undo(sections: list[Section], refused: Refusal) -> str:
     return f"この下書きの分は、{' と '.join(f'`remove {s.kind} {short(s.name)}`' for s in sections if (s.kind, s.name) in refused.undo)} で取り消す"
 
 
-def _conflict(draft: Draft, outcome: Outcome) -> Reply:
+def _unmerge(draft: Draft, change: dict, source: str) -> str:
+    """まとめるのをやめるときに、取り消すもの。残す方に足した中身も外す(残すと、2 つのページの中身が重なる)。質問の答えも外す(そのとおりに直さないのに、質問だけが消える)。"""
+    into = {op["path"]: op["to"] for op in change["ops"] if op["op"] == "retire"}  # 残す方の、今の場所(同じ下書きで移すなら、移した先)
+    home, given = into[source], {s.key for s in draft.sections}
+    undo = [("retire", source), *(key for key in (("seen", source), ("page", home), ("seen", home)) if key in given)]
+    others = "・".join(short(path) for path, target in into.items() if target == home and path != source)
+    stay = " と ".join(f"`{kind}`" for kind in ("page", "seen") if (kind, home) in given)
+    fix = f"消さずに、{short(source)} から足した分だけを除いて、項目と本文の全部を渡し直す" if ("page", home) in given else "消さない"
+    return " と ".join(f"`remove {kind} {short(path)}`" for kind, path in undo) + (f"({others} をまとめるのは続けるなら、{stay} は{fix})" if others and stay else "")
+
+
+def _conflict(draft: Draft, change: dict, outcome: Outcome) -> Reply:
     lines = ["ほかの人の書き込みとぶつかった。次のページを show で読み直し、今の文章を生かして書き直す。base は、新しく出た番号にする。前に渡した項目と本文は、1 回で全部渡し直す。", ""]
     for c in outcome.conflicts:
         lines.append(f"- {c.describe()}")
@@ -917,10 +952,9 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
         elif c.reason == "asked":
             came = {page_path(s.head["to"]): s.name for s in draft.sections if s.kind == "move" and s.head.get("to")}
             read, give = " ".join(short(came.get(p, p)) for p in (c.source, c.other)), "・".join(f"`seen {short(p)}`" for p in (c.source, c.other))
-            lines.append(f"  2 つの質問を `show {read}` で読み、人に聞く。答えが出た方の {give} を、そこで出た base で、この下書きに足す(片方だけでも、まとめられる。もう一方の質問は、残す方へ移る)。聞けないか、どちらの答えも出なければ、`remove retire {short(c.source)}` で、まとめるのをやめる")
+            lines.append(f"  2 つの質問を `show {read}` で読み、{HOW_TO_ASK}。答えが出た方の {give} を、そこで出た base で、この下書きに足す(片方だけでも、まとめられる。もう一方の質問は、残す方へ移る)。聞けないか、どちらの答えも無いか「分からない」なら、{_unmerge(draft, change, c.source)} で、まとめるのをやめる")
         elif c.reason == "closed" and c.kind == "retire" and c.source != c.path:
-            page = f" と `remove page {short(c.path)}`" if any(s.key == ("page", c.path) for s in draft.sections) else ""
-            lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら `remove retire {short(c.source)}`{page} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
+            lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら {_unmerge(draft, change, c.source)} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
         elif c.reason == "closed":
             lines.append(f"  人が、使わないと決めたページ。要らなければ `remove {c.kind} {short(c.path)}` で取り消す。また使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
         elif c.done:
@@ -1057,7 +1091,7 @@ def _answer(session: Session, draft: Draft, change: dict, result: Result) -> Rep
     for returned, outcome, problems in result.returned:
         if returned["id"] == change["id"]:
             if outcome.conflicts:
-                return _conflict(draft, outcome)
+                return _conflict(draft, change, outcome)
             return _again(draft, "errors", ["最新に合わせると、点検に落ちた。", "", *_found(problems)])
     for unjudged, outcome in result.unjudged:
         if unjudged["id"] == change["id"]:

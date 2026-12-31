@@ -73,6 +73,24 @@ class DoubtTest(ProposeCase):
         self.assertState(self.a.approve(self.assertState(self.a.wiki("save", "--id", one.id, "--answered", stdin=""), "review")), "published")
         self.assertIn("迷っている直し", self.world.read("common/build/foo"))
 
+    def test_a_doubt_names_the_page(self) -> None:
+        """迷った所だけを聞くときも、どのページのことかを質問に書けるように、題名を渡す。"""
+        self.setting(write="auto")
+        self.a.write(evidence(), page())
+        base = self.a.base("common/build/foo")
+        old = "common/build/foo: foo のリンクが止まる"
+        for given, shown in (((page(base=base, description="直した。", body=None),), [old]),
+                             ((page(base=base, title="新しい題名", body=None),), ["common/build/foo: 新しい題名"]),
+                             ((section("move", "common/build/foo", base=base, to="common/foo"), page("common/foo", base=base, description="直した。", body=None)), ["common/foo: foo のリンクが止まる"]),
+                             ((section("move", "common/build/foo", base=base, to="common/foo"), page("common/foo", title="新しい題名", base=base, body=None)), ["common/foo: 新しい題名"]),
+                             ((section("move", "common/build/foo", base=base, to="common/foo"),), [old]),
+                             ((section("close", "common/build/foo", base=base, why="もう使わない"), *TWO), [old, "common/two: 影がちらつく"])):  # 「使わない」にするかと、一緒に聞くとき
+            with self.subTest(shown=shown):
+                reply = self.assertState(self.a.save(*given, args=("--later", "範囲")), "later")
+                asked = self.assertState(self.a.save_again(reply.id), "ask")
+                self.assertIn("\n".join(["題名で、質問の文に書く:", *(f"- {line}" for line in shown), "", "まだ人に聞いていない、迷った所: 範囲"]), asked)
+                self.a.wiki("discard", reply.id)
+
     def test_a_doubt_while_giving_the_rest(self) -> None:
         self.setting(write="auto")
         half = self.a.save(evidence(), page(), end="more")
