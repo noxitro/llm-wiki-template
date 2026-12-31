@@ -20,7 +20,6 @@ YAML ではなく、1 行に 1 項目の生の文字で書く(引用符もエス
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import secrets
@@ -28,7 +27,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .common import SLUG_RE, WikiError, home, in_claude_code, page_path, remove_file
+from .common import SLUG_RE, WikiError, home, in_claude_code, page_path, patiently
 
 MARK_RE = re.compile(r"^={5}[ \t]+([a-z0-9]{8})[ \t]+draft[ \t]+(\S+)[ \t]*$")
 # new_mark が出す形。見本の合い言葉はだれでも読めるので、わざとこの形から外してある
@@ -87,31 +86,33 @@ def place_for(name: str) -> str:
     return (box / f"wiki-{name}.txt").as_posix()
 
 
-def seal(text: str) -> str:
-    """下書きの中身の印。前後の空白と改行は、渡し方で変わるので、見分けない。"""
-    return hashlib.sha256(text.strip().encode()).hexdigest()
+def stamp(file: Path) -> list[int]:
+    """置いたファイルの印。書き直すと、同じ中身でも変わる。中身を読む前に取る(後に取ると、その間に書き直された、まだ読んでいないものの印になる)。"""
+    now = file.stat()
+    return [now.st_mtime_ns, now.st_size]
 
 
 def not_passed(data: dict) -> str:
-    """この下書き(data)の続きか直しが、置いたままで、まだ渡されていなければ、そのファイル。前に受け取った分が残っているものと、要らなくなって空にしたものは、消す。"""
+    """この下書き(data)の続きか直しが、置いたままで、まだ渡されていなければ、そのファイル。渡した後に残っているものと、要らなくなって空にしたものは、消す。"""
     file = home() / INBOX / f"wiki-{data['id']}.txt"
     try:
-        text = decode(file.read_bytes())
-    except (FileNotFoundError, NotADirectoryError):
-        return ""
-    except (OSError, WikiError):  # 直しが入っているかもしれないので、無いことにしない
-        return file.as_posix()
-    if text.strip() and seal(text) not in data.get("passed", []):
-        return file.as_posix()
-    clear(file, text)
+        now = stamp(file)
+        if now not in data.get("passed", []) and decode(file.read_bytes()).strip():
+            return file.as_posix()
+    except (OSError, WikiError):  # 在るのに読めないなら、直しが入っているかもしれないので、無いことにしない
+        return file.as_posix() if os.path.exists(file) else ""
+    clear(file, now)
     return ""
 
 
-def clear(file: Path, text: str) -> None:
-    """受け取った下書き(text)を、置いた所から消す(根拠の写しを残さない。同じものを 2 回受け取ることも無くなる)。その後に書き直されたものと、INBOX の外に置かれたものは、消さない。"""
-    with suppress(OSError, WikiError):
-        if os.path.samefile(file.parent, home() / INBOX) and decode(file.read_bytes()) == text:
-            remove_file(file)
+def clear(file: Path, was: list[int]) -> None:
+    """受け取った下書きを、置いた所から消す(根拠の写しを残さない。同じものを 2 回受け取ることも無くなる)。受け取ったとき(印が was)から書き直されたものと、INBOX の外に置かれたものは、消さない。"""
+    def remove() -> None:
+        if stamp(file) == was:  # やり直すたびに見る(ほかのプログラムが閉じるのを待つ間に、次の直しが書かれることがある)
+            file.unlink()
+    with suppress(OSError):
+        if os.path.samefile(file.parent, home() / INBOX):
+            patiently(remove)
 
 
 class Section:

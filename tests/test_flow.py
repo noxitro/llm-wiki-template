@@ -574,7 +574,7 @@ const char* const keys[] = {"a", "b"};
     def test_a_received_file_that_stayed_is_not_taken_for_a_new_fix(self) -> None:
         """受け取った後に、PC の側で失敗したか、ほかのプログラムが開いていて、消せなかった。"""
         reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page())), "review")
-        for name, broken in {"失敗した": mock.patch.object(save, "_try", side_effect=OSError(12, "Cannot allocate memory")), "消せない": mock.patch.object(draft, "remove_file", side_effect=PermissionError(13, "使用中"))}.items():
+        for name, broken in {"失敗した": mock.patch.object(save, "_try", side_effect=OSError(12, "Cannot allocate memory")), "消せない": mock.patch.object(draft, "patiently", side_effect=PermissionError(13, "使用中"))}.items():
             with self.subTest(name=name):
                 path = self.put(reply, page(body=f"**要点**: {name}ときの直し。[^log]"))
                 with broken:
@@ -589,7 +589,7 @@ const char* const keys[] = {"a", "b"};
         """ほかのプログラムが開いていると、消すことも、書き直すこともできない。残った古い直しを、渡し忘れだと言って、もう一度渡させない。"""
         reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page())), "review")
         path = self.put(reply, page(body="**要点**: 古い直し。[^log]"))
-        with mock.patch.object(draft, "remove_file", side_effect=PermissionError(13, "使用中")):
+        with mock.patch.object(draft, "patiently", side_effect=PermissionError(13, "使用中")):
             self.pass_on(path, "--id", reply.id)
             self.a.save(page(body="**要点**: 次の直し。[^log]"), draft=reply.id)
             other = self.put(self.a.guide("ingest"), page(body="**要点**: 新しい直し。[^log]"))
@@ -598,28 +598,40 @@ const char* const keys[] = {"a", "b"};
             self.assertState(self.a.approve(reply), "published")
         self.assertIn("新しい直し", self.world.read("common/build/foo"))
 
-    def test_the_same_fix_by_the_standard_input(self) -> None:
-        """ファイルで渡して、受け取る前に止まったので、同じものを標準入力で渡した。"""
+    def test_a_fix_that_goes_back_to_an_earlier_one(self) -> None:
+        """前に渡したものと 1 字も違わなくても、置き直したものは、まだ渡していない直し。"""
         reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page())), "review")
-        path = self.put(reply, page(body="**要点**: 直した文。[^log]"))
-        reply = self.assertState(self.a.wiki("save", "--id", reply.id, stdin=f"{path.read_text(encoding='utf-8')}\n"), "review")
-        self.assertState(self.a.approve(reply), "published")
-        self.assertEqual(self.left(), [])
+        path = self.put(reply, page(body="**要点**: 元の案。[^log]"))
+        first = path.read_text(encoding="utf-8")
+        self.pass_on(path, "--id", reply.id)
+        path.write_text(first.replace("元の案", "別の案"), encoding="utf-8")
+        reply = self.assertState(self.pass_on(path, "--id", reply.id), "review")
+        path.write_text(first, encoding="utf-8")
+        self.assertIn(path.as_posix(), self.assertState(self.a.approve(reply), "errors"))
+        self.assertState(self.a.approve(self.pass_on(path, "--id", reply.id)), "published")
+        self.assertIn("元の案", self.world.read("common/build/foo"))
 
     def test_a_fix_placed_before_the_last_one_was_answered_stays(self) -> None:
         """返事を待たずに、同じファイルに次の直しを書いたとき。"""
         reply = self.assertState(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page())), "review")
-        path, real = self.put(reply, page(body="**要点**: 一つ目の直し。[^log]")), save._go_on
+        for when, owner, name in (("読んだすぐ後", draft, "decode"), ("受け取った後", save, "_go_on"), ("ほかのプログラムが閉じて、消せるようになるのを待つ間", Path, "unlink")):
+            with self.subTest(when=when):
+                path, real, written = self.put(reply, page(body="**要点**: 一つ目の直し。[^log]")), getattr(owner, name), []
 
-        def meanwhile(*args: object) -> save.Reply:
-            path.write_text(path.read_text(encoding="utf-8").replace("一つ目", "二つ目"), encoding="utf-8")
-            return real(*args)
-        with mock.patch.object(save, "_go_on", meanwhile):
-            reply = self.assertState(self.pass_on(path, "--id", reply.id), "review")
-        self.assertIn(path.as_posix(), self.assertState(self.a.approve(reply), "errors"))
-        self.assertState(self.a.approve(self.pass_on(path, "--id", reply.id)), "published")
+                def meanwhile(*args: object, **kwargs: object) -> object:
+                    if not written and (owner is not Path or args[0].name == path.name):
+                        written.append(path.write_text(path.read_text(encoding="utf-8").replace("一つ目", "二つ目"), encoding="utf-8"))
+                        if owner is Path:
+                            raise PermissionError(13, "使用中")
+                    return real(*args, **kwargs)
+                with mock.patch.object(owner, name, meanwhile):
+                    reply = self.assertState(self.pass_on(path, "--id", reply.id), "review")
+                self.assertIn("二つ目", path.read_text(encoding="utf-8"))
+                self.assertIn(path.as_posix(), self.assertState(self.a.save_again(reply.id), "errors"))
+                reply = self.assertState(self.pass_on(path, "--id", reply.id), "review")
+                self.assertEqual(self.left(), [])
+        self.assertState(self.a.approve(reply), "published")
         self.assertIn("二つ目の直し", self.world.read("common/build/foo"))
-        self.assertEqual(self.left(), [])
 
     def test_code_stays_as_it_was_when_an_old_page_is_mended(self) -> None:
         """見直しで、読んだ本文の文章だけを直して渡す。"""
@@ -663,6 +675,7 @@ const char* const keys[] = {"a", "b"};
         number = self.assertState(self.a.approve(self.pass_on(self.put(self.a.guide("ingest"), evidence(), page()))), "queued").id
         path = self.put(self.assertState(self.a.save_again(number), "queued"), page(body="**要点**: 直した文。[^log]"))
         self.assertEqual(path.name, f"wiki-{number}.txt")
+        self.assertRegex(self.assertState(self.a.wiki("submit"), "errors"), f"`save --id {number}` に `--file` を付けて")  # 渡し忘れたまま、直す前の文章を出さない
         self.assertState(self.a.approve(self.pass_on(path, "--id", number)), "queued")
         self.assertState(self.a.wiki("submit"), "published")
         self.assertIn("直した文", self.world.read("common/build/foo"))
@@ -724,7 +737,10 @@ const char* const keys[] = {"a", "b"};
         self.box.parent.mkdir(exist_ok=True)
         self.box.write_text("", encoding="utf-8")
         self.assertNotIn("置くファイル", self.a.guide("ingest"))
-        self.assertState(self.a.save(evidence(), page()), "review")
+        reply = self.assertState(self.a.save(evidence(), page()), "review")
+        with mock.patch.object(draft, "stamp", side_effect=PermissionError(13, "入れない")):  # フォルダは在るのに、入る許可が無い
+            self.assertState(self.a.save_again(reply.id), "review")
+        self.assertState(self.a.approve(reply), "published")
 
 
 class NameTest(WikiTest):

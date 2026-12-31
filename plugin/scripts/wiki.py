@@ -123,10 +123,11 @@ def run(session: Session, args: argparse.Namespace) -> str:
         if args.review and args.file:  # 黙って無視すると、直しも公開したつもりになる
             raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
         file = find_file(args.file) if args.file else None
+        placed = draft.stamp(file) if file else None
         text = None if args.review else draft.decode(file.read_bytes() if file else read_stdin(optional=bool(args.id)))
-        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended, bool(file), args.part)
+        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended, placed, args.part)
         if file and not reply.unread:
-            draft.clear(file, text)
+            draft.clear(file, placed)
         # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む。読めなかったときだけは、番号では、前に受け取った分の返事になる
         args.again = f"save --id {reply.draft.id}" if reply.draft and not reply.unread else ""
         return reply.render()
