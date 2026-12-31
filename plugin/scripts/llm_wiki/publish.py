@@ -354,6 +354,11 @@ def _told(op: dict) -> str:
     return _still(op["fields"].get("description") if op["did"] == "new" else op.get(_TOLD.get(op["did"])))
 
 
+def _missed(op: dict, change: dict) -> str:
+    """入れなかった操作の呼び名。ふだんの作業の `seen` は、答えの済んだ質問を外すだけ。質問が無ければ、入っていても何も変わらなかったので、空。"""
+    return VERBS[op["op"]] if op["op"] != "seen" or maintains(change) else VERBS["answered"] if op.get("question") else ""
+
+
 def message(change: dict, outcome: Outcome, tree: Tree) -> str:
     """コミットの文。tree は、変更を当てた後の木。何も変わらなければ、コミットも作られないので、空。
 
@@ -387,8 +392,7 @@ def message(change: dict, outcome: Outcome, tree: Tree) -> str:
             lines.append(f"  根拠: {found}")
     if lines[-1]:
         lines.append("")
-    if outcome.dropped:
-        missed = (VERBS["answered" if op["op"] == "seen" and not maintains(change) else op["op"]] + " " + _name(op) for op in outcome.dropped)
+    if missed := [f"{what} {_name(op)}" for op in outcome.dropped if (what := _missed(op, change))]:
         lines += [f"今のページに合わず、入れなかった操作: {', '.join(missed)}", ""]
     # 確かめた記録だけの審査は、文章の審査と分ける(審査を通らずに入った文章まで、審査に通ったことにしない)
     reviewed = "not-needed" if not outcome.needs_review else "none" if not change.get("reviewer") else f"{'pass' if outcome.rewritten or outcome.retired else 'verify-pass'} {change['reviewer']}"

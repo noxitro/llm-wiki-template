@@ -17,6 +17,11 @@ WHY = "3.3 では bar.lib が要らなくなったので、版ごとに分けた
 SHADOW = {"title": "影がちらつく", "description": "影は 1 フレーム遅れる。", "keywords": "shadow"}
 
 
+class Pages(dict):
+    """message に渡す、場所 → 中身だけの木。"""
+    read = dict.get
+
+
 class MessageCase(WikiTest):
     def setUp(self) -> None:
         super().setUp()
@@ -320,8 +325,6 @@ class OwnTest(MessageCase):
         self.assertNote("wiki: render/two を消す(ほか 1 件)", "", "- 消す: render/two", "- 消す: common/two")
 
     def test_a_title_that_cannot_be_read(self) -> None:
-        class Pages(dict):
-            read = dict.get
         for text in (None, "---\ntitle: [\n---\n", "本文だけ"):
             with self.subTest(text=text):
                 outcome, op = Outcome(), {"op": "seen", "path": "wiki/common/one.md"}
@@ -381,6 +384,18 @@ class WhyTest(WrittenCase):
         text = git("log", "-1", "--format=%B", "main", cwd=self.world.remote)
         self.assertEqual(len(re.findall(r"^Wiki-Change: ", text, re.MULTILINE)), 1)
         self.assertIn("\n Wiki-Change: 20261222100000-aaaaaaaa\n", text)
+
+
+class MissedTest(unittest.TestCase):
+    def test_what_did_not_go_in(self) -> None:
+        """入れなかった操作も、しようとしたことの名前で書く。入っていても何も変わらなかったものは、書かない。"""
+        for given, draft, expected in (({"op": "verify"}, {}, "確かめる"), ({"op": "seen", "question": {"text": "甲か乙か"}}, {"maintain": True}, "見直す"),
+                                       ({"op": "seen", "question": {"text": "甲か乙か"}}, {}, "答えの済んだ質問を外す"), ({"op": "seen", "question": {}}, {}, None)):
+            with self.subTest(given=given, draft=draft):
+                outcome = Outcome()
+                outcome.did, outcome.dropped = [{"op": "page", "did": "tags", "path": "wiki/common/one.md"}], [{**given, "path": "wiki/common/two.md"}]
+                told = message({"id": "1", "by": BY, "ops": [], "draft": draft}, outcome, Pages()).split("\n\nWiki-Change: ")[0]
+                self.assertEqual(told.split("\n\n")[2:], [f"今のページに合わず、入れなかった操作: {expected} common/two"] if expected else [])
 
 
 class StillTest(unittest.TestCase):

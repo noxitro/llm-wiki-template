@@ -726,7 +726,7 @@ class MixedTest(PublishCase):
         a.write(evidence(), page(body=THREE))
         a.write(evidence(), page("common/two", title="二つ目の話題", keywords="two"))
         text = THREE.replace("[^log]", f"[^{self.stem()}]")
-        reply = b.save(page(base=b.base("common/build/foo"), body=text.replace("二つ目", "直した二つ目")), section("seen", "common/two", base=b.base("common/two")))
+        reply = b.save(page(base=b.base("common/build/foo"), body=text.replace("二つ目", "直した二つ目")), section("seen", "common/two", base=b.base("common/two")), maintain=True)
         token = b.review(reply)
         self.offline(True)
         self.assertState(b.approve(reply, token), "pending")
