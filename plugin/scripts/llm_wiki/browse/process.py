@@ -31,7 +31,7 @@ from typing import Callable, Iterator, NamedTuple
 from urllib.parse import quote
 
 from .. import manage, settings
-from ..common import NO_WINDOW, PLUGIN_ROOT, WikiError, home, patiently, plugin_version, read_json, write_json
+from ..common import NO_WINDOW, PLUGIN_ROOT, PRIVATE, WikiError, home, patiently, plugin_version, read_json, write_json
 from ..repo import Busy, file_lock
 from . import server
 
@@ -156,6 +156,7 @@ def _usable(state: dict) -> bool:
 
 def ensure() -> dict:
     """動いているサーバーを使えればそれを、無ければ起動して、受け付けを始めたサーバーの番地と秘密を返す。"""
+    patiently(lambda: folder().mkdir(parents=True, exist_ok=True, mode=PRIVATE))
     with _in_turn():
         if _alive():
             state = _state()
@@ -342,7 +343,6 @@ def _launch(url: str) -> bool:
 
 def panel(folder_there: str = "") -> str:
     """設定の画面を、ほかのアプリの枠の中に出すための URL(開けるのは 1 回だけ)。"""
-    patiently(lambda: folder().mkdir(parents=True, exist_ok=True, mode=0o700))
     state = ensure()
     return f"http://{server.HOST}:{state['port']}{server.PANEL}#ticket={server.make_ticket(state['secret'], 'open', 600)}{_about(folder_there)}"
 
@@ -382,7 +382,6 @@ def _opened(state: dict) -> int:
 
 def show(path: str, browser: bool = True, project: str = "") -> str:
     """サーバーを用意して、path(`/<wiki>/page/…`)をブラウザで開く。返すのは、人と AI に見せる文。"""
-    patiently(lambda: folder().mkdir(parents=True, exist_ok=True, mode=0o700))
     state = ensure()
     before = _opened(state)
     place = f"http://{server.HOST}:{state['port']}{path}"

@@ -735,19 +735,6 @@ const char* const keys[] = {"a", "b"};
         self.a.guide("ingest")
         self.assertEqual(self.left(), sorted(p.name for p in (fresh, *others)))
 
-    def test_who_can_open_the_folder(self) -> None:
-        """Windows では、許可を絞らない(管理者として動かした回が作ると、ふだんの回が入れない)。"""
-        def icacls(path: Path, *args: str) -> bytes:
-            return subprocess.run(["icacls", str(path), *args], capture_output=True, check=True).stdout
-        self.box.parent.mkdir(exist_ok=True)
-        if os.name == "nt":
-            icacls(self.box.parent, "/grant", "*S-1-5-11:(OI)(CI)(RX)")
-        self.a.guide("ingest")
-        if os.name == "nt":  # 親に足した許可が付いているかで見る(引き継いだ印の `(I)` は、Windows Server 2025 では付かないことがある)
-            self.assertIn(b"(RX)", icacls(self.box))
-        else:
-            self.assertEqual(self.box.stat().st_mode & 0o777, 0o700)
-
     def test_without_the_folder_it_goes_by_the_standard_input(self) -> None:
         self.box.parent.mkdir(exist_ok=True)
         self.box.write_text("", encoding="utf-8")

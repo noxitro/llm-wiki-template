@@ -27,7 +27,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .common import SLUG_RE, WikiError, home, in_claude_code, page_path, patiently
+from .common import PRIVATE, SLUG_RE, WikiError, home, in_claude_code, page_path, patiently
 
 MARK_RE = re.compile(r"^={5}[ \t]+([a-z0-9]{8})[ \t]+draft[ \t]+(\S+)[ \t]*$")
 # new_mark が出す形。見本の合い言葉はだれでも読めるので、わざとこの形から外してある
@@ -73,8 +73,7 @@ def place_for(name: str) -> str:
         return ""
     box = home() / INBOX
     try:
-        # Windows では、親と同じ許可のままにする。絞ると、管理者として動かした回が作ったフォルダに、ふだんの回が入れない
-        box.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
+        box.mkdir(mode=PRIVATE, parents=True, exist_ok=True)
         rows = list(box.iterdir())
     except OSError:
         return ""

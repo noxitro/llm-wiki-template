@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -13,6 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import WikiTest, evidence, git, page, repo_module, swapped
+from llm_wiki import draft
+from llm_wiki.browse import process
 from llm_wiki.common import WikiError, write_json
 from llm_wiki.repo import EMPTIED, NEXT, REWRITTEN, VIEW, Busy, Done, GitError, Repo, Tree, Unreadable, check_url, file_lock, open_to_all, run_git, ssh_env, wiki_key
 
@@ -58,6 +61,29 @@ class PlaceTest(unittest.TestCase):
         for data in ({"url": 5}, {}, []):
             write_json(place / "state.json", data)
             self.assertEqual(self.place(self.MINE), place)
+
+
+class FolderTest(WikiTest):
+    """この PC に残すフォルダ。"""
+
+    def test_who_can_open_them(self) -> None:
+        """Windows では、許可を絞らない(管理者として動かした回が作ると、ふだんの回が入れない)。ほかでは、本人だけが入れる。"""
+        def icacls(path: Path, *args: str) -> bytes:
+            return subprocess.run(["icacls", str(path), *args], capture_output=True, check=True).stdout
+        pc = self.world.pc("alice")
+        pc.work, top = "one", pc.home / ".llm-wiki"
+        top.mkdir()
+        if os.name == "nt":
+            icacls(top, "/grant", "*S-1-5-11:(OI)(CI)(RX)")
+        pc.guide("ingest")  # 下書きを置く所と、wiki の写し
+        with swapped(LLM_WIKI_HOME=str(pc.home)), mock.patch.object(process, "_spawn", side_effect=WikiError("起動はしない")):
+            self.assertRaises(WikiError, process.ensure)  # 閲覧の画面
+        for made in (pc.home / draft.INBOX, top / "browse", pc.repo.git_dir):
+            with self.subTest(made=made.name):
+                if os.name == "nt":  # 親に足した許可が付いているかで見る(引き継いだ印の `(I)` は、Windows Server 2025 では付かないことがある)
+                    self.assertIn(b"(RX)", icacls(made))
+                elif made != pc.repo.git_dir:  # 写しの中は、git が決める
+                    self.assertEqual(made.stat().st_mode & 0o777, 0o700)
 
 
 class RepoTest(WikiTest):
@@ -660,10 +686,14 @@ class RewrittenTest(WikiTest):
 
         def cut(repo: Repo, *args: str, **kwargs: object) -> Done:
             return Done(128, b"", b"fatal: early EOF") if args[0] == "fetch" and NEXT in args[-1] else real(repo, *args, **kwargs)
+
+        def no_clone(args: list[str], **kwargs: object) -> Done:
+            self.assertNotEqual(args[0], "clone", "全部を、もう一度取り寄せた")
+            return run_git(args, **kwargs)
         with mock.patch.object(Repo, "git", cut):
             self.assertHalted(self.repo, there)
             self.assertFalse(self.repo._has(there))
-            with mock.patch.object(repo_module.tempfile, "mkdtemp", side_effect=AssertionError("全部を、もう一度取り寄せた")):
+            with mock.patch.object(repo_module, "run_git", no_clone):
                 self.assertHalted(self.repo, there)
             again = self.world.rewrite({"wiki/common/y.md": "y"})
             with self.assertRaises(WikiError) as e:  # 押した時に先端が変わっていて、また切れても、見せ直す
