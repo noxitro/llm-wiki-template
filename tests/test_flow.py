@@ -654,14 +654,22 @@ const char* const keys[] = {"a", "b"};
 
     def test_what_was_never_passed_goes_away(self) -> None:
         old, fresh = self.put(self.a.guide("ingest"), evidence()), self.put(self.a.guide("ingest"), evidence())
-        half = old.with_name(f"{old.name}.tmp.1.2")  # 書いている途中で止まったもの
-        others = [self.box / name for name in ("paper.pdf", "wiki-20261231.md", "wiki-notes.txt")]  # 人が、ほかの所から移した、日付の古いもの
+        half = old.with_name(f"{old.name}.tmp.93032.3a36d848f6a7")  # 書いている途中で止まったもの
+        others = [self.box / name for name in ("paper.pdf", "wiki-20261231.md", "wiki-notes.txt", f"{old.name}.bak", f"{half.name} - コピー")]  # 人が移したか、写した、日付の古いもの
         for path in (half, *others):
             path.write_text("x", encoding="utf-8")
         for path in (old, half, *others):
             os.utime(path, (time.time() - draft.LEFT_SECONDS - 60,) * 2)
         self.a.guide("ingest")
         self.assertEqual(self.left(), sorted(p.name for p in (fresh, *others)))
+
+    def test_who_can_open_the_folder(self) -> None:
+        """Windows では、許可を絞らない(管理者として動かした回が作ると、ふだんの回が入れない)。"""
+        self.a.guide("ingest")
+        if os.name == "nt":
+            self.assertIn(b"(I)", subprocess.run(["icacls", str(self.box)], capture_output=True, check=True).stdout)  # 親から引き継いだ許可
+        else:
+            self.assertEqual(self.box.stat().st_mode & 0o777, 0o700)
 
     def test_without_the_folder_it_goes_by_the_standard_input(self) -> None:
         self.box.parent.mkdir(exist_ok=True)

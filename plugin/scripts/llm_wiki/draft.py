@@ -53,8 +53,8 @@ WITH_BODY = ("evidence", "page")
 KIND_LIST = "|".join(KEYS)
 # AI が下書きを置くフォルダ(ホームから)。スキルの allowed-tools は、ここにだけ、確認なしで書かせる
 INBOX = ".llm-wiki/inbox"
-# そこに置かせるファイルの名前(書いている途中で止まると、後ろに何か付いたものが残ることがある)
-PLACED_RE = re.compile(r"wiki-[0-9a-f]{8}\.txt")
+# そこに置かせるファイルの名前(後ろの分は、ハーネスが、書いている途中で止まったときに残すもの)
+PLACED_RE = re.compile(r"wiki-[0-9a-f]{8}\.txt(\.tmp\.[0-9a-f.]+)?")
 # 渡されずに残った下書きを、消すまでの秒数
 LEFT_SECONDS = 86400
 
@@ -74,14 +74,15 @@ def place_for(name: str) -> str:
         return ""
     box = home() / INBOX
     try:
-        box.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Windows では、親と同じ許可のままにする。絞ると、管理者として動かした回が作ったフォルダに、ふだんの回が入れない
+        box.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
         rows = list(box.iterdir())
     except OSError:
         return ""
     for left in rows:
         with suppress(OSError):  # ほかのセッションが、先に消すことがある
             # 人が置いたものは消さない(ほかの所から移したファイルは、置いた直後でも日付が古い)
-            if PLACED_RE.match(left.name) and time.time() - left.stat().st_mtime > LEFT_SECONDS:
+            if PLACED_RE.fullmatch(left.name) and time.time() - left.stat().st_mtime > LEFT_SECONDS:
                 left.unlink()
     return (box / f"wiki-{name}.txt").as_posix()
 
