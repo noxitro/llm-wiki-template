@@ -169,7 +169,7 @@ def names_of(change: dict) -> str:
 
 
 NOTHING = "今のページから変わるものが無いので、何も出していない"
-UNJUDGED = "審査の後に中身が変わったので、もう一度審査が要る。下書きに戻した"
+UNJUDGED = "まだ審査していない中身があるので、審査が要る。下書きに戻した"
 
 
 class Unsent(str):
@@ -183,7 +183,7 @@ class Result:
         self.returned: list[tuple[dict, Outcome, dict[str, list]]] = []
         # 書いている最中か、頼まれて出した分のうち、公開の直前に合わせた結果を、だれも審査していなかったもの(下書きに戻した)
         self.unjudged: list[tuple[dict, Outcome]] = []
-        # 送り直しで文章が今のページに合わず、下書きに戻したもの。理由が空なら、もう一度審査が要るだけ
+        # 送り直しで文章が今のページに合わず、下書きに戻したもの。理由が空なら、審査が要るだけ
         self.put_back: list[tuple[dict, str]] = []
         # サーバーが受け取らなかったもの。refused は中身が理由なので下書きに戻した。stuck は中身か権限か分からないので残してある
         self.refused: list[tuple[dict, str]] = []
@@ -297,11 +297,17 @@ def build(tree: Tree, change: dict, config: dict, now: datetime, deferred: bool 
 
 
 def marks(trial: Tree, outcome: Outcome) -> dict[str, list[str]]:
-    """審査の要るページごとの、審査役に見せるもの: 当てた後の文章(ほかの人の直しと合わさると、変わる)・決め直す前の知らない status・実際に足す、確かめた記録。"""
+    """審査役に文章を見せるページごとの、見せるもの: 当てた後の文章(ほかの人の直しと合わさると、変わる)・文章の直しか・決め直す前の知らない status・実際に足す、確かめた記録・確定の支えになる、前からある記録。
+
+    リンクを直しただけのページも、ほかのページと一緒に見せて、審査に通ったと残すので、入れる。
+    """
+    if not outcome.needs_review:
+        return {}
     checked, restored = outcome.checked, outcome.restored
     return {**{path: ["retired"] for path in outcome.retired},
-            **{path: [f"{kind}:{text_mark(load(trial, path))}", *([f"status:{restored[path]}"] if path in restored else []), *(["verify"] if path in checked else [])]
-               for kind, found in (("text", outcome.rewritten), ("settled", outcome.settled)) for path in found}}
+            **{path: [f"text:{text_mark(load(trial, path))}", *(["page"] if path in outcome.rewritten else []), *([f"status:{restored[path]}"] if path in restored else []),
+                      *(["verify"] if path in checked else []), *(f"record:{r}" for r in outcome.settled.get(path, ()))]
+               for path in (*outcome.rewritten, *outcome.relinked, *outcome.settled)}}
 
 
 def judged(seen: object, now: dict[str, list[str]]) -> bool:

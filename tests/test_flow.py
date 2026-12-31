@@ -290,7 +290,7 @@ class GateTest(WikiTest):
         self.assertState(a.save(page(body="**要点**: 変えた。[^log]"), draft=reply.id), "review")
         changed = a.wiki("save", "--id", reply.id, "--review", token, "--reviewer", BY)
         self.assertState(changed, "review")
-        self.assertIn("審査の後に中身が変わった", changed)
+        self.assertIn("まだ審査していない中身がある", changed)
         self.assertEqual(self.world.commits(), 1)
 
     def test_a_fix_given_with_the_word_is_not_dropped_silently(self) -> None:
@@ -342,7 +342,7 @@ class GateTest(WikiTest):
         reply = a.save(evidence(), page(confidence="○"))
         token = a.review(reply)
         self.assertState(a.save(page(body=None, confidence="◎"), draft=reply.id), "review")
-        self.assertIn("審査の後に中身が変わった", self.assertState(a.approve(reply, token), "review"))
+        self.assertIn("まだ審査していない中身がある", self.assertState(a.approve(reply, token), "review"))
         self.assertEqual(self.world.commits(), 1)
 
     def test_the_reviewer_is_named(self) -> None:

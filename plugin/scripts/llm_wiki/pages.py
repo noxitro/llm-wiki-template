@@ -466,6 +466,11 @@ def confirmed(doc: Doc, config: dict) -> dict[str, datetime]:
     return latest
 
 
+def checked_by(doc: Doc, config: dict) -> list[str]:
+    """今の文章を確かめた記録のうち、数えられるもの(自動の見直しの分も)。見比べられるように、1 件を「人 日時」にする。"""
+    return [f"{user} {format_time(at)}" for user, at, _ in _checks(doc, config)]
+
+
 def counted(doc: Doc, config: dict, auto: bool = False) -> list[datetime]:
     """確かめた記録のうち、数えるものの日時。新しい順。auto なら(期限を数えるとき)、いちばん新しい自動の見直しの記録も、1 人分として入れる。"""
     newest = [max(times)] if auto and (times := [at for _, at, by_auto in _checks(doc, config) if by_auto]) else []

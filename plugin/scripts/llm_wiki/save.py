@@ -854,7 +854,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
         if not review or not same or record.get("token") != review:
             why = "" if given else "新しく渡された区切りは無い(前に渡した分は、受け取ってある)。まだ渡していない直しがあれば、審査を頼む前に渡す。"
             if review:
-                why = "合い言葉が合わない。" if same else "審査の後に中身が変わったので、もう一度審査が要る。"
+                why = "合い言葉が合わない。" if same else "まだ審査していない中身があるので、もう一度審査が要る。"
             return _ask_review(session, draft, outcome, same, why)
         if not ACTOR_RE.match(reviewer):
             raise WikiError("--reviewer に、審査した AI を <ハーネス>/<モデル> の形で書く", state="errors")
@@ -1029,7 +1029,7 @@ def _name_of(stem: str) -> str:
 
 
 def _same(record: dict, change: dict, trial: Tree, outcome: Outcome) -> bool:
-    """審査した中身と同じか。"""
+    """同じ下書きで、いま審査役に見せるものを、前に渡した束で全部見せたか。"""
     return record.get("digest") == _digest(change) and judged(record.get("judged"), marks(trial, outcome))
 
 
@@ -1158,7 +1158,10 @@ def _changed_fields(old: Doc, new: Doc) -> list[str]:
 
 
 def packet(session: Session, draft_id: str, part: int = 1) -> str:
-    """審査する AI が読むもの。合い言葉は最後の部にだけ出す(読み終える前に、合格と返すのを防ぐ)。part は、読もうとしている部。"""
+    """審査する AI が読むもの。合い言葉は最後の部にだけ出す(読み終える前に、合格と返すのを防ぐ)。part は、読もうとしている部。
+
+    2 部目からは、1 部目を読んだ時の文から出す。作り直すと、その間に短くなっていたときに切れ目がずれて、どの部にも出ない行ができる。
+    """
     session.require_writable()
     draft, view = Draft.load(session, draft_id), session.open()
     builder = Builder(session, draft, view)
@@ -1167,17 +1170,29 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
     if builder.problems or problems or outcome.conflicts:
         why = "ほかの人の書き込みとぶつかっている" if outcome.conflicts else "点検を通っていない"
         raise WikiError(f"下書き {draft_id} は、{why}。審査はせずに、書いた AI に「`save --id {draft_id}` を動かして、出てきた所を直す」と返す", state="conflict" if outcome.conflicts else "errors")
-    if not _same(draft.data["review"], change, trial, outcome):
-        if part > 1:  # 新しい合い言葉を出すと、前の部で読んでいない文章まで、審査に通ったことになる
+    record = draft.data["review"]
+    same = _same(record, change, trial, outcome)
+    if part > 1:
+        if not same:  # 新しい合い言葉を出すと、前の部で読んでいない文章まで、審査に通ったことになる
             raise WikiError("まだ 1 部目を読んでいないか、読んでいる間に、審査する中身が変わった。読んだ分は使わず、`--part` を付けずに、1 部目から読み直す", state="errors")
+        return record["text"]
+    if not same:
         if draft.data["packets"] >= session.config["max_reviews"]:
             draft.store("stopped")
             raise WikiError(_no_more(session, draft), state="stopped")
         draft.data["packets"] += 1
-        draft.data["review"] = {"digest": _digest(change), "judged": marks(trial, outcome), "token": secrets.token_hex(4)}
-        draft.store("review")
+        record = {"digest": _digest(change), "token": secrets.token_hex(4)}
+    text = _packed(session, draft, view, change, trial, outcome, record["token"])
+    # 同じ合い言葉のまま読み直したときは、見せるものが減っていることがある。印も減らさないと、また増えたときに、この文に無いものまで、審査に通ったことになる
+    draft.data["review"] = {**record, "judged": marks(trial, outcome), "text": text}
+    draft.store("review")
+    return text
+
+
+def _packed(session: Session, draft: Draft, view: Tree, change: dict, trial: Tree, outcome: Outcome, token: str) -> str:
+    """審査に渡す束の文。view は、変更を当てる前の木で、trial は、当てた後の木。"""
     scopes = [*session.writable_scopes(), *(scope_of(p) for op in change["ops"] for p in (op["path"], op.get("to") or ""))]  # 見直しでは、このプロジェクトのほかの scope のページもある
-    out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
+    out = [f"# 審査する束 {draft.id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
     cited: list[str] = []
     against: dict[str, str] = {}  # 食い違う相手の、今の場所 → この下書きを当てた後の場所
     restored, checked = outcome.restored, outcome.checked
@@ -1264,5 +1279,5 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
                 *([f"- 上に出した文章で見る: {', '.join(here)}"] if here else []),
                 *([f"- 次のコマンドで読む: `{_entry()} show --quiet {' '.join(there)}{session.picked}`" + (f"({moved})" if moved else "")] if there else []), ""]
     harness = draft.data["by"].split("/")[0]  # サブエージェントは、自分がどのハーネスで動いているかを知らないことがある
-    out += ["# 返し方", "", f"合格なら `合格 {draft.data['review']['token']}` と、`{harness}/<自分のモデルの名前>`(分からなければ `{harness}/unknown`)を返す。不合格なら `不合格` と、直す所(どの文が、なぜだめか)を返す。"]
+    out += ["# 返し方", "", f"合格なら `合格 {token}` と、`{harness}/<自分のモデルの名前>`(分からなければ `{harness}/unknown`)を返す。不合格なら `不合格` と、直す所(どの文が、なぜだめか)を返す。"]
     return "\n".join(out)

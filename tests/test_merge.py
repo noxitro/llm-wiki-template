@@ -581,8 +581,20 @@ class LinkTogetherTest(LinkCase):
         reply = self.b.save(evidence("n"), page("common/other", title="起動で落ちる", keywords="other", body="**要点**: 別。[^n]"), self.new("**要点**: 前 と [今](/common/live.md) を見る。"))
         token = self.b.review(reply)
         self.a.write(evidence(), page("common/gone", title="音が二重に鳴る", keywords="gone"))
-        self.assertIn("審査の後に中身が変わった", self.assertState(self.b.approve(reply, token), "review"))
+        self.assertIn("まだ審査していない中身がある", self.assertState(self.b.approve(reply, token), "review"))
         self.assertKept()
+
+    def test_the_text_changed_during_a_review(self) -> None:
+        """リンクを直しただけのページも、審査に通ったと残す。審査の後に文章が変わったら、もう一度見せる。"""
+        rest = f"を見る。[^{self.stem}]\n\n- 一つ目。[^{self.stem}]\n\n- 二つ目。"
+        self.a.write(self.new(f"**要点**: [前](/common/gone.md) と [今](/common/live.md) {rest}"))
+        self.a.admin("purge", "common/gone", "--yes")
+        reply = self.b.save(evidence("n"), page("common/other", title="起動で落ちる", keywords="other", body="**要点**: 別。[^n]"), self.new(f"**要点**: 前 と [今](/common/live.md) {rest}"))
+        token = self.b.review(reply)
+        self.world.seed({"wiki/common/foo.md": self.world.read("common/foo").replace("二つ目。", "二つ目。根拠の無い文。")})
+        self.assertState(self.b.approve(reply, token), "review")
+        self.assertIn("根拠の無い文。", self.b.wiki("packet", reply.id))
+        self.assertState(self.b.approve(reply), "published")
 
     def test_what_the_reviewer_did_not_see_is_not_counted_as_reviewed(self) -> None:
         """審査を通らずに入ったページの、リンクだけを直す。ほかに審査の要るページがあれば、一緒に見せる。"""
