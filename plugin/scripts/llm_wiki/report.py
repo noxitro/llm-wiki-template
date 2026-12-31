@@ -491,7 +491,8 @@ GUIDES = {"query": ("query",), "delegate": ("delegate", "conditions"), "ingest":
 
 
 WRITES = {"auto": "自動。書いてよいかは聞かない。中身に迷った所だけを、下書きの前に聞く", "ask": "頼まれたときだけ書く",
-          "propose": "提案。新しいページは、先に聞かずに下書きを `save` に渡す。人に選んでもらうよう `state: ask` が返るので、中身に迷った所も、そこで一緒に聞く。今あるページの直しで迷ったら、先に聞く"}
+          "propose": "提案。新しいページは、下書きを作る前に人に選んでもらい、選ばれたものだけを書く(「先に選んでもらう」)"}
+NOBODY_CHOOSES = "提案。人が見ていないので、新しいページも先に聞かずに、下書きを `save` に渡す。`state: ask` が返ったら、`--later` で残す(次に人がいるときに聞く)"
 ASKED = "人に頼まれた。「頼まれて書くとき」から始める"
 MYSELF = "裏には任せずに、下のとおりに自分で書く(人が見ていない実行か、人に頼まれた作業なので、任せても早くならない)。"
 
@@ -500,7 +501,10 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     """決まりの本文と、その時点の種類・タグ・scope・上限。"""
     myself = name == "delegate" and (asked or unattended())
     name = "ingest" if myself else name
+    choosing = session.write == "propose" and name in ("delegate", "ingest") and not asked and not unattended()
     names = [*(["asked"] if name == "ingest" and asked else []), *GUIDES[name]]
+    if choosing:  # 条件で選んだ後、書く手順の前に読む
+        names.insert(names.index("conditions") + 1, "choose")
     text = "\n\n".join([*([MYSELF] if myself else []), *((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in names)])
     if name == "query":  # 方針は、書くときのもの
         return with_heading(session, text)
@@ -530,7 +534,7 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     many = f"。{config['min_verifications']} 人分の記録が要る(同じ人は 1 人と数える)" if config["min_verifications"] > 1 else ""
     live = [
         "# 今の wiki", "",
-        *([f"- 書き方: {ASKED if asked else WRITES[session.write]}"] if name == "ingest" else []),
+        *([f"- 書き方: {ASKED if asked else NOBODY_CHOOSES if session.write == 'propose' and unattended() else WRITES[session.write]}"] if name == "ingest" else []),
         *(["- 動かし方: 自動(人が見ていない)。`verify` は、一度確定したページの期限を延ばすだけで、下書きは確定にしない"] if name == "maintain" and unattended() else []),
         f"- 新しいページを置ける所: {scopes}{note}",
         f"- 今あるフォルダ: {', '.join(f'{f}({n})' for f, n in sorted(folders.items(), key=lambda i: -i[1])[:30]) or 'まだ無い'}",

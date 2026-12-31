@@ -168,7 +168,7 @@ class RuleTest(unittest.TestCase):
     def test_a_question_is_answered_from_the_question_alone(self) -> None:
         """聞き方は ingest.md で決める。聞く所で返す文と、裏の結果を受けて聞く側が読む決まりと、README にも、同じ文を入れる。"""
         line = "その画面だけを読めば答えられるように書く"
-        for text in (read(PLUGIN / "rules" / "ingest.md"), read(PLUGIN / "rules" / "delegate.md"), save.CHOOSE, read(ROOT / "README.md")):
+        for text in (read(PLUGIN / "rules" / "ingest.md"), read(PLUGIN / "rules" / "delegate.md"), read(PLUGIN / "rules" / "choose.md"), save.CHOOSE, read(ROOT / "README.md")):
             self.assertIn(line, text)
         self.assertIn("ingest", report.GUIDES["maintain"])  # 見直しで聞くときも、同じ決まりを読む
         for text in ("「下記の知見を wiki に書きますか?」", "質問の画面の中に"):  # 頼まれて書くときは、下書きの前に聞くので、save の返事が届かない
@@ -183,7 +183,7 @@ class RuleTest(unittest.TestCase):
             self.assertIn(text, read(PLUGIN / name))
 
     def test_guides_are_real_files(self) -> None:
-        self.assertEqual({"asked", *(n for names in report.GUIDES.values() for n in names)}, {p.stem for p in RULES})
+        self.assertEqual({"asked", "choose", *(n for names in report.GUIDES.values() for n in names)}, {p.stem for p in RULES})
 
 
 class PackageTest(unittest.TestCase):

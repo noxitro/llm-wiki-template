@@ -194,7 +194,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--maintain", action="store_true", help="見直しの作業として書く")
     p.add_argument("--review", default="", help="審査に合格したときの合い言葉")
     p.add_argument("--reviewer", default="", help="審査した AI。<ハーネス>/<モデル>")
-    p.add_argument("--pick", nargs="*", metavar="パス", help="人が選んだ新しいページ。選ばれなかった分は取り消す")
+    p.add_argument("--pick", nargs="*", metavar="パス", help="人が選んだ新しいページ。`--id` と一緒なら、選ばれなかった分は取り消す")
     p.add_argument("--later", nargs="?", const="", metavar="迷った所", help="人が答えられないので、答えをもらうまで、公開せずに残す。中身に迷った所を、1 行で添える")
     p.add_argument("--answered", action="store_true", help="迷った所の答えをもらった。`--id` の下書きを、直した区切りと一緒に進める")
     p.add_argument("--unattended", action="store_true", help="人が見ていない実行で書いている(履歴に残る。Claude Code の `-p` と GitHub Actions では、付けなくても分かる)")

@@ -190,6 +190,43 @@ class WriteTest(ProposeCase):
         self.assertNotIn("wiki/common/build/foo.md", self.world.files())
         self.assertFalse([f for f in self.world.files() if "/log-" in f])  # 選ばれなかった分の根拠も出さない
 
+    def test_what_was_chosen_before_the_draft_is_not_asked(self) -> None:
+        """下書きの前に選んでもらったページは、聞かずに審査へ進む。直しても、分けて渡しても、聞き直さない。"""
+        reply = self.assertState(self.a.save(evidence(), page(), args=("--pick", "common/build/foo")), "review")
+        self.assertState(self.a.save(page(description="直した説明。", body=None), draft=reply.id), "review")
+        self.assertState(self.a.save(page(description="もう一度直した説明。", body=None), draft=reply.id, args=("--pick", "common/build/foo")), "review")
+        self.assertState(self.a.approve(self.a.save_again(reply.id)), "published")
+        self.assertIn("wiki/common/build/foo.md", self.world.files())
+        wrong = self.assertState(self.a.save(*TWO, page("common/five", "五つ目の話題", keywords="five", confidence="?"), args=("--pick", "common/two", "common/five")), "errors")
+        self.assertNotIn("新しく書きますか", self.a.save(page("common/five", "五つ目の話題", keywords="five"), draft=wrong.id))
+
+    def test_what_was_not_chosen_before_the_draft_is_still_asked(self) -> None:
+        """選んでもらっていないページが混ざっていれば、黙って書かず、黙って捨てもしない。"""
+        reply = self.assertState(self.a.save(evidence(), page(), *TWO, args=("--pick", "common/two")), "ask")
+        self.assertIn("foo のリンクが止まる — ", reply)
+        self.assertNotIn("影がちらつく — ", reply)
+        again = self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", "common/two", stdin=""), "ask")  # 選んである分だけを挙げ直しても、聞いていない分は残る
+        self.assertIn("foo のリンクが止まる — ", again)
+        for args in (("--pick",), ("--pick", "common/none"), ("--answered",)):
+            self.assertState(self.a.save(evidence(), page(), args=args), "errors")
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}  # 人がいなければ、選んだと言えない
+        self.assertIn("人が見ていない実行では", self.assertState(self.a.save(evidence(), page(), args=("--pick", "common/build/foo")), "errors"))
+
+    def test_when_the_guide_says_to_ask_first(self) -> None:
+        """聞き方が出るのは、書き方が「提案」で、人がいて、頼まれていないときだけ。"""
+        head = "# 先に選んでもらう"
+        for name in ("delegate", "ingest"):
+            self.assertIn(head, self.a.guide(name))
+            self.assertNotIn(head, self.a.guide(name, "--asked"))
+        self.assertNotIn(head, self.a.guide("maintain"))
+        self.setting(write="auto")
+        self.assertNotIn(head, self.a.guide("delegate"))
+        self.setting(write="propose")
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+        alone = self.a.guide("ingest")
+        self.assertNotIn(head, alone)
+        self.assertIn("- 書き方: 提案。人が見ていないので", alone)
+
     def test_the_question_says_where_to_read(self) -> None:
         """題名と説明を質問の画面の中に書かせ、会話の文章を読むのかと、人を迷わせない。"""
         one = self.assertState(self.a.save(evidence(), page()), "ask")
