@@ -1098,12 +1098,21 @@ class MergedLaterTest(MergingCase):
                 got = self.assertState(self.merge(self.a, both=True), "conflict")
                 self.assertIn("残す方の `page` か `seen` も", got)
                 self.assertIn(save.HOW_TO_ASK, got)
-                self.assertIn("1 つでも「分からない」なら、`remove retire common/a`", got)
+                self.assertIn("1 つでも答えが無いか「分からない」なら、`remove retire common/a` で、まとめるのをやめる", got)
                 a, b = self.a.base("common/a"), self.a.base("common/b")
                 more = [section("seen", "common/b", base=b)] if answer == "seen" else [evidence(), page("common/b", title="乙の話", body="**要点**: 甲と乙。[^log]", base=b)]
                 got = self.a.save(section("retire", "common/a", base=a, to="common/b", to_base=b), *more, draft=got.id)
                 self.assertState(self.a.approve(got), "published")
                 self.assertEqual((self.asked("common/a"), self.asked("common/b")), ("", ""))
+
+    def test_giving_up_a_merge_takes_back_what_was_added(self) -> None:
+        """答えが出ずにまとめるのをやめたら、残す方に足した中身も、公開されない。"""
+        self.a.env = ALONE
+        got = self.assertState(self.merge(self.a, "page", both=True), "conflict")
+        self.assertIn("`remove retire common/a` と `remove page common/b` で、まとめるのをやめる", got)
+        before = self.b.base("common/b")
+        self.assertNotIn(self.a.save(section("remove", "retire common/a"), section("remove", "page common/b"), draft=got.id, maintain=True).state, ("review", "published", "conflict"))
+        self.assertEqual((self.b.base("common/b"), self.asked("common/a"), self.asked("common/b")), (before, "どちらを使うか", "残すか"))
 
     def test_merging_with_a_question_nobody_had_read(self) -> None:
         """読んだ後に、廃止する方に付いた質問は、残す方の質問に答えていても、消えずに移る。"""

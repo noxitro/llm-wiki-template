@@ -909,6 +909,12 @@ def _undo(sections: list[Section], refused: Refusal) -> str:
     return f"この下書きの分は、{' と '.join(f'`remove {s.kind} {short(s.name)}`' for s in sections if (s.kind, s.name) in refused.undo)} で取り消す"
 
 
+def _unmerge(draft: Draft, source: str) -> str:
+    """まとめるのをやめるときに、取り消すもの。残す方に足した中身も外す(残すと、2 つのページの中身が重なる)。"""
+    into = {page_path(s.head["to"]) for s in draft.sections if s.key == ("retire", source) and s.head.get("to")}
+    return " と ".join([f"`remove retire {short(source)}`", *(f"`remove page {short(s.name)}`" for s in draft.sections if s.kind == "page" and s.name in into)])
+
+
 def _conflict(draft: Draft, outcome: Outcome) -> Reply:
     lines = ["ほかの人の書き込みとぶつかった。次のページを show で読み直し、今の文章を生かして書き直す。base は、新しく出た番号にする。前に渡した項目と本文は、1 回で全部渡し直す。", ""]
     for c in outcome.conflicts:
@@ -916,10 +922,9 @@ def _conflict(draft: Draft, outcome: Outcome) -> Reply:
         if c.reason == "stay":
             lines.append(f"  {_undo(draft.sections, c.refused)}")
         elif c.reason == "asked":
-            lines.append(f"  2 つの質問を show で読み、{HOW_TO_ASK}。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `page` か `seen` も、新しい base で同じ下書きに入れる。聞けないか、1 つでも「分からない」なら、`remove retire {short(c.source)}` で、まとめるのをやめる")
+            lines.append(f"  2 つの質問を show で読み、{HOW_TO_ASK}。両方の答えが出たら、`retire {short(c.source)}` を新しい base で渡し直し、残す方の `page` か `seen` も、新しい base で同じ下書きに入れる。聞けないか、1 つでも答えが無いか「分からない」なら、{_unmerge(draft, c.source)} で、まとめるのをやめる")
         elif c.reason == "closed" and c.kind == "retire" and c.source != c.path:
-            page = f" と `remove page {short(c.path)}`" if any(s.key == ("page", c.path) for s in draft.sections) else ""
-            lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら `remove retire {short(c.source)}`{page} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
+            lines.append(f"  まとめる先(残す方)を、人が、使わないと決めた。まとめるのをやめるなら {_unmerge(draft, c.source)} で取り消す。残す方をまた使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
         elif c.reason == "closed":
             lines.append(f"  人が、使わないと決めたページ。要らなければ `remove {c.kind} {short(c.path)}` で取り消す。また使うなら、人に聞いてから、`reopen {short(c.path)}` の区切りを足す")
         elif c.done:
