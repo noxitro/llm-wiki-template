@@ -1180,8 +1180,10 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
     out = [f"# 審査する束 {draft_id}", "", (RULES_DIR / "review.md").read_text(encoding="utf-8").strip(), "", *session.policies(filter(None, scopes)), "# ページの種類", "", *session.kinds(), "", "# 審査する中身", "", FENCE_NOTE, ""]
     cited: list[str] = []
     against: dict[str, str] = {}  # 食い違う相手の、今の場所 → この下書きを当てた後の場所
+    # 文章はそのままで、知らない status を決め直すと確定になるページ
+    restored = [op["path"] for op in outcome.did if op["did"] == "restore" and op["path"] in outcome.settled]
     # リンクを直しただけのページも見せる(審査の結果は 1 回の書き込みに 1 つなので、見せないページまで、審査に通ったことになる)
-    shown = [*outcome.rewritten, *outcome.relinked]
+    shown = [*outcome.rewritten, *outcome.relinked, *restored]
     origins = {op["to"]: op["path"] for op in change["ops"] if op["op"] == "move"}
 
     def beside(at: str, doc: Doc, rivals: list[str]) -> None:
@@ -1198,6 +1200,8 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
         doc = Doc.parse(after)
         came = origins.get(op["path"])
         kind = "新しい" if op["base"] is None else "行き先の無くなったリンクだけを直し" if op["path"] in outcome.relinked else "直し"
+        if op["path"] in restored:
+            kind += "。状態を決め直して、確定にする"
         out += [f"## ページ {short(op['path'])}({f'{short(came)} から移して' if came else ''}{kind})", "", fence(short(op["path"]), after), ""]
         rivals = pages.rivals(doc.body, op["path"])
         if op["base"] is not None:
@@ -1208,16 +1212,18 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             if any(now[k] != op["base"][k] for k in (*TEXT_FIELDS, "text")):
                 out += ["書いた AI が読んだ後に、ほかの人が直している。上は、2 つの直しを、機械が合わせた文章。", ""]
             rivals += pages.rivals(old.body, op["path"])  # 消した印の相手も(もう食い違わないかを見る)
-            fields = _changed_fields(old, doc)
+            fields = [*_changed_fields(old, doc), *([f"status: {pages.odd_status(old)} → {text_of(doc.get('status'))}"] if op["path"] in restored else [])]
             diff = list(difflib.unified_diff(old.body.split("\n"), doc.body.split("\n"), "前", "後", lineterm="", n=1))
             out += ["前の文章からの違い:", "", fence("違い", "\n".join([*fields, *diff]) or "(文章は変わらない)"), ""]
-            if fields:
+            if op["path"] in restored:
+                out += ["前の `status` は、この wiki が知らない値だった。それを直すと、前からある確かめた記録で、確定になる。", ""]
+            elif fields:
                 out += ["項目が変わっている。本文が同じでも、前からある根拠を読んで、新しい項目(とくに説明と確度)が言えるかを見る。", ""]
         if explained(op, outcome):
             out += ["直した理由(履歴に残り、公開した後は直せない):", "", fence("直した理由", op["why"]), ""]
         beside(op["path"], doc, rivals)
     for op in change["ops"]:
-        if op["op"] != "verify" or op["path"] not in outcome.settled:
+        if op["op"] != "verify" or op["path"] not in outcome.settled or op["path"] in restored:
             continue
         after = trial.read(op["path"]) or ""
         out += [f"## 確かめたページ {short(op['path'])}(この記録で確定になる)", "", f"文章は{'上に出した' if op['path'] in shown else '変わらない'}。今回の根拠は {'、'.join(op['evidence'])}。", "",
@@ -1238,7 +1244,7 @@ def packet(session: Session, draft_id: str, part: int = 1) -> str:
             out += [fence(resource[1:], trial.read(BUNDLE + resource) or ""), ""]
     older = [r[1:] for r in cited if r not in fresh]
     if older:
-        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページ・確かめたページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show --quiet {' '.join(older)}{session.picked}`", ""]
+        out += [f"前からある根拠は、ここには出していない。変えた文が引用しているものと、項目が変わったページ・確定になるページの分は、次の 1 つのコマンドで読む(要らないパスは削ってよい): `{_entry()} show --quiet {' '.join(older)}{session.picked}`", ""]
     # show で読めるのは、公開してある文章だけ。この下書きで書くページは、束の中の文章で見る
     here = [short(p) for p in against.values() if p in shown]
     there = {short(old): short(p) for old, p in against.items() if p not in shown and old in view}

@@ -510,6 +510,15 @@ class LinkTest(LinkCase):
         reviewed("**要点**: 前 と [今](/common/live.md) を読む。")
         self.assertIn("リンクの先が無い", self.assertState(self.fix("**要点**: [前](/common/nowhere.md) と [今](/common/live.md) を見る。"), "errors"))
 
+    def test_a_fix_that_settles_the_page(self) -> None:
+        """リンクだけの直しでも、知らない status を決め直して確定に戻すなら、そうと分かるように見せる。"""
+        self.a.admin("purge", "common/gone", "--yes")
+        self.settled.set("status", "on-hold")
+        self.world.seed({"wiki/common/foo.md": self.settled.render(pages.PAGE_ORDER)})
+        packet = self.b.wiki("packet", self.assertState(self.fix("**要点**: 前 と [今](/common/live.md) を見る。"), "review").id)
+        self.assertIn("## ページ common/foo(行き先の無くなったリンクだけを直し。状態を決め直して、確定にする)", packet)
+        self.assertIn("status: on-hold → stable", packet)
+
     def test_a_link_to_a_page_that_moved(self) -> None:
         self.assertState(self.a.save(section("move", "common/gone", base=self.a.base("common/gone"), to="common/deep/gone")), "published")
         self.assertState(self.fix("**要点**: [前](/common/deep/gone.md) と [今](/common/live.md) を見る。"), "published")

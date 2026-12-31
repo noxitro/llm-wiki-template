@@ -327,6 +327,24 @@ class SettleTest(GuardCase):
         self.assertIn("Wiki-Review: not-needed", self.note())
         self.assertState(self.verify_only(self.world.pc("carol")), "review")
 
+    def test_a_status_put_right_is_shown(self) -> None:
+        """文章はそのままで、知らない status を決め直して確定に戻すときも、そのページと、前からある根拠の読み方を見せる。"""
+        self.a.write(evidence(), page())
+        self.b.verify(NAME)
+        for more in ((), (evidence("again", "> build\nもう一度"), section("verify", NAME, base=self.a.base(NAME), evidence="again"))):  # 確かめた記録は、もう確定しているので足さない
+            with self.subTest(more=len(more)):
+                doc = self.world.doc(NAME)
+                doc.set("status", "on-hold")
+                self.world.seed({f"wiki/{NAME}.md": doc.render(pages.PAGE_ORDER)})
+                reply = self.assertState(self.a.save(page(base=self.a.base(NAME), body=None, tags=f"linker, t{len(more)}"), *more), "review")
+                packet = self.a.wiki("packet", reply.id)
+                self.assertIn(f"## ページ {NAME}(直し。状態を決め直して、確定にする)", packet)
+                for part in ("bar.lib が要る。", "status: on-hold → stable", f"→ linker, t{len(more)}", "show --quiet raw/2026/12/22/log-"):
+                    self.assertIn(part, packet)
+                self.assertNotIn("## 確かめたページ", packet)
+                self.assertState(self.a.approve(reply), "published")
+                self.assertEqual(self.world.doc(NAME).get("status"), "stable")
+
     def test_a_longer_term_needs_no_review(self) -> None:
         """きっかけの出来事が起きて、期限の前に確かめ直した分。"""
         self.a.write(evidence(), page(recheck_when="foo 4.0 が出たとき"))
