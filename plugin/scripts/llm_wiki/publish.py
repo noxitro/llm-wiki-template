@@ -125,7 +125,7 @@ def give_back(repo: Repo, change: dict, state: str, reason: str, owed: bool = Fa
     """出せなかった書き込みを、直して渡し直せるように、下書きに戻す。
 
     owed は、頼まれて取り下げた文章。直しを渡されるまで、どこへも進めない(save.receive)。without は、消すページ。その区切りは戻さず、残りも、
-    消したい中身が写っているかもしれないので、一度読ませるまで(unseen)、直しを受け取らない。
+    消したい中身が写っているかもしれないので、返事に出し終えるまで(unseen)、直しを受け取らない。
     """
     draft = change.get("draft")
     if draft:

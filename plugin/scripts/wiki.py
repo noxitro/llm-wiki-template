@@ -149,6 +149,7 @@ def run(session: Session, args: argparse.Namespace) -> str:
             draft.clear(file, placed)
         # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む。読めなかったときだけは、番号では、前に受け取った分の返事になる
         args.again = f"save --id {reply.draft.id}" if reply.draft and not reply.unread else ""
+        args.shown = reply.shown
         return reply.render()
     if args.command == "packet":
         return save.packet(session, args.id, args.part)
@@ -244,7 +245,7 @@ def keep_words(argv: list[str]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     setup_streams()
     args = parser().parse_args(keep_words(sys.argv[1:] if argv is None else argv))
-    args.again = ""
+    args.again, args.shown = "", lambda: None
     session = None
     launcher.remember()
     try:
@@ -260,7 +261,8 @@ def main(argv: list[str] | None = None) -> int:
                 if session.picked:
                     session.notes.append(f"この後に動かすコマンドにも、`{session.picked.strip()}` を付ける")
                 text = run(session, args)
-        emit(text, args.part, args.again, session.notes if session else [], session.told if session else [])
+        if emit(text, args.part, args.again, session.notes if session else [], session.told if session else []):
+            args.shown()
         return 0
     except WikiError as e:
         # 途中で止まっても、ほかの書き込みがどうなったかは伝える(もう一度は出ない)

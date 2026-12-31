@@ -49,8 +49,8 @@ def split_parts(text: str, limit: int = PART_BYTES) -> list[str]:
     return [*parts, "\n".join(current)] if current else parts
 
 
-def emit(text: str, part: int = 1, again: str = "", notes: Iterable[str] = (), said: Iterable[str] = ()) -> None:
-    """again は、続きを読むときに動かすコマンド(省くと、同じコマンド)。
+def emit(text: str, part: int = 1, again: str = "", notes: Iterable[str] = (), said: Iterable[str] = ()) -> bool:
+    """text を終わりまで出したかを返す。again は、続きを読むときに動かすコマンド(省くと、同じコマンド)。
 
     notes は、ほかの書き込みがどうなったかなど、このとき 1 回しか出ない知らせ。text に混ぜると、
     次に続きを読むときに切れ目がずれて、間の行がどこにも出ない。分けずに、頼まれた部に付ける。
@@ -68,6 +68,7 @@ def emit(text: str, part: int = 1, again: str = "", notes: Iterable[str] = (), s
         print(f"\n[{part}/{len(parts)}] {rest}")
     sys.stdout.flush()  # 出し終える前に消すと、間で落ちたときに、どこにも出ない
     forget([*shown, *(said if len(parts) == 1 else [])])
+    return part == len(parts)
 
 
 def _told(notes: Iterable[str]) -> tuple[list[str], list[str]]:

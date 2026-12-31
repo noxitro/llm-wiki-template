@@ -10,8 +10,10 @@ import re
 import secrets
 import shutil
 import time
+from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
+from typing import Callable
 
 from . import news, pages
 from .apply import TEXT_FIELDS, Outcome, canonical, load, merge_rule, question_text, same_question, snapshot, text_mark
@@ -40,12 +42,14 @@ DRAFT_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 class Reply:
     """`save` の返事。1 行目の state で、次にすることが決まる。"""
 
-    def __init__(self, state: str, lines: list[str], draft: "Draft | None" = None, unread: bool = False) -> None:
+    def __init__(self, state: str, lines: list[str], draft: "Draft | None" = None, unread: bool = False, shown: Callable[[], None] = lambda: None) -> None:
         self.state = state
         self.lines = lines
         self.draft = draft
         # 渡された下書きを読めず、受け取らなかった
         self.unread = unread
+        # 終わりまで出し終えた後にすること
+        self.shown = shown
 
     def render(self) -> str:
         return "\n".join([f"state: {self.state}", *([f"id: {self.draft.id}"] if self.draft else []), "", *self.lines])
@@ -137,6 +141,13 @@ class Draft:
         """公開せずに戻った分の、続き(直しか、答えを待つこと)を受け取った。"""
         for key in ("owed", "reason"):
             self.data.pop(key, None)
+
+    def seen(self) -> None:
+        """残りの区切りを、返事に出し終えた。消せなければ、もう一度読ませる。"""
+        with suppress(OSError, WikiError), drafts_lock(self.session.repo):
+            path = draft_file(self.session.repo, self.id)
+            if self.known and read_json(path) == self.known:
+                write_json(path, {k: v for k, v in self.known.items() if k != "unseen"})
 
     def store(self, state: str) -> None:
         """自分が変えた項目だけを書く。読んだ後に、別のコマンドが区切りを直したか消していれば、上書きせずに止まる。"""
@@ -614,11 +625,10 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     draft = Draft.load(session, draft_id, take_back=take) if draft_id else Draft.new(session, by, maintain)
     only_people(draft.data)
     only_passed(draft.data)
-    unseen = draft.data.pop("unseen", False)
-    if unseen and take:  # 残りを読まないまま、渡された分と一緒に公開しない。中身を読むだけの分と同じに返す
-        session.notes.append(f"{draft_id} は、下書きに戻してある({draft.data['reason']})。いま渡したものは、受け取っていない。この返事に出た区切りを読み、直してから、もう一度渡す")
-        given = take = False
-        parsed = later = None
+    if draft.data.get("unseen"):  # 残りを読まないまま、渡された分と一緒に公開しない。続きの部で行がずれないように、何も渡されなくても、同じ文を返す
+        return Reply("errors", [f"公開せずに下書きに戻した理由: {draft.data['reason']}", "",
+                                "残りの区切りを、まだ読ませていなかったので、いま渡したものがあれば、受け取っていない。次の区切りを全部読み、直した区切りを渡す(直す所が無ければ、区切りを 1 つ、そのまま渡す)。"
+                                f"もう書くものが無ければ、`discard {draft.id}` で終える。", *_written(draft), "", f"渡し方: `save --id {draft.id}`。{_next_mark(draft.id)}"], draft, shown=draft.seen)
     if draft.data.get("owed"):
         if not take:  # 取り下げた文章を、直しを受け取らないまま、前の審査や答えで公開しない。中身を読むだけの分と同じに返す
             review, pick, answered = "", None, False
@@ -705,9 +715,6 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
     try:
         return _go_on(session, draft, given, reason, review, reviewer, later is not None)
     except (Unreadable, GitError, Busy) as e:  # 渡された分のせいではないので、直した回数に数えない。同じ下書きをもう一度渡すと、2 つになる
-        if unseen:  # 中身を見せていない
-            draft.data["unseen"] = True
-            draft.store("ready")
         again = f"下書きは受け取ってあるので、少し待ってから、{'同じコマンドをもう一度' if review else f'`save --id {draft.id}` だけを'}動かす。"
         if isinstance(e, Busy):
             return Reply("busy", [f"この PC で、ほかの AI が同じ wiki を書いていて、順番が来なかった。{again}"], draft)
