@@ -56,8 +56,10 @@ class PageTest(MessageCase):
         """タグや日数だけ・行き先の無くなったリンクだけの直しは、文章の直しと見分けられる。理由は、書かなくても通る。"""
         self.a.write(evidence(), page("common/gone", title="音が途切れる", keywords="gone"))
         self.a.write(evidence(), page(body="**要点**: [前](/common/gone.md) を見る。[^log]"))
-        self.assertState(self.a.save(section("page", FOO, base=self.a.base(FOO), tags="linker")), "published")
-        self.assertNote(f"wiki: タグや日数を直す「{TITLE}」", "", f"- タグや日数を直す: {FOO}")
+        for fields in ({"tags": "linker"}, {"keywords": "abi"}):
+            with self.subTest(fields=fields):
+                self.assertState(self.a.save(section("page", FOO, base=self.a.base(FOO), **fields)), "published")
+                self.assertNote(f"wiki: タグや日数を直す「{TITLE}」", "", f"- タグや日数を直す: {FOO}")
         self.a.admin("purge", "common/gone", "--yes")
         for fields, *lines in (({}, f"wiki: リンクを直す「{TITLE}」", "", f"- リンクを直す: {FOO}"),
                                ({"tags": "msvc"}, f"wiki: リンクを直す「{TITLE}」(ほか 1 件)", "", f"- リンクを直す: {FOO}「{TITLE}」", f"- タグや日数を直す: {FOO}「{TITLE}」")):
@@ -240,6 +242,16 @@ class TurnedTest(WrittenCase):
         self.a.write(page(base=self.a.base(FOO), body=f"**要点**: bar.lib が要る。[^{self.stem()}] 影も同じ。[^{self.stem('common/two')}]", why="影の話を足した。"), section("retire", "common/two", base=self.a.base("common/two"), to=FOO))
         self.assertNote(f"wiki: 直す「{TITLE}」(ほか 2 件)", "", f"- 直す: {FOO}「{TITLE}」", "  影の話を足した。", f"- まとめる: common/two → {FOO}「影がちらつく」", "- 答えの済んだ質問を外す: common/two「影がちらつく」", "  foo とまとめるか")
 
+    def test_an_answer_and_another_question(self) -> None:
+        """残す方の質問に答えながらまとめ、そこへ、まとめる方の質問が移ってきても、外した質問は書く。"""
+        self.a.write(evidence("two"), page("common/two", body="**要点**: 影。[^two]", **SHADOW))
+        self.ask("甲と乙の、どちらを残すか")
+        foo, two = self.a.base(FOO), self.a.base("common/two")
+        self.ask("丙は要るか", "common/two")  # 読んだ後に付いたので、まだ答えていない
+        self.assertState(self.a.approve(self.a.save(section("retire", "common/two", base=two, to=FOO, to_base=foo), section("seen", FOO, base=foo), maintain=True)), "published")
+        self.assertIn("丙は要るか", self.world.read(FOO))
+        self.assertNote("wiki: まとめる「影がちらつく」(ほか 2 件)", "", f"- まとめる: common/two → {FOO}「影がちらつく」", f"- 答えの済んだ質問を外す: {FOO}「{TITLE}」", "  甲と乙の、どちらを残すか", f"- 見直す: {FOO}「{TITLE}」")
+
     def test_a_question_that_was_not_put(self) -> None:
         """前の質問が残っていれば、新しい質問はページに入らず、見直しの作業で、見直した印だけが付く。"""
         for text in ("甲と乙の、どちらを残すか", "丙は要るか"):
@@ -265,6 +277,26 @@ class TurnedTest(WrittenCase):
         self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}  # 人が見ていない実行は、知らない status を残す
         self.assertState(put_right("msvc"), "published")
         self.assertNote(f"wiki: タグや日数を直す「{TITLE}」", "", f"- タグや日数を直す: {FOO}")
+        self.a.env, self.a.now = {}, "2028-01-01T00:00:00Z"  # 残っていた status を人が決め直しても、期限が切れていれば、確定にはならない
+        self.assertState(self.a.save(section("page", FOO, base=self.a.base(FOO), tags="msvc")), "published")
+        self.assertNote(f"wiki: 状態を決め直す「{TITLE}」", "", f"- 状態を決め直す: {FOO}")
+
+    def test_the_days_decide_the_deadline(self) -> None:
+        """日数を変えると期限も変わるが、書くのは日数の方だけ。知らない status を残すときも、前の日数で決めた期限は残さない。"""
+        def edit(what: str, stale_after: str | None, **fields: str) -> None:
+            with self.subTest(fields=fields):
+                reply = self.a.save(section("page", FOO, base=self.a.base(FOO), **fields))
+                self.assertState(self.a.approve(reply) if reply.state == "review" else reply, "published")
+                self.assertNote(f"wiki: {what}「{TITLE}」", "", f"- {what}: {FOO}")
+                self.assertEqual(self.world.doc(FOO).get("stale_after"), stale_after)
+        self.assertState(self.b.verify(FOO), "published")
+        edit("タグや日数を直す", "2027-01-21T10:00:00Z", valid_days="30")
+        self.by_hand(r"^status: .*$", 'status: "on-hold"')
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+        edit("タグや日数を直す", "2027-01-21T10:00:00Z", tags="linker")
+        edit("タグや日数を直す", None, valid_days="180")
+        self.a.env = {}
+        edit("状態を決め直して、確定にする", "2027-06-20T10:00:00Z", tags="linker")
 
     def test_a_status_put_right_and_checked(self) -> None:
         """確定にしたのは、確かめた記録だけ。"""
@@ -421,7 +453,7 @@ class StillTest(unittest.TestCase):
 
     def test_the_rest_of_gitlab_is_not_touched(self) -> None:
         """GitLab が、触れたという記録を残す、MR・epic・別のリポジトリのコミット。"""
-        for text, expected in (("!12 で直った", "! 12 で直った"), ("#012 と !007", "# 012 と ! 007"), ("acme/app!34 で直り、acme/app#56 で戻った", "acme/app! 34 で直り、acme/app# 56 で戻った"), ("&12 の分", "& 12 の分"), ("acme&amp;34", "acme&amp; 34"), ("[epic:12]", "[epic: 12]"),
+        for text, expected in (("!12 で直った", "! 12 で直った"), ("!12a と &34b", "! 12a と & 34b"), ("#012 と !007", "# 012 と ! 007"), ("acme/app!34 で直り、acme/app#56 で戻った", "acme/app! 34 で直り、acme/app# 56 で戻った"), ("&12 の分", "& 12 の分"), ("acme&amp;34", "acme&amp; 34"), ("[epic:12]", "[epic: 12]"),
                                ("https://gitlab.com/groups/acme/-/epics/12", "https://gitlab.com/groups/acme/-/epics/ 12"), ("acme/app@1a2b3c4 で直った", "acme/app@ 1a2b3c4 で直った"),
                                ("https://gitlab.com/acme/app/-/commit/1a2b3c4d", "https://gitlab.com/acme/app/-/commit/ 1a2b3c4d"), ("https://git.example.com/acme/app/commit/1a2b3c4dの直し", "https://git.example.com/acme/app/commit/ 1a2b3c4dの直し"),
                                (f"acme/app@{'1a2b3c4d' * 8}", f"acme/app@ {'1a2b3c4d' * 8}"),

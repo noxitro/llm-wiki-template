@@ -532,6 +532,8 @@ class Applier:
         if asked and asked != kept and not (replies and self._answered(op, doc)):
             if kept and not any(self._answered(reply, new) for reply in replies):
                 raise Conflict("asked", path)
+            if kept:
+                did.append({"did": "answered", "path": target, "text": text_of(kept.get("text"))})
             told, text = f"{short(path)} の分: {text_of(asked.get('text'))}", text_of(asked.get("text"))
             new.set(X_QUESTION, {**asked, "text": told if len(told) <= QUESTION_MAX else text})
         else:
