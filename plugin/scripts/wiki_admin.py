@@ -115,8 +115,8 @@ def _purge_unpublished(repo: Repo, person: dict, name: str, yes: bool, notes: li
 
 def _stop(name: str, citing: bool) -> Stop:
     """消すファイル(name)に触れている書き込みを取り下げるわけと、下書きに戻した後にすること。citing は、消す根拠を引用しているだけのもの。"""
-    return Stop(f"{page_path(name)} を消すために、公開せずに戻した", back="中身を読み、消したい中身が写っていれば直し、無ければそのまま渡し直す" if citing else "中身を読み、残すページの分を渡し直す",
-                again=f"消し終えたかを、もう一度 `purge {short(page_path(name))}` を行って確かめる(「無い」と出れば、もう消えている)")
+    return Stop(f"{page_path(name)} を消すために、公開せずに戻した", back="中身を読み、消したい中身が写っていれば直し、無ければそのまま渡し直す" if citing else "中身を読み、残すページの分を渡し直す(消すページの分は、外してある)",
+                again=f"消し終えたかを、もう一度 `purge {short(page_path(name))}` を行って確かめる(「無い」と出れば、もう消えている)", without=(page_path(name),))
 
 
 def _must_read(main: Tree) -> None:

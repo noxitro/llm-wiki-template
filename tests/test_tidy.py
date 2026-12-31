@@ -1841,11 +1841,98 @@ class StoppedPurgeTest(StoppedCase):
                         self.assertState(told, "errors")
                         self.offline(False)
                         told = self.a.wiki("search", "x")
-                    self.assertEqual(("取り消した" in told, f"`save --id {got.id}` を使い、中身を読み、残すページの分を渡し直す" in told), (undo, not undo))
+                    self.assertEqual(("取り消した" in told, f"`save --id {got.id}` を使い、中身を読み、残すページの分を渡し直す(消すページの分は、外してある)" in told), (undo, not undo))
                     self.assertEqual(("wiki/common/b.md" in self.world.files(), "甲。" in self.world.read("common/a"), got.id in self.a.wiki("status")), (not online, True, not undo))
                     if not online:
                         self.assertIn("もう一度 `purge common/b` を行って確かめる", told)
                     self.a.wiki("discard", got.id)
+
+
+class StoppedPageTest(StoppedCase):
+    SECRET = "消したい中身"
+
+    def both(self, tried: bool):
+        """a と b を 1 回で直した分が、公開を待っている。b の新しい文が、消したい中身。"""
+        self.put(common__a=sound("甲の話", "甲。"), common__b=sound("乙の話", "乙。"))
+        self.base = self.a.base("common/a")
+        got = self.a.save(evidence(), page("common/a", title="甲の話", body="**要点**: 甲の直し。[^log]", base=self.base), page("common/b", title="乙の話", body=f"**要点**: {self.SECRET}。[^log]", base=self.a.base("common/b")))
+        token = self.a.review(got)
+        if not tried:
+            self.offline(True)
+            self.assertState(self.a.approve(got, token), "pending")
+            return got
+        with self.cut(reached=False):
+            self.assertState(self.a.approve(got, token), "pending")
+        return got
+
+    def rest(self, got):
+        """返事のとおりに、残すページの分だけを渡し直す。"""
+        return self.a.save(page("common/a", title="甲の話", body="**要点**: 甲の直し。[^log]", base=self.base), draft=got.id)
+
+    def test_what_a_person_wants_to_erase_is_not_handed_in_again(self) -> None:
+        """返事のとおりに、残すページの分を渡し直しても、消すページの分は公開されない。つながらない間に、続けて直しを渡していても同じ。"""
+        for tried, hasty, looked in ((False, False, True), (True, False, True), (True, True, True), (True, True, False)):
+            with self.subTest(tried=tried, hasty=hasty, looked=looked):
+                got = self.both(tried)
+                told = self.assertState(self.a.admin("purge", "common/b", "--yes"), "errors") if tried else self.a.admin("purge", "common/b", "--yes")
+                if hasty:
+                    self.assertState(self.rest(got), "errors")
+                self.offline(False)
+                if tried and looked:
+                    told = self.a.wiki("search", "x")
+                    self.assertIn("もう一度 `purge common/b` を行って確かめる", told)
+                if looked:
+                    self.assertIn(f"`save --id {got.id}` を使い、中身を読み、残すページの分を渡し直す(消すページの分は、外してある)", told)
+                    self.assertNotIn(self.SECRET, self.a.save_again(got.id))
+                again = self.assertState(self.rest(got), "review")
+                if not looked:
+                    self.assertIn("もう一度 `purge common/b` を行って確かめる", again)
+                self.assertState(self.a.approve(again), "published")
+                self.assertEqual(("甲の直し" in self.world.read("common/a"), self.SECRET in git("log", "-p", "main", cwd=self.world.remote)), (True, False))
+                self.assertIn("消した(", self.a.admin("purge", "common/b", "--yes"))
+
+    def test_no_review_before_the_fix(self) -> None:
+        """取り下げて下書きに戻った分は、直しを受け取るまで、審査もしない。審査に回しても、合格を渡せないので、同じことをくり返す。"""
+        got, base = self.tried(reached=False)
+        self.give(got, base, "直し")
+        self.offline(False)
+        self.a.wiki("search", "x")
+        for _ in range(2):
+            told = self.assertState(self.a.wiki("packet", got.id), "errors")
+            self.assertEqual(("直しをまだ受け取っていない(公開する前に、直しか `--later` を渡された)" in told, "合格" in told), (True, False))
+            self.assertIn("前に出せなかった理由: 公開する前に、直しか `--later` を渡された", self.assertState(self.a.save_again(got.id), "errors"))
+        self.assertState(self.a.approve(self.assertState(self.hand(got, base, "直し"), "review") and self.a.save_again(got.id)), "published")
+        self.assertIn("丙。", self.world.read("common/a"))
+
+    def test_taken_back_while_waiting_for_the_turn(self) -> None:
+        """公開する順番を待つ間に、別のコマンドが取り下げたら、公開しない。"""
+        self.put(common__a=sound("甲の話", "甲。", x_llm_wiki_question=self.ask()))
+        got = self.fix(self.a, self.a.base("common/a"), answered=True)
+        token, file, real = self.a.review(got), self.a.repo.dir / "drafts" / f"{got.id}.json", save._same
+
+        def same(*args) -> bool:
+            file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "owed": True, "reason": "公開する前に取り下げた"}), encoding="utf-8")
+            return real(*args)
+
+        with mock.patch.object(save, "_same", same):
+            self.assertIn("この間に別のコマンドが、公開せずに戻した", self.assertState(self.a.approve(got, token), "errors"))
+        self.assertIn("前に出せなかった理由: 公開する前に取り下げた", self.a.save_again(got.id))
+        self.assertIn("甲。", self.world.read("common/a"))
+
+    def test_a_scope_asked_for_again_after_canceling(self) -> None:
+        """取り消しを頼んだ scope をもう一度頼まれたら、自動で出すとは言わない。"""
+        self.a.wiki("search", "x")
+        ask = ("add-scope", "again", "--description", "描画の話", "--yes")
+        with self.cut(reached=False):
+            self.a.admin(*ask)
+        number = next(f.stem for f in self.a.outbox())
+        self.assertState(self.a.wiki("discard", number), "errors")
+        told = self.a.admin(*ask)
+        self.assertEqual(("取り消しを頼まれている。この PC からは、もう出さない。" in told, "自動でもう一度出す" in told), (True, False))
+        self.offline(False)
+        self.a.wiki("search", "x")
+        self.assertNotIn("もうある", self.a.admin(*ask))
+        self.assertIn("wiki/again/.gitkeep", self.world.files())
 
 
 class MergingCase(QuestionCase):

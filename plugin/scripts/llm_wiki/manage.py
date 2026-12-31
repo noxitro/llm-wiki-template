@@ -13,7 +13,7 @@ from pathlib import Path
 from . import custom, news, pages, setup
 from .check import WHY_MAX, check_local, check_text
 from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
-from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, Outbox, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
+from .publish import NOT_FETCHED, RACE_RE, RETRY_SECONDS, STOPPED, Outbox, canceled, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
 from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, head_tip, is_page, left_urls, open_to_all, run_git, ssh_env, wiki_key
 from .save import waiting_drafts
 
@@ -99,7 +99,11 @@ def refuse_closed(tree: Tree, scope: str, there: dict, url: str) -> None:
 
 def unsent(repo: Repo, path: str) -> str:
     tip = repo.tip()
-    return "" if tip and path in Tree(repo, tip) else "。ただし、まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
+    if tip and path in Tree(repo, tip):
+        return ""
+    if any(canceled(c) and any(op["path"] == path for op in c["ops"]) for c in Outbox(repo).load()):
+        return f"。ただし、取り消しを頼まれている。{STOPPED}。要るなら、つながるようになってから、もう一度行う"
+    return "。ただし、まだ公開できていない。この PC に残してあり、次に wiki を使うときに、自動でもう一度出す"
 
 
 # ---------------------------------------------------------------------------

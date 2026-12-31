@@ -85,6 +85,8 @@ class Draft:
             session.notes += back_notes(back or [])
             if canceled(waiting) and back is not None:
                 raise WikiError(f"{draft_id} は、取り消しを頼まれていたので、公開せずに消した。いま渡したものは受け取っていない。書くなら、`--id` を付けずに、全部を新しく渡す", state="errors")
+            if back is not None and waiting.get("stop") and waiting["stop"]["again"]:
+                session.notes.append(waiting["stop"]["again"])
             session.reload()
         data = read_json(draft_file(session.repo, draft_id))
         if isinstance(data, dict):
@@ -913,7 +915,8 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
     change["ops"] = [op for op in change["ops"] if op not in outcome.vain]
     with session.repo.lock():
         # 順番を待つ間に、別のコマンドが同じ下書きを出した・消した・直したなら、ここで止まる
-        Draft.load(session, draft.id)
+        if Draft.load(session, draft.id).data.get("owed") and not (draft.known or {}).get("owed"):
+            raise WikiError(f"下書き {draft.id} は、この間に別のコマンドが、公開せずに戻した。`save --id {draft.id}` を動かして、中身と理由を読む", state="errors")
         draft.store("ready")
         if "unsure" in draft.data:
             raise WikiError(f"下書き {draft.id} は、この間に別のコマンドが、人の答えを待つ分にした", state="errors")
@@ -1232,7 +1235,10 @@ def _changed_fields(old: Doc, new: Doc) -> list[str]:
 def packet(session: Session, draft_id: str, part: int = 1) -> str:
     """審査する AI が読むもの。合い言葉は最後の部にだけ出す(読み終える前に、合格と返すのを防ぐ)。part は、読もうとしている部。"""
     session.require_writable()
-    draft, view = Draft.load(session, draft_id), session.open()
+    draft = Draft.load(session, draft_id)
+    if draft.data.get("owed"):  # 合い言葉を出しても、直しを受け取るまで使えない(receive)
+        raise WikiError(f"下書き {draft_id} は、公開せずに戻した分で、直しをまだ受け取っていない({draft.data['reason']})。審査はせずに、書いた AI に「`save --id {draft_id}` を動かして、出てきたとおりに渡し直す」と返す", state="errors")
+    view = session.open()
     builder = Builder(session, draft, view)
     change = builder.change()
     trial, outcome, problems = _try(session, view, change) if not builder.problems else (view, Outcome(), {})

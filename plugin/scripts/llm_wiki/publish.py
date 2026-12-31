@@ -18,7 +18,7 @@ from typing import Callable, ContextManager, Iterable, NamedTuple
 from . import custom, news, pages
 from .apply import TEXT_OPS, Applier, Outcome, load, maintains, replies, text_mark
 from .check import BAD_LIMIT, BAD_REFERENCE, BAD_SOURCE, BAD_STATUS, ERROR, IN_FUTURE, NO_TAGS, Finding, check_evidence, check_page, check_text, errors
-from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
+from .common import BUNDLE, CLOCK_SKEW, FORMAT, INDEX, X_FORMAT, X_QUESTION, WikiError, format_time, is_evidence, one_line, page_path, parse_time, read_json, remove_file, short, visible, write_json
 from .frontmatter import Doc, YamlError, strings_of, text_of
 from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
 
@@ -121,10 +121,15 @@ def forget_draft(repo: Repo, change: dict) -> None:
             remove_file(draft_file(repo, change["draft"]["id"]))
 
 
-def give_back(repo: Repo, change: dict, state: str, reason: str, owed: bool = False) -> None:
-    """出せなかった書き込みを、直して渡し直せるように、下書きに戻す。owed は、頼まれて取り下げた文章。直しを渡されるまで、どこへも進めない(save.receive)。"""
+def give_back(repo: Repo, change: dict, state: str, reason: str, owed: bool = False, without: Iterable[str] = ()) -> None:
+    """出せなかった書き込みを、直して渡し直せるように、下書きに戻す。
+
+    owed は、頼まれて取り下げた文章。直しを渡されるまで、どこへも進めない(save.receive)。without は、消すページ。その区切りは戻さない。
+    """
     draft = change.get("draft")
     if draft:
+        gone = {*without}
+        draft = {**draft, "sections": [s for s in draft["sections"] if s["kind"] == "evidence" or not gone & {s["name"], page_path(s["head"].get("to") or "")}]} if gone else draft
         # 戻した後に、中身はそのままで番号だけを替えると、その間に入った相手の直しを消すことになる
         clashed = {s["name"]: s["head"].get("base", "") for s in draft["sections"] if s["kind"] == "page"}
         # updated が 0 なら、次に探すか書いた人に、すぐ知らせる
@@ -645,6 +650,14 @@ class Stop(NamedTuple):
     missed: str = ""  # もう公開されていたとき
     back: str = ""  # 下書きに戻した後に、すること
     again: str = ""  # どちらでも、最後にすること
+    without: tuple[str, ...] = ()  # 下書きに戻さないページ(消すもの)
+
+    def onto(self, old: dict | None) -> dict:
+        """前に頼まれた分(old)に重ねる。消すために取り下げた分は、後から直しを渡されても、消すページを戻さず、消し終えたかを確かめることも伝える。"""
+        old = old or {}
+        again = [old.get("again", ""), "" if self.again in old.get("again", "") else self.again]
+        return {**self._asdict(), **({"reason": old["reason"], "back": old["back"]} if again[0] and not self.again else {}),
+                "again": "。".join(filter(None, again)), "missed": self.missed or old.get("missed", ""), "without": sorted({*self.without, *old.get("without", [])})}
 
 
 CHANGED = Stop("公開する前に、直しか `--later` を渡された", "届いていなければ下書きに戻すので、いま渡したものは、つながるようになってから、もう一度渡す",
@@ -668,7 +681,7 @@ def canceled(change: dict) -> bool:
 def _drop(repo: Repo, change: dict) -> None:
     """もう出さない書き込みを、下書きに戻すか、消す。"""
     if change["stop"]["keep"]:
-        give_back(repo, change, "errors", change["stop"]["reason"], owed=True)
+        give_back(repo, change, "errors", change["stop"]["reason"], owed=True, without=change["stop"]["without"])
     else:
         forget_draft(repo, change)
 
@@ -700,7 +713,7 @@ def withdraw(repo: Repo, config: dict, now: datetime, change: dict, keep: bool, 
             return None
         refused = keep and canceled(change)  # 取り消したものを、後から渡された直しで、下書きに戻さない
         if not refused:
-            change["stop"] = {**stop._asdict(), "keep": keep and bool(change.get("draft"))}
+            change["stop"] = {**stop.onto(change.get("stop")), "keep": keep and bool(change.get("draft"))}
         if change.get("tried"):
             problem = repo.sync() if problem is None else problem
             if problem:  # 届いていたかは、次につながったときに確かめる(_push_all)。それまでに、直す前の文章や、取り消した答えを出さない
