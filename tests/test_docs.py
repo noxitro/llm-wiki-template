@@ -55,7 +55,9 @@ class SkillTest(unittest.TestCase):
             with self.subTest(skill=path.parent.name):
                 self.assertEqual(head.get("name"), path.parent.name)
                 self.assertLessEqual(len(head.get("description")), 1024)
-                self.assertEqual(head.get("allowed-tools"), " ".join(f'{start} "${{CLAUDE_PLUGIN_ROOT}}/scripts/wiki.py" *)' for start in ("Bash(python", "Bash(python3", "PowerShell(python")))  # 1 行の文字列でないと、Copilot がスキルごと外す
+                # 1 行の文字列でないと、Copilot がスキルごと外す。`Write(…)` と書くと、Claude Code は、どのファイルにも当てはめない
+                self.assertEqual(head.get("allowed-tools"), " ".join([*(f'{start} "${{CLAUDE_PLUGIN_ROOT}}/scripts/wiki.py" *)' for start in ("Bash(python", "Bash(python3", "PowerShell(python")),
+                                                                      *([f"Edit(~/{draft.INBOX}/**)"] if "## 下書きの渡し方" in read(path) else [])]))
         self.assertIn("disable-model-invocation: true", read(PLUGIN / "skills" / "wiki-lint" / "SKILL.md"))
         # この設定を読まない環境でも、勝手に始めない
         self.assertIn("頼まれたときだけ使う", Doc.parse(read(PLUGIN / "skills" / "wiki-lint" / "SKILL.md")).get("description"))
@@ -73,7 +75,7 @@ class SkillTest(unittest.TestCase):
     def test_shared_paragraphs_are_the_same(self) -> None:
         """どのスキルにも要る説明は、同じ文面にする。"""
         for start, skills in {"- wiki のファイルや": 4, "- 出力の最後に": 4, "- `state: not_set_up`": 4, "- `python` が無ければ": 4, "以下の `<wiki>`": 4,
-                              "**基本**": 3, "PowerShell なら": 3, "`state: review` が返ったら": 3, "結果が後から届く": 3}.items():
+                              "**基本**": 3, "「置くファイル」が出ていないとき": 3, "PowerShell なら": 3, "渡すのを断られても": 3, "`state: review` が返ったら": 3, "結果が後から届く": 3}.items():
             found = [ln for path in SKILLS for ln in read(path).splitlines() if ln.startswith(start)]
             self.assertEqual((len(found), len(set(found))), (skills, 1), start)
 
@@ -228,6 +230,7 @@ class PackageTest(unittest.TestCase):
         for name in (setup.PROJECT_FILE, ".llm-wiki.json.bak", "claude plugin uninstall"):
             self.assertIn(f"{name}", leaving)
         limits = read(ROOT / "README.md")
+        self.assertEqual(limits.count(f"`~/{draft.INBOX}/`"), 2)  # 許可を取ることと、置いたものが消えること
         self.assertIn(f"審査は {load_config()['max_reviews']} 回、直しは {save.MAX_TRIES} 回で止まり", limits)
 
     def test_the_page_repository_is_described_as_it_is(self) -> None:

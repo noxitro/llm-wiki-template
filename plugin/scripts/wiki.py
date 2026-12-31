@@ -17,17 +17,17 @@ from llm_wiki.output import emit, setup_streams  # noqa: E402
 from llm_wiki.session import Session  # noqa: E402
 
 
-def read_file(name: str) -> bytes:
+def find_file(name: str) -> Path:
     # Git Bash が正しく変えた後のパスのことも、変えてしまったパスのこともある
     names = (name, unmangle(name))
     if any(re.match(r"[\\/](?:[\\/]|\?\?)", n) for n in names):  # `\\server\…` と、同じ所を指せる `\??\…`
         raise WikiError("ネットワークの場所にあるファイルは読まない", state="errors")
     path = next((p for p in map(Path, names) if p.is_file()), None)
     if path is None:
-        raise WikiError(f"下書きのファイルが無い: {name}", state="errors")
+        raise WikiError(f"下書きのファイルが無い: {name}(受け取ったものは消す。前に渡していたなら、その返事か `status` に出る番号で、`save --id` を動かす)", state="errors")
     if path.stat().st_size > 1_000_000:
         raise WikiError(f"下書きのファイルが大きすぎる: {name}", state="errors")
-    return path.read_bytes()
+    return path
 
 
 def read_stdin(optional: bool = False) -> bytes:
@@ -122,10 +122,14 @@ def run(session: Session, args: argparse.Namespace) -> str:
     if args.command == "save":
         if args.review and args.file:  # 黙って無視すると、直しも公開したつもりになる
             raise WikiError("--review と下書きは、一緒に渡せない。公開するのは、審査に通った文章だけ。直しがあれば、--review を付けずに `save --id` で渡し、もう一度審査を受ける", state="errors")
-        text = None if args.review else draft.decode(read_file(args.file) if args.file else read_stdin(optional=bool(args.id)))
-        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended)
-        # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む
-        args.again = f"save --id {reply.draft.id}" if reply.draft else ""
+        file = find_file(args.file) if args.file else None
+        placed = draft.stamp(file) if file else None
+        text = None if args.review else draft.decode(file.read_bytes() if file else read_stdin(optional=bool(args.id)))
+        reply = save.receive(session, text, args.id, args.by, args.maintain, args.review, args.reviewer, args.asked, args.pick, args.later, args.answered, args.unattended, placed, args.part)
+        if file and not reply.unread:
+            draft.clear(file, placed)
+        # 同じコマンドをもう一度動かすと、別の下書きになったり、もう一度出したりするので、続きは番号で読む。読めなかったときだけは、番号では、前に受け取った分の返事になる
+        args.again = f"save --id {reply.draft.id}" if reply.draft and not reply.unread else ""
         return reply.render()
     if args.command == "packet":
         return save.packet(session, args.id, args.part)
