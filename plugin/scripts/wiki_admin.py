@@ -226,7 +226,7 @@ def parser() -> argparse.ArgumentParser:
     p = add("setup-project", "プロジェクトごとの設定(.llm-wiki.json)")
     p.add_argument("--scope", default="", help="省くと、だれにでも当てはまる知見(common)だけを使う")
     p.add_argument("--write", default="", choices=["", "none", *setup.WRITES], help="このプロジェクトでの、新しいページの書き方(省くと、今のまま)。none: 決めない。書き方を自分で決めている人には、その人の設定が使われる")
-    p.add_argument("--dir", default=".")
+    p.add_argument("--dir", default=".", help="設定するプロジェクトのフォルダ(省くと、今いるフォルダ)")
     add("scopes", "今ある scope の一覧")
     p = add("init-wiki", "空のリポジトリに、最初の中身と、選んだ確定の条件を入れる")
     p.add_argument("--confirm-by", default="", choices=["", *CONFIRM_BY], help="ページが確定になる条件(--yes のときは要る)。other: 別の人が確かめたとき / self: 書いたときとは別の作業で確かめたとき(書いた本人でもよい)")
