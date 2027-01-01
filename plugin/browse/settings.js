@@ -14,6 +14,7 @@ const typed = {};         // 打っている途中の文字。画面を作り直
 const about = new Map();  // wiki ごとの様子 { state } か { failed }。無ければ、確かめている
 let place = null;         // 「プロジェクトで使う」の { folder, now, wiki, scope, write, changed, exposed }
 let leaving = null;       // 外すかを確かめている wiki { wiki, left, seen, told }
+let tab = 'mine';         // 開いているタブ
 
 async function call(path, options = {}) {
   let reply;
@@ -55,6 +56,7 @@ async function enter() {
 async function run(name, act, next = '') {
   if (busy) return false;
   busy = name;
+  const from = tab;
   delete failed[name];
   draw();
   try {
@@ -66,16 +68,18 @@ async function run(name, act, next = '') {
   } finally {
     busy = '';
     draw();
-    if (failed[name]) document.getElementById(idOf('failed', name))?.focus();
-    else if (next && (document.activeElement === document.body || document.activeElement === main.querySelector('h1'))) main.querySelector(next)?.focus();
+    const shown = document.getElementById(idOf('failed', name));
+    if (shown) shown.focus();
+    else if (failed[name] && tab !== from) say(`「${TABS.find(([key]) => key === from)[1]}」タブでした操作が、できませんでした。理由は、そのタブに出ています。`);  // 待つ間にタブを移った
+    else if (next) onward(main.querySelector(next));
   }
 }
 const failed = {};  // 操作の名前 → できなかった理由。押したボタンのそばに出す
 
 const button = (name, text, doing, act, props) => h('button', { type: act ? 'button' : 'submit', 'aria-disabled': busy ? 'true' : null, data: { same: name }, on: act ? { click: act } : null, ...props }, busy === name ? doing : text);
 const trouble = name => failed[name] ? h('p', { class: 'band', id: idOf('failed', name), tabindex: '-1' }, icon('caution'), h('span', { class: 'says' }, titled(failed[name]))) : null;
-/** 名前には wiki の URL が入ることがある。空白があると、説明の結び付け(aria-describedby)が切れる。 */
-const idOf = (kind, name) => `${kind}-${name.replace(/[^\w-]+/g, '-')}`;
+/** 名前には wiki の URL が入ることがある。空白があると、説明の結び付け(aria-describedby)が切れる。記号だけが違う wiki を、同じ id にしない。 */
+const idOf = (kind, name) => `${kind}-${name.replace(/\W/g, c => `-${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}`;
 /** 打つ欄。name は、typed と id に使う名前。 */
 const field = (name, title, hint, props) => h('div', { class: 'item' }, h('label', { for: idOf('in', name) }, title),
   h('input', { type: 'text', id: idOf('in', name), value: typed[name] ?? '', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-describedby': hint ? idOf('what', name) : null, data: { same: `in-${name}` }, on: { input: event => { typed[name] = event.target.value; } }, ...props }),
@@ -95,7 +99,9 @@ async function change(set, back = null, done = set.everywhere === undefined ? '�
       if (told.length) {
         asking = { set, told };
         draw();
-        main.querySelector('.asking button')?.focus();
+        const first = main.querySelector('.asking button');
+        if (first) first.focus();
+        else say('公開のしかたは、まだ変えていません。「自分の設定」タブで、変えるかを選んでください。');
         return;
       }
     }
@@ -150,8 +156,8 @@ async function look(url) {
   draw();
 }
 
-/** wiki を変える操作。返事に、変わった後の様子が入っている。 */
-const act = (name, url, asked, text) => run(name, async () => {
+/** wiki を変える操作。返事に、変わった後の様子が入っている。できて、押したボタンが無くなったら、next へ移る。 */
+const act = (name, url, asked, text, next) => run(name, async () => {
   let state;
   try {
     state = await ask({ ...asked, wiki: url, yes: true });
@@ -161,7 +167,7 @@ const act = (name, url, asked, text) => run(name, async () => {
   }
   about.set(url, { state });
   say([text, ...state.told.map(line => `${line}。`)].join(''));
-}, `[data-same="open scope ${CSS.escape(url)}"]`);
+}, next && `[data-same="${CSS.escape(next)}"]`);
 
 const urlForm = first => form(register,
   field('wiki', 'ページのリポジトリの URL', first ? 'wiki のページを入れるリポジトリです。これから、作業で得た記録(コマンドの出力など)を、ここへ送るようになります。' : 'ここへも、作業で得た記録を送るようになります。', { inputmode: 'url', placeholder: 'https://github.com/<持ち主>/<名前>', required: true }),
@@ -178,12 +184,12 @@ const leave = ({ wiki, seen }, erase) => run(`${erase ? 'erase' : 'leave'} ${wik
   say(['wiki を外しました。', stuck.length ? `この PC にある写しのうち、${stuck.join('、')} は、ほかのプログラムが使っていて消せませんでした。害はありません。` : ''].join(''));
 });
 
-const leaveForm = url => leaving?.wiki === url ? h('div', { class: 'band asking leaving', role: 'group', 'aria-label': 'この wiki を外す', tabindex: '-1' }, icon('caution'),
+const leaveForm = url => leaving?.wiki === url ? h('div', { class: 'band asking leaving', id: 'leaving', role: 'group', 'aria-label': 'この wiki を外す', tabindex: '-1' }, icon('caution'),
   h('div', { class: 'says' }, h('p', null, 'この wiki を外すと、この PC では読み書きしなくなります。'), h('ul', { class: 'points' }, leaving.told.map(line => h('li', null, `${line}。`)))),
   h('p', { class: 'choose' }, leaving.left
     ? [button(`leave ${url}`, '外して、残しておく', '外しています…', () => leave(leaving, false), { class: 'small' }), button(`erase ${url}`, '外して、残っている分も消す', '消しています…', () => leave(leaving, true), { class: 'small' })]
     : button(`leave ${url}`, '外す', '外しています…', () => leave(leaving, false), { class: 'small' }),
-  h('button', { type: 'button', class: 'small', 'aria-disabled': busy ? 'true' : null, on: { click: () => { if (busy) return; leaving = null; draw(); main.querySelector(`[data-same="remove ${CSS.escape(url)}"]`)?.focus(); } } }, 'やめる')))
+  h('button', { type: 'button', class: 'small', 'aria-disabled': busy ? 'true' : null, data: { same: `stay ${url}` }, on: { click: () => { if (busy) return; leaving = null; draw(); main.querySelector(`[data-same="remove ${CSS.escape(url)}"]`)?.focus(); } } }, 'やめる')))
   : h('p', null, button(`remove ${url}`, 'この wiki を外す', '確かめています…', () => askLeave(url), { class: 'small' }));
 
 const some = (names, count) => `${names.join('、')}${count > names.length ? ` ほか ${count - names.length} ページ` : ''}`;
@@ -207,41 +213,65 @@ function rewrittenForm(url, { mark, empty, lost, gone, gone_count, changed, chan
   ];
 }
 
-function oneWiki(url, i) {
+/** wiki の名前と、様子を読めたか。どちらのタブにも出す。 */
+function top(url, i) {
   const { state, failed: why } = about.get(url) ?? {};
-  const [init, scope] = ['init', 'scope'].map(name => `${name} ${url}`);
-  return h('li', null,
-    h('p', { class: 'place' }, label(url), now.wikis.length > 1 && !i ? h('span', { class: 'soft' }, 'いつもの wiki') : null),
+  return [
+    h('p', { class: 'place', tabindex: '-1', id: idOf('place', url) }, label(url), now.wikis.length > 1 && !i ? h('span', { class: 'soft' }, 'いつもの wiki') : null),
     !state && !why ? h('p', { class: 'soft' }, '様子を確かめています…') : null,
     why ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, titled(why))) : null,
     state?.problem ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, `最新を取り込めないので、手元の分で見せています(${state.problem})。`)) : null,
     why || state?.problem ? h('p', null, h('button', { type: 'button', class: 'small', data: { same: `again ${url}` }, on: { click: () => { about.set(url, {}); draw(); look(url); } } }, 'もう一度確かめる')) : null,
+    state?.waiting ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, '最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。続くときは、このリポジトリに書き込む権限があるかを確かめてください。')) : null,
+  ];
+}
+
+function oneWiki(url, i) {
+  const { state, failed: why } = about.get(url) ?? {};
+  const init = `init ${url}`;
+  return h('li', null,
+    top(url, i),
     state?.public ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, state.public)) : null,
     state?.rewritten ? rewrittenForm(url, state.rewritten) : null, trouble(`history ${url}`),
     state && !state.started && !state.rewritten ? [h('p', null, 'このリポジトリは、まだ空です。最初の中身(目次と、common のフォルダ)を入れると、書き始められます。'),
       form(() => act(init, url, { do: 'init', confirm_by: typed[init] ?? '' }, '最初の中身を入れました。'),
         picker(init, CONFIRM, [...(typed[init] ? [] : [['', '選んでください']]), ...now.choices.confirm_by], typed[init] ?? '', value => { typed[init] = value; }, confirmHint(typed[init]) ?? '書いたばかりのページは「下書き」です。どうなったら「確定」にするかを決めます(後から変えられます)。'),
         button(init, '最初の中身を入れる', '入れています…'))] : null,
-    trouble(init),
-    state?.waiting ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, '最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。続くときは、このリポジトリに書き込む権限があるかを確かめてください。')) : null,
+    trouble(init), failed[init] && state?.rules ? h('p', null, h('button', { type: 'button', class: 'small', on: { click: () => show('admin') } }, '「管理者」タブで条件を選ぶ')) : null,
     state?.started ? h('p', { class: 'soft' }, `scope: ${state.scopes.join('、')}`) : null,
-    state?.started && !state.rewritten ? h('details', { open: opened.has(scope), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete'](scope); } } }, h('summary', { data: { same: `open ${scope}` } }, 'scope を足す'),
-      h('p', { class: 'soft' }, 'scope は、知見が通じる範囲です。common は、だれにでも当てはまるもの。ほかは、プロジェクトごとに 1 つ足せます(足さずに、common だけでも使えます)。'),
-      form(() => act(scope, url, { do: 'scope', name: typed[`name ${url}`] ?? '', description: typed[`what ${url}`] ?? '' }, 'scope を足しました。').then(done => {
-        if (!done) return;
-        typed[`name ${url}`] = typed[`what ${url}`] = '';
-        draw();
-        document.getElementById(idOf('in', `name ${url}`))?.focus();
-      }),
-      field(`name ${url}`, '足す scope の名前', '英小文字・数字・ハイフン。wiki を読める人全員に見えます。', { required: true }), field(`what ${url}`, '説明(1 行)', null, { required: true, maxlength: 200 }),
-      button(scope, 'scope を足す', '足しています…'), trouble(scope))) : null,
-    state?.rules && !state.rewritten ? [confirmForm(url, state.rules), policyForm(url, state)] : null,
+    state?.started && state.rules ? h('p', { class: 'soft' }, `確定の条件: ${now.choices.confirm_by.find(([v]) => v === state.rules.confirm_by)?.[1]}、${state.rules.min_verifications} 人${state.rewritten ? '' : '(変えるのは「管理者」タブ)'}`) : null,
     leaveForm(url), ['remove', 'leave', 'erase'].map(name => trouble(`${name} ${url}`)));
 }
 
 // ---------------------------------------------------------------------------
-// wiki の決まり(管理者が変え、この wiki を使う全員に効く)
+// 管理者のタブ: wiki の決まりと scope(この wiki を使う全員に効く)。変えられる人を決めるのは、リポジトリの権限とブランチの保護で、この画面ではない
 // ---------------------------------------------------------------------------
+
+function wikiRules(url, i) {
+  const { state } = about.get(url) ?? {};
+  return h('li', null, top(url, i),
+    !state ? null
+      : state.rewritten ? h('p', null, 'main の履歴が書き直されているので、ここは変えられません。先に「自分の設定」タブで確かめてください。')
+      : [!state.started && !state.rules ? h('p', null, 'このリポジトリは、まだ空です。「自分の設定」タブで最初の中身を入れると、変えられます。') : null,
+        state.rules ? [confirmForm(url, state.rules), policyForm(url, state)] : state.started ? h('p', null, '今の決まりを読めないので、確定の条件と方針は変えられません。') : null,
+        state.started ? scopeForm(url) : null]);
+}
+
+/** scope を足す。公開されて、この wiki を使う全員の選択肢に出る。 */
+function scopeForm(url) {
+  const scope = `scope ${url}`;
+  return h('details', { open: opened.has(scope), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete'](scope); } } }, h('summary', { data: { same: `open ${scope}` } }, 'scope を足す'),
+    h('p', { class: 'soft' }, 'scope は、知見が通じる範囲です。common は、だれにでも当てはまるもの。ほかは、プロジェクトごとに 1 つ足せます(足さずに、common だけでも使えます)。'),
+    form(() => act(scope, url, { do: 'scope', name: typed[`name ${url}`] ?? '', description: typed[`what ${url}`] ?? '' }, 'scope を足しました。').then(done => {
+      if (!done) return;
+      typed[`name ${url}`] = typed[`what ${url}`] = '';
+      draw();
+      const [at, first] = [document.activeElement, document.getElementById(idOf('in', `name ${url}`))];
+      if (first?.form.contains(at)) first.focus({ preventScroll: !at.matches(':focus-visible') });  // 待つ間にほかへ移った人は、引き戻さない
+    }),
+    field(`name ${url}`, '足す scope の名前', '英小文字・数字・ハイフン。wiki を読める人全員に見えます。', { required: true }), field(`what ${url}`, '説明(1 行)', null, { required: true, maxlength: 200 }),
+    button(scope, 'scope を足す', '足しています…'), trouble(scope)));
+}
 
 const CONFIRM = 'ページが確定になる条件';
 const CONFIG = 'wiki.config.json';
@@ -255,7 +285,7 @@ function confirmForm(url, rules) {
   const missed = failed[`init ${url}`] && !rules.marks[CONFIG];  // 最初の中身だけが入って、条件を書けていない。今の値と同じものを選んでも、書けるようにする
   const changed = missed || mine.confirm_by !== rules.confirm_by || mine.min_verifications !== rules.min_verifications;
   const counts = [...new Set([1, 2, 3, rules.min_verifications])].sort((a, b) => a - b);
-  return form(() => !busy && act(name, url, { do: 'confirm', confirm_by: mine.confirm_by, min_verifications: mine.min_verifications, mark: mine.mark ?? '' }, '確定の条件を変えました。この wiki を使う全員に効きます。').then(done => {  // ほかの操作の間は、送らず、選んだものも捨てない
+  return form(() => !busy && act(name, url, { do: 'confirm', confirm_by: mine.confirm_by, min_verifications: mine.min_verifications, mark: mine.mark ?? '' }, '確定の条件を変えました。この wiki を使う全員に効きます。', `in-${name}`).then(done => {  // ほかの操作の間は、送らず、選んだものも捨てない
     if (done) delete failed[`init ${url}`];  // 最初の中身を入れたときに書けなかった知らせは、もう古い
     delete drafts[name];  // できなかったときも、今の条件を出し直す
     draw();
@@ -292,7 +322,7 @@ function policyForm(url, { rules, scopes }) {
       },
       scopes.length > 1 ? picker(name, 'どのページのことか', scopes.map(s => [s, s === 'common' ? 'すべてのページ(common)' : `${s} に置くページ`]), scope, value => { typed[name] = value; }) : null,
       beaten ? [h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, '書いている間に、ほかの人が変えました。今の中身は次のとおりです。保存すると、下の欄の文章と入れ替わります。')),
-        h('pre', { class: 'record', tabindex: '0', 'aria-label': `${scope} の今の中身` }, h('code', null, there || '(消されました)'))] : null,
+        h('pre', { class: 'record', id: idOf('now', key), tabindex: '0', 'aria-label': `${scope} の今の中身` }, h('code', null, there || '(消されました)'))] : null,
       h('div', { class: 'item' }, h('label', { for: idOf('in', key) }, '書くことと、書かないこと'),
         h('textarea', { id: idOf('in', key), rows: 8, maxlength: 4000, value: mine?.text ?? there, 'aria-describedby': idOf('what', key), data: { same: `in-${key}` }, on: { input: event => {
           drafts[key] = { mark, ...drafts[key], text: event.target.value };
@@ -335,11 +365,11 @@ function projectForm() {
     place.now.foreign ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, `今の設定の wiki(${place.now.wiki})は、この PC に登録していません。使ってよいリポジトリなら、上の「wiki を足す」で登録してから、もう一度「今の設定を見る」を押してください。下で別の wiki を選ぶと、このプロジェクトを使う全員の設定が替わります。`)) : null,
     now.wikis.length > 1 || place.now.foreign ? pick('wiki', 'wiki', [...(place.wiki ? [] : [['', '選んでください']]), ...now.wikis.map(u => [u, label(u)])]) : h('p', null, `wiki: ${label(place.wiki)}`),
     state?.started ? [
-      pick('scope', 'scope', [['', '決めない(common だけを使う)'], ...scopes.map(s => [s, s])], 'このプロジェクトの中でだけ成り立つ知見を、分けて置く所。無ければ、上の「使う wiki」で足せます。'),
+      pick('scope', 'scope', [['', '決めない(common だけを使う)'], ...scopes.map(s => [s, s])], 'このプロジェクトの中でだけ成り立つ知見を、分けて置く所。無ければ、「管理者」タブで足せます。'),
       pick('write', '新しいページの書き方', [['', '決めない'], ...now.choices.write], '書き方を自分で決めていない人にだけ、使われます。'),
       place.changed && place.exposed ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, place.exposed)) : null,
       place.changed ? h('div', { class: 'changes' }, place.changed.length ? [h('p', null, '次のファイルを書きます。'), h('ul', null, place.changed.map(line => h('li', null, line)))] : h('p', null, '今の設定と同じなので、書くものはありません。')) : null,
-      place.wrote ? h('p', { class: 'band quiet wrote', tabindex: '-1' }, '書きました。変わったファイルをコミットすると、ほかの人にも同じ設定が効きます。') : null,
+      place.wrote ? h('p', { class: 'band quiet wrote', id: 'wrote', tabindex: '-1' }, '書きました。変わったファイルをコミットすると、ほかの人にも同じ設定が効きます。') : null,
       h('p', { class: 'buttons' }, place.changed?.length ? button('write', 'このとおりに書く', '書いています…', () => project(true), { class: 'button main' }) : button('preview', '書くファイルを見る', '確かめています…', () => project(false)))]
       : !place.wiki ? null : h('p', { class: 'soft' }, state ? '上の「使う wiki」で、先に最初の中身を入れてください。' : 'wiki の様子を確かめられると、続けられます。'),
     trouble('preview'), trouble('write'));
@@ -387,12 +417,43 @@ const begin = () => [
   urlForm(true),
 ];
 
+const TABS = [['mine', '自分の設定'], ['admin', '管理者']];
+const show = name => { tab = name; draw(); document.getElementById(`tab-${name}`).focus(); };
+/** 左右のキーと Home・End で移る。Tab キーで止まるのは、開いているタブだけ。 */
+const turn = event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;  // Alt+← は、ブラウザの「戻る」
+  const at = TABS.findIndex(([name]) => name === tab);
+  const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: -1 }[event.key];
+  if (to === undefined) return;
+  event.preventDefault();
+  show(TABS.at(to % TABS.length)[0]);
+};
+
 const usual = () => [
   h('h1', { tabindex: '-1' }, 'LLM Wiki の設定'),
-  h('p', { class: 'soft' }, 'この PC の、あなたの設定です。選ぶと、すぐに保存されます。'),
   h('p', { class: 'read' }, framed ? button('read', [icon('out'), 'wiki をブラウザで開く'], '開いています…', read) : h('a', { class: 'button', href: '/', data: { same: 'read' } }, 'wiki を開く')), trouble('read'),
+  h('div', { class: 'tabs', role: 'tablist', 'aria-label': '設定の種類', on: { keydown: turn } }, TABS.map(([name, text]) => h('button', { type: 'button', role: 'tab', id: `tab-${name}`, 'aria-selected': String(name === tab), 'aria-controls': 'panel', tabindex: name === tab ? '0' : '-1', data: { same: `tab-${name}` }, on: { click: () => show(name) } }, text))),
+  h('div', { id: 'panel', role: 'tabpanel', 'aria-labelledby': `tab-${tab}` }, tab === 'admin' ? forAll() : forMe()),
+];
+
+/** 管理者のタブ。 */
+const forAll = () => [
+  h('p', null, '変えると、その wiki を使う全員に効きます。wiki を管理する人が変えてください。'),
+  h('p', { class: 'soft' }, '確定の条件と方針を変えられる人を絞るには、リポジトリの rules ブランチを保護します。手順は README にあります。'),
+  h('ul', { class: 'folders' }, now.wikis.map(wikiRules)),
+];
+
+/** 確かめる枠は、答えると無くなるので、元の選ぶ欄へ戻す。枠のボタンはこちらで選んであるので、キーかマウスかは、押した出来事で見分ける(キーなら detail が 0)。 */
+const settle = async (event, answer) => {
+  await answer();
+  if (landed) landed.byKey = event.detail === 0;
+  onward(document.getElementById('set-submit'));
+};
+
+const forMe = () => [
+  h('p', { class: 'soft' }, 'この PC の、あなたの設定です。選ぶと、すぐに保存されます。'),
   asking ? h('div', { class: 'band asking', role: 'alert' }, icon('caution'), h('div', null, asking.told.map(line => h('p', null, `${line}。`)), h('p', null, '変えますか?')),
-    h('button', { type: 'button', class: 'small', on: { click: () => change(asking.set) } }, '変える'), h('button', { type: 'button', class: 'small', on: { click: () => { asking = null; draw(); } } }, 'やめる')) : null,
+    h('button', { type: 'button', class: 'small', data: { same: 'asking yes' }, on: { click: event => settle(event, () => change(asking.set)) } }, '変える'), h('button', { type: 'button', class: 'small', data: { same: 'asking no' }, on: { click: event => settle(event, () => { asking = null; draw(); }) } }, 'やめる')) : null,
   h('h2', null, '使う wiki'),
   h('ul', { class: 'folders' }, now.wikis.map(oneWiki)),
   now.wikis.length > 1 ? h('div', { class: 'item' }, h('label', { for: 'set-wiki' }, 'いつもの wiki'),
@@ -426,11 +487,28 @@ function draw() {
   const [at, from, to] = [document.activeElement, document.activeElement?.selectionStart, document.activeElement?.selectionEnd];
   document.title = now.ready ? 'LLM Wiki の設定' : 'LLM Wiki を使い始める';
   const inside = main.contains(at);
+  const moved = landed?.el === at;
+  const byKey = inside && (moved ? landed.byKey : at.matches(':focus-visible'));
+  const near = inside && [at.id, at.closest('li')?.querySelector('.place')?.id];
+  const heading = inside && [...main.querySelectorAll('h2')].findLast(h2 => h2 === at || h2.compareDocumentPosition(at) & Node.DOCUMENT_POSITION_FOLLOWING)?.textContent;
+  landed = null;
   swap(main, now.ready ? usual() : begin());
-  if (inside && document.activeElement === document.body) main.querySelector('h1').focus({ preventScroll: true });  // 押したものが無くなった
+  if (inside && document.activeElement === document.body) {  // 同じ働きのものが無い。同じ id、その wiki の名前、その節の見出し、画面の見出しの順に、残っている近い所へ
+    const h1 = main.querySelector('h1');
+    for (const next of [...near.map(id => id && document.getElementById(id)), [...main.querySelectorAll('h2')].find(h2 => h2.textContent === heading), h1]) {
+      if (!next || document.activeElement !== document.body) continue;
+      if (next.matches('h2')) next.tabIndex = -1;
+      const same = next.id ? next.id === at.id : next.tagName === at.tagName && next.textContent === at.textContent;
+      next.focus({ preventScroll: !byKey || same || next === h1 });
+      if (!same || moved) landed = { el: next, byKey };
+    }
+  }
   const again = document.activeElement;
   if (from != null && again !== at && again?.id === at.id) again.setSelectionRange(from, to);
 }
+let landed = null;  // 選んでいたものが無くなって、こちらで移した所 { el, byKey }。byKey は、キーで使っていたか
+/** こちらで移した所に、まだいる人だけを、次に使うものへ進める。画面を動かすのは、キーで使っている人だけ(マウスの人は、待つ間に下へ送っていることがある)。 */
+const onward = next => { if (landed && document.activeElement === landed.el) next?.focus({ preventScroll: !landed.byKey }); };
 let composing = false;
 let late = false;  // 変換が終わったら、作り直す
 main.addEventListener('compositionstart', () => { composing = true; });
