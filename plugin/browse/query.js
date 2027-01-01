@@ -2,7 +2,7 @@
 
 import { fill, h, icon, later, number, swap, typing } from './dom.js';
 import { marked, onMarks, toggleMark } from './mine.js';
-import { mark, ORDER, SURE, tagged, tally, topic, typeName } from './parts.js';
+import { mark, ORDER, SURE, tagged, tally, topic, typeBoth } from './parts.js';
 import { pasted, site, subject, term, to, wiki } from './store.js';
 
 const VIEWS = [['search', 'search', '検索'], ['list', 'list', '一覧'], ['map', 'map', 'グラフ']];
@@ -127,7 +127,7 @@ export function facets(rows, bar) {
   return [
     part('状態', 'state', ORDER.filter(s => states.has(s)).map(s => [s, states.get(s)]), v => site.states[v]),
     wiki.many ? part('scope', 'scope', tally(rows, r => r.scope)) : part('話題', 'path', tally(rows, r => r.folder === r.scope ? '' : subject(r.path)), v => `${v}/`, topic),
-    part('種類', 'type', tally(rows, r => r.type), typeName),
+    part('種類', 'type', tally(rows, r => r.type), v => v, typeBoth),
     part('タグ', 'tag', tagged(rows)),
     part('確度', 'confidence', tally(rows, r => r.confidence), v => v, v => SURE[v] ?? v),
     part('書いた人', 'user', tally(rows, r => r.user)),

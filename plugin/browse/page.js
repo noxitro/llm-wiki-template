@@ -7,7 +7,7 @@ import { light } from './lit.js';
 import { blocks, inline, plain } from './markup.js';
 import { marked, onMarks, toggleMark, visited } from './mine.js';
 import { kept, write } from './nav.js';
-import { dated, empty, joined, pageLink, person, place, soon, SURE, typeName, until } from './parts.js';
+import { dated, empty, joined, pageLink, person, place, soon, SURE, typeBoth, until } from './parts.js';
 import { elsewhere, proofs } from './proof.js';
 import { ask, detail, github, headingId, pageUrl, Problem, term, to, wiki } from './store.js';
 import { around } from './ties.js';
@@ -44,7 +44,7 @@ export async function page({ url, name, params, signal }) {
     heading: titled(found.title),
     above: trailBar(name),
     body: h('article', { class: 'page' }, h('div', { class: 'page-tools' }, tools(row)),
-      h('p', { class: 'facts' }, spot, found.type ? h('a', { href: to(`type/${found.type}`) }, typeName(found.type)) : null, found.tag.map(t => h('a', { class: 'tag', href: to(`tag/${t}`) }, t))),
+      h('p', { class: 'facts' }, spot, found.type ? h('a', { href: to(`type/${found.type}`) }, typeBoth(found.type)) : null, found.tag.map(t => h('a', { class: 'tag', href: to(`tag/${t}`) }, t))),
       belief, news, sight, inside),
     aside: ties.el,
     guide,

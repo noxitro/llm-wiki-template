@@ -4,7 +4,7 @@ import { fill, fold, fresh, h, icon, number, titled, typing } from './dom.js';
 import { lit } from './lit.js';
 import { recent } from './mine.js';
 import { go } from './nav.js';
-import { called, mark, place, typeName } from './parts.js';
+import { called, mark, place, type } from './parts.js';
 import { choose, chosen, openPrefs } from './prefs.js';
 import { alive, guess, pageUrl, pasted, site, to, wiki } from './store.js';
 
@@ -22,6 +22,7 @@ const acts = () => [
   ['home', '入口を開く', to(), 'ホーム home'],
   ['map', 'グラフを開く', to('map'), 'グラフビュー つながり graph view map 地図'],
   ['list', '一覧(表)を開く', to('list'), 'テーブル bases database'],
+  ['kind', '種類を開く', to('types'), 'types カテゴリ category'],
   ['tag', 'タグを開く', to('tags'), 'tags'],
   ['care', '見直しを開く', to('care'), '手入れ 矛盾 期限 lint'],
   ['changes', '変更の記録を開く', to('changes'), '履歴 history'],
@@ -44,7 +45,7 @@ function choices(text) {
 function line({ row, by, sign, name }, id, words) {
   return h('li', { role: 'option', id, 'aria-selected': false }, row
     ? [mark(row.state), h('span', { class: 'pick' }, titled(row.title, t => lit(t, words)), by ? h('span', { class: 'pick-by' }, '語: ', lit(by, words)) : null),
-      h('span', { class: 'pick-more' }, place(row, false), typeName(row.type), row.state === 'stable' ? '' : ` ${called(row)}`)]
+      h('span', { class: 'pick-more' }, place(row, false), type(row), row.state === 'stable' ? '' : ` ${called(row)}`)]
     : [icon(sign), h('span', { class: 'pick' }, name)]);
 }
 

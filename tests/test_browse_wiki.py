@@ -18,7 +18,7 @@ from llm_wiki.browse.care import Checked
 from llm_wiki.browse.library import Library, Page
 from llm_wiki.browse.related import Related, _starts, plain, together
 from llm_wiki.browse.wikis import Shelf, places
-from llm_wiki.common import WikiError, parse_time
+from llm_wiki.common import WikiError, load_config, parse_time
 from llm_wiki.repo import Busy, Repo, Tree
 from llm_wiki.session import Session
 
@@ -109,6 +109,19 @@ class QueryTest(unittest.TestCase):
     def test_explain(self) -> None:
         self.assertEqual(query.explain(query.read("a b")), "「a」と「b」を含む")
         self.assertEqual(query.explain(query.read("state:draft updated:<30d -tag:x")), "状態が「下書き」、更新が 30 日以内、タグが「x」のものを除く")
+        for text in ("type:Trap", "種類:trap"):  # ファイルに書いてある名前と、画面の呼び名が、同じものだと分かるように
+            self.assertEqual(query.explain(query.read(text)), "種類が「Trap(はまりどころ)」", text)
+
+    def test_every_type_has_its_name(self) -> None:
+        """種類を足したら、画面の呼び名と、検索の例と、画面の言葉の表にも足す。"""
+        types = load_config()["types"]
+        self.assertEqual(set(query.KINDS), set(types))
+        [example] = re.findall(r"^  \['type:(.*)\],$", (process.PLUGIN_ROOT / "browse" / "find.js").read_text(encoding="utf-8"), re.MULTILINE)
+        [told] = re.findall(r"^\| .* \| ページの種類。.*$", (process.PLUGIN_ROOT.parent / "PRODUCT.md").read_text(encoding="utf-8"), re.MULTILINE)
+        for name, called in query.KINDS.items():
+            self.assertIn(name, example)
+            self.assertIn(f"`{name}`", told)
+            self.assertIn(called, told)
 
     def test_every_state_has_its_place(self) -> None:
         """状態を足したら、検索の並べ方と、画面の並べ方・印・説明にも足す。"""
@@ -538,6 +551,8 @@ class ShelfTest(_Seen):
         self.assertEqual((start["wikis"][0]["id"], start["user"], start["moved"]), (id, "mio", 0))
         whole = self.ask(shelf, f"{id}/wiki")
         self.assertEqual(len(whole["rows"]), 6)
+        self.assertEqual(whole["types"], load_config()["types"], "種類の一覧に出す、説明と見出し")
+        self.assertEqual(list(whole["types"]), list(load_config()["types"]), "並びも、決まりの順のまま")
         self.assertEqual(self.ask(shelf, f"{id}/state")["step"], "ready")
         self.assertEqual(self.ask(shelf, f"{id}/find", q="影が欠ける")["paths"], ["render/shader/shadow-gap"])
         self.assertTrue(self.ask(shelf, f"{id}/near", path="common/build/static-link")["rows"])

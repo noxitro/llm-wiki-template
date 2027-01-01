@@ -273,7 +273,7 @@ class Wiki:
         if self._all is None or self._all[0] is not library:
             session = library.session
             found = {"version": library.version, "id": self.place.id, "key": session.repo.key, "registered": session.registered, "user": session.user, "heading": library.heading, "scopes": library.scopes,
-                     "types": {k: v["about"] for k, v in library.config["types"].items()}, "own": library.config["confirm_by"] == "self", "needed": library.config["min_verifications"], "rows": library.rows, "edges": library.edges}
+                     "types": {k: {"about": v["about"], "headings": v["headings"]} for k, v in library.config["types"].items()}, "own": library.config["confirm_by"] == "self", "needed": library.config["min_verifications"], "rows": library.rows, "edges": library.edges}
             self._all = (library, json.dumps(found, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
         return self._all[1]
 

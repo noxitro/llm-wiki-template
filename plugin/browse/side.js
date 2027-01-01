@@ -3,17 +3,17 @@
 import { fill, fresh, h, icon, keep, later, number, tool, typing } from './dom.js';
 import { marks, mine, toggleMark } from './mine.js';
 import { go } from './nav.js';
-import { dot, leaf, mark, needsCare, tally, typeName } from './parts.js';
+import { dot, leaf, mark, needsCare, tally, typeBoth } from './parts.js';
 import { alive, guess, site, to, unknown, wiki } from './store.js';
 
-const PLACES = [['', 'home', '入口'], ['map', 'map', 'グラフ'], ['list', 'list', '一覧'], ['tags', 'tag', 'タグ'], ['care', 'care', '見直し'], ['changes', 'changes', '変更の記録']];
+const PLACES = [['', 'home', '入口'], ['map', 'map', 'グラフ'], ['list', 'list', '一覧'], ['types', 'kind', '種類'], ['tags', 'tag', 'タグ'], ['care', 'care', '見直し'], ['changes', 'changes', '変更の記録']];
 const collator = new Intl.Collator('ja', { numeric: true });
 
 // 木の切り口。値は、行 → 入る枝(いくつでも)
 const cutBy = () => Object.hasOwn(CUTS, mine.get('cut', 'place')) ? mine.get('cut', 'place') : 'place';
 const CUTS = {
   place: ['場所', null],
-  type: ['種類', row => row.type || unknown(row), typeName],
+  type: ['種類', row => row.type || unknown(row), typeBoth],
   state: ['状態', row => row.state, name => site.states[name]],
   tag: ['タグ', row => row.labels.length ? row.labels : [unknown(row) || '(タグなし)']],
   user: ['書いた人', row => row.user || unknown(row) || '(記録なし)'],

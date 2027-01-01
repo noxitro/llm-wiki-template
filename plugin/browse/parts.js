@@ -75,7 +75,10 @@ export const ending = ({ at, user, why }, head) => [head, user && at ? [person(u
 /** 中身を取り寄せられなかったページの、本文の代わり。 */
 export const away = () => h('p', { class: 'band' }, icon('caution'), h('span', null, '本文を取り寄せられませんでした。信じてよいページかも、まだ分かりません。つながると、もう一度取り寄せます。'));
 
-export const typeName = name => site.kinds[name] ?? name;
+export const typeName = name => Object.hasOwn(site.kinds, name) ? site.kinds[name] : name;
+/** 種類の、英語の名前(ファイル・URL・検索に書くもの)と呼び名。種類を選ぶ所と説明する所で使う。何度も並ぶ行では、呼び名だけにして、触れたときに両方を出す。 */
+export const typeBoth = name => Object.hasOwn(site.kinds, name) ? `${name}(${site.kinds[name]})` : name;
+export const type = row => row.type ? h('span', { title: typeBoth(row.type) }, typeName(row.type)) : null;
 export const SURE = { '◎': 'じかに確かめた', '○': '間接の裏付けがある' };
 
 /** 困っていることだけを、短い札で。ふつうのページには何も出ない。 */
@@ -97,12 +100,12 @@ export const topic = folder => folder.split('/').slice(1).join(' / ');
 export const news = row => unseen(row) ? h('span', { class: 'fresh', title: 'まだ見ていない変更があります' }) : null;
 const odd = row => row.state === 'stable' ? null : h('span', { class: 'odd', title: called(row) }, mark(row.state), h('span', { class: 'unseen' }, called(row)));
 
-/** 一覧の 1 行。題名・説明・話題と状態。title と about に、印を付けたものを渡せる。about が false なら、説明を出さない。 */
-export function pageRow(row, { title, params, extra, about = titled(row.description) } = {}) {
+/** 一覧の 1 行。題名・説明・話題と状態。title と about に、印を付けたものを渡せる。about が false なら説明を、kind が false なら種類を出さない。 */
+export function pageRow(row, { title, params, extra, about = titled(row.description), kind = true } = {}) {
   return h('article', { class: `row ${row.state}` },
     h('h3', null, news(row), pageLink(row.path, title, '', params)),
     about && row.description ? h('p', { class: 'about' }, about) : null,
-    h('p', { class: 'facts' }, place(row, false), state(row), row.type ? h('span', null, typeName(row.type)) : null, troubles(row), when(row.updated)),
+    h('p', { class: 'facts' }, place(row, false), state(row), kind ? type(row) : null, troubles(row), when(row.updated)),
     extra);
 }
 

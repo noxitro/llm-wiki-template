@@ -3,7 +3,7 @@
 import { bare, day, drop, fill, h, icon, later, number, say, swap, titled, when } from './dom.js';
 import { unseen } from './mine.js';
 import { kept, remember, write } from './nav.js';
-import { called, dot, empty, failed, joined, ORDER, pageLink, person, plate, sheet, state, SURE, tally, topic, troubles, typeName, walk } from './parts.js';
+import { called, dot, empty, failed, joined, ORDER, pageLink, person, plate, sheet, state, SURE, tally, topic, troubles, typeBoth, typeName, walk } from './parts.js';
 import { facetGuide, facets, markButton, queryBar } from './query.js';
 import { alive, ask, site, term, to, unknown, wiki } from './store.js';
 
@@ -30,7 +30,7 @@ const COLUMNS = {
   state: ['状態', numbers(r => ORDER.indexOf(r.state)), r => state(r), called, states],
   scope: ['scope', texts(r => r.scope), r => r.scope ? plate(r.scope) : '—', r => r.scope, kinds(r => r.scope)],
   folder: ['話題', texts(r => r.folder), r => topic(r.folder) ? h('span', { class: 'whereabouts' }, wiki.many ? null : dot(r.folder), h('a', { href: to(`folder/${r.folder}`) }, topic(r.folder))) : '—', r => topic(r.folder), kinds(r => r.folder)],
-  type: ['種類', texts(r => r.type), r => r.type ? h('a', { href: to(`type/${r.type}`) }, typeName(r.type)) : '—', r => typeName(r.type), kinds(r => r.type)],
+  type: ['種類', texts(r => r.type), r => r.type ? h('a', { href: to(`type/${r.type}`), title: typeBoth(r.type) }, typeName(r.type)) : '—', r => typeName(r.type), kinds(r => r.type)],
   tag: ['タグ', texts(r => r.tag.join(' ')), r => joined(r.tag.map(t => h('a', { class: 'tag', href: to(`tag/${t}`) }, t)), ' '), r => r.tag, kinds(r => r.tag)],
   updated: ['更新', dates(r => r.updated), r => when(r.updated), r => day(r.updated), span(r => r.updated)],
   user: ['書いた人', texts(r => r.user), r => r.user ? person(r.user) : '—', r => r.user, kinds(r => r.user)],
@@ -210,7 +210,7 @@ function grouped(rows, by) {
   const [, compare, , of] = COLUMNS[by];
   const parts = new Map();
   for (const r of rows) {
-    const values = (by === 'folder' ? [r.folder] : by === 'tag' ? r.labels : [of(r)].flat()).filter(Boolean);
+    const values = (by === 'folder' ? [r.folder] : by === 'type' ? [r.type] : by === 'tag' ? r.labels : [of(r)].flat()).filter(Boolean);
     for (const v of values.length ? values : [unknown(r)]) {
       if (!parts.has(v)) parts.set(v, []);
       parts.get(v).push(r);
@@ -218,7 +218,7 @@ function grouped(rows, by) {
   }
   const last = v => !v || v === unknown({ state: 'away' });
   return [...parts].sort((a, b) => last(a[0]) - last(b[0]) || (by === 'state' ? compare(a[1][0], b[1][0]) : collator.compare(a[0], b[0])))
-    .map(([v, inside]) => [v ? by === 'confidence' ? SURE[v] ?? v : v.replaceAll('/', ' / ') : '(なし)', inside]);
+    .map(([v, inside]) => [v ? by === 'confidence' ? SURE[v] ?? v : by === 'type' ? typeBoth(v) : v.replaceAll('/', ' / ') : '(なし)', inside]);
 }
 
 /** 表計算で開ける形。式として動く文字で始まる値は、頭に ' を付けて、ただの文字にする。 */

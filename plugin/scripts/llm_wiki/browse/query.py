@@ -28,7 +28,7 @@ from ..common import NO_WINDOW, WikiError, format_time, parse_time
 STATES = {"draft": "下書き", "stable": "確定", "stale": "要再確認", "unchecked": "未点検", "away": "取り寄せ待ち", "deprecated": "廃止"}
 # 廃止のうち、まとめ先の無いものの呼び名。状態の値は同じなので、`state:廃止` にも当たる
 CLOSED = "使わない"
-# 種類の呼び名。wiki ごとに足した種類は、名前のまま出す
+# 種類の呼び名。画面では、英語の名前と並べて出す所がある(parts.js の typeBoth)。wiki ごとに足した種類は、名前のまま出す
 KINDS = {"Finding": "事実", "Trap": "はまりどころ", "Playbook": "手順", "Decision": "判断"}
 
 MAX_QUERY = 1000
@@ -262,7 +262,7 @@ def _say_field(name: str, inner: Node, value: Node = NOTHING) -> str:
         return f"{FIELDS[name]}が {m[2]}{_SIGNS[m[1] or ''][name in DATES]}"
     if name == "has" and word:
         return FLAGS[_FLAG_OF[fold(word)]] if fold(word) in _FLAG_OF else word
-    if name in ("state", "type") and (called := {fold(k): v for k, v in (STATES if name == "state" else KINDS).items()}.get(fold(word))):
+    if name in ("state", "type") and (called := {fold(k): v if name == "state" else f"{k}({v})" for k, v in (STATES if name == "state" else KINDS).items()}.get(fold(word))):
         return f"{FIELDS[name]}が「{called}」"
     if name in ("to", "from"):
         return f"{_name(inner)}{'へリンクしている' if name == 'to' else 'からリンクされている'}"

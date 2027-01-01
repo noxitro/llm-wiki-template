@@ -12,22 +12,22 @@ import * as card from './card.js';
 import { care } from './care.js';
 import { changes } from './changes.js';
 import { find } from './find.js';
-import { group, tags } from './group.js';
+import { group, tags, types } from './group.js';
 import { bareWiki, home } from './home.js';
 import { list } from './list.js';
 import { map } from './map.js';
 import { sawPage } from './mine.js';
 import { go as visit, kept, remember, strayed } from './nav.js';
 import { page } from './page.js';
-import { empty, failed, plate } from './parts.js';
+import { empty, failed, plate, typeBoth } from './parts.js';
 import { CTRL, chosen, openPrefs, singleKeys } from './prefs.js';
 import { raw } from './proof.js';
 import { openQuick } from './quick.js';
 import { edge, side } from './side.js';
 import { ask, load, Problem, site, to, unread, wiki } from './store.js';
 
-const VIEWS = { '': home, page, raw, search: find, list, map, scope: group, folder: group, type: group, tag: group, person: group, tags, care, changes };
-const WIDE = ['', 'search', 'list', 'map', 'tags', 'care'];  // wiki の全体を見る画面
+const VIEWS = { '': home, page, raw, search: find, list, map, scope: group, folder: group, type: group, tag: group, person: group, types, tags, care, changes };
+const WIDE = ['', 'search', 'list', 'map', 'types', 'tags', 'care'];  // wiki の全体を見る画面
 const LOOK = 3000;   // 変わったかを聞く間隔
 const AGAIN = 5000;  // 止まっているときに、聞き直す間隔
 const narrow = matchMedia('(max-width: 47.5rem)');
@@ -250,7 +250,7 @@ async function again() {
 
 function lost({ verb, name }) {
   const near = name ? name.split('/').at(-1).replaceAll('-', ' ') : '';
-  if (name && ['type', 'tag', 'person'].includes(verb) && unread()) return { title: 'まだ分かりません', body: empty(`「${name}」のページがあるかは、まだ分かりません`, `本文を取り寄せられていないページが ${number(unread())} あります。つながると、もう一度取り寄せます。`) };
+  if (name && ['type', 'tag', 'person'].includes(verb) && unread()) return { title: 'まだ分かりません', body: empty(`「${verb === 'type' ? typeBoth(name) : name}」のページがあるかは、まだ分かりません`, `本文を取り寄せられていないページが ${number(unread())} あります。つながると、もう一度取り寄せます。`) };
   return { title: 'ページが見つかりません', body: empty(name ? `「${name}」は、この wiki にありません` : 'この場所には、何もありません', '名前が変わったか、消されたのかもしれません。', h('p', null, h('a', { href: near ? to('search', { q: near }) : to() }, near ? `「${near}」で探す` : '入口へ')), verb === 'page' && name ? h('p', null, h('a', { href: to('changes', { path: name }) }, 'この場所の変更の記録を見る')) : null) };
 }
 
@@ -405,6 +405,8 @@ function settle() {
 }
 addEventListener('settle', settle);
 
+const ABOVE = { type: ['types', '種類'], tag: ['tags', 'タグ'] };  // カテゴリの、全部を並べた画面
+
 /** 上の帯の、いまの場所。どの段も押せる。 */
 function address({ verb = '', name = '' }, made) {
   const parts = [];
@@ -414,6 +416,7 @@ function address({ verb = '', name = '' }, made) {
     if (last && (wiki.many || last === 1)) parts.push(plate(steps[0]));
     parts.push(...steps.slice(1, last).map((s, i) => h('a', { href: to(`folder/${steps.slice(0, i + 2).join('/')}`) }, s)));
   }
+  if (Object.hasOwn(ABOVE, verb)) parts.push(h('a', { href: to(ABOVE[verb][0]) }, ABOVE[verb][1]));
   if (verb && !(verb === 'scope' || verb === 'folder')) parts.push(h('span', { class: 'now', 'aria-current': 'page' }, bare(made.title)));
   fill(frame.where, parts.length ? h('ol', null, parts.map(p => h('li', null, p))) : null);
 }

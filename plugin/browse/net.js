@@ -3,7 +3,7 @@
 
 import { keep } from './dom.js';
 import { serve, USUAL } from './force.js';
-import { tagged } from './parts.js';
+import { tagged, typeBoth } from './parts.js';
 import { alive, ask, site, wiki } from './store.js';
 
 // CSP で、スクリプトの URL は決まった作り方のものしか使えない。ここでは、この 1 つだけを通す
@@ -14,7 +14,7 @@ export const LINES = { link: ['リンク', 1, true], topic: ['同じ語が多い
 /** まとめ方。[呼び名, 行 → まとまりの名前]。名前の頭が同じもの(scope/話題)は、近くに置かれる。 */
 export const GROUPS = {
   '': ['話題', r => r.path.split('/').slice(0, -1).slice(0, 2).join('/')],
-  type: ['種類', r => site.kinds[r.type] ?? r.type],
+  type: ['種類', r => typeBoth(r.type)],
   state: ['状態', r => site.states[r.state]],
   tag: ['タグ', (r, rank) => r.labels.filter(t => rank.has(t)).toSorted((a, b) => rank.get(b) - rank.get(a))[0]],
   user: ['書いた人', r => r.user],
