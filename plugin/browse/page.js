@@ -237,7 +237,7 @@ function record(found) {
   const pair = (name, value) => value && value.length !== 0 ? [h('dt', null, name), h('dd', null, value)] : null;
   const proof = id => {
     const s = found.sources.find(s => s.id === id);
-    return s?.path && !s.missing && !s.file ? h('a', { href: pageUrl(s.path), data: { path: s.path } }, s.title || id) : s?.title || id;
+    return s?.path && !s.missing && !s.file ? h('a', { href: pageUrl(s.path), data: { path: s.path } }, titled(s.title || id)) : titled(s?.title || id);
   };
   const checks = t.checks.map(c => h('li', null, person(c.user), ` の AI(${c.by || '不明'})、`, dated(c.at), c.counted ? null : h('span', { class: 'soft' }, `。${c.why}`),
     c.evidence.length ? ['。根拠: ', joined(c.evidence.map(proof))] : null));
