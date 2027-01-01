@@ -18,13 +18,13 @@ const outside = (url, text) => h('a', { class: 'outside', link: url }, text, ico
 const CONTENT = () => [
   ['種類', 'type', 'ページの種類。ファイルには、`Trap` のような英語の名前で書きます。', [inside('types', '種類の一覧'), 'に、それぞれの説明があります。']],
   ['題名', 'title', '何についての知見か。'],
-  ['説明', 'description', '結論を 1 文で書いたもの。一覧と検索の結果で、題名の下に出ます。'],
+  ['説明', 'description', '結論を 1 文で書いたもの。検索の結果や、話題・種類・タグごとのページの一覧で、題名の下に出ます。'],
   ['タグ', 'tags', '製品・技術・道具の名前か、いくつもの話題にまたがる性質。'],
   ['探すための語', 'x-llm-wiki-keywords', 'エラーコード・別名・略称など。題名や本文に無い言葉でも、ここにあれば検索で当たります。'],
 ];
 
 const TRUST = rule => [
-  ['状態', 'status', '`draft`・`stable`・`deprecated` のどれか。廃止のほかは、この値をそのまま使わず、確かめた記録と期限から決め直したものを、画面に出します。', rule],
+  ['状態', 'status', '`draft`・`stable`・`deprecated` のどれか。`draft` と `stable` は、この値をそのまま使わず、確かめた記録と期限から決め直したものを、画面に出します。', rule],
   ['確度', 'x-llm-wiki-confidence', `${Object.entries(SURE).map(([sign, what]) => `\`${sign}\` は「${what}」`).join('、')}。`],
   ['確かめ直す期限', 'stale_after', '確定のページは、この日時を過ぎると「要再確認」になります。間違いが見つかったという意味ではありません。'],
   ['期限までの日数', 'x-llm-wiki-valid-days', '変わりやすい題材で、期限をふだんより早めるときだけ書く日数。'],
@@ -33,7 +33,7 @@ const TRUST = rule => [
 
 const RECORDS = [
   ['書いた記録', 'generated', '今の文章を、だれの AI が、いつ書いたか。文章を書き換えると、新しくなります。'],
-  ['確かめた記録', 'verified', '今の文章を、書いた後にもう一度確かめた記録。確かめるたびに 1 つ増え、文章を書き換えると、初めからになります。'],
+  ['確かめた記録', 'verified', '今の文章を、書いた後にもう一度確かめた記録。文章を書き換えると、それまでの記録は数えなくなります。'],
   ['作った日', 'x-llm-wiki-created', 'このページを、最初に書いた日。'],
 ];
 
@@ -44,8 +44,8 @@ const IN_RECORDS = [
   ['作業の印', 'x-llm-wiki-session', '同じ作業で書いたか・確かめたかを見分ける、8 文字の印。'],
   ['ほかにかかわった人', 'x-llm-wiki-with', '書いた記録にだけ付きます。今の文章にかかわった、ほかの人。'],
   ['確かめた版', 'x-llm-wiki-read', '確かめた記録にだけ付きます。どの文章を確かめたかを、その文章が書かれた日時で表します。'],
-  ['確かめたときの根拠', 'x-llm-wiki-evidence', '確かめた記録にだけ付きます。そのときの根拠の場所。'],
-  ['自動の見直しの印', 'x-llm-wiki-auto', '確かめた記録にだけ付きます。人が見ていない見直しで確かめた印です。期限は延びますが、確定に要る人数には数えません。'],
+  ['確かめたときの根拠', 'x-llm-wiki-evidence', '確かめた記録にだけ付きます。そのときに付けた根拠の名前(`id`)。'],
+  ['自動の見直しの印', 'x-llm-wiki-auto', '確かめた記録にだけ付きます。人が見ていない見直しで確かめた印です。確定に要る人数には数えず、確定したページの期限を延ばすことにだけ使います。確定に 2 人以上が要る wiki では、残りの人も確かめ直すまで、期限は延びません。'],
 ];
 
 const SOURCES = [
@@ -90,7 +90,7 @@ export async function help({ signal }) {
     slot,
     head(2, 'content', 'ページの中身'), fields(CONTENT()),
     head(2, 'trust', '信じてよいか'), fields(TRUST(rule)),
-    head(3, 'states', '画面に出る状態'), fields(ORDER.map(name => [[mark(name), site.states[name]], WRITTEN.includes(name) ? name : '', `${MEANS[name]}。`])),
+    head(3, 'states', '画面に出る状態'), fields(ORDER.map(name => [[mark(name), site.states[name]], WRITTEN.includes(name) ? name : '', `${MEANS[name]}。${name === 'deprecated' ? 'まとめた先が無いものは、「使わない」と出ます。' : ''}`])),
     head(2, 'records', '書いた記録と、確かめた記録'), fields(RECORDS),
     head(3, 'in-records', '記録の中の項目'), fields(IN_RECORDS),
     head(2, 'sources', '根拠'), fields(SOURCES),

@@ -247,9 +247,12 @@ class PackageTest(unittest.TestCase):
     def test_every_item_is_in_the_help(self) -> None:
         """ヘルプの画面に、ページと根拠のファイルに書く項目の全部があり、無い項目の説明は残っていない。"""
         text = read(PLUGIN / "browse" / "help.js")
-        told = {key for key in re.findall(r"^  \['[^']+', '([^']+)', ", text, re.MULTILINE)}
-        written = {*pages.PAGE_ORDER, *apply.EVIDENCE_ORDER, *(value for name, value in vars(common).items() if name.startswith("X_"))}
-        self.assertEqual(told, written | {"by", "at"})  # この 2 つは、書いた記録と、確かめた記録の中の項目
+        tables = {name: set(re.findall(r"^  \['[^']+', '([^']+)', ", rows, re.MULTILINE)) for name, rows in re.findall(r"^const ([A-Z_]+) = [^\n]*\[\n(.*?)^\];", text, re.MULTILINE | re.DOTALL)}
+        for name in tables:
+            self.assertRegex(text, rf"fields\({name}\b", "作った表を、画面に出していない")
+        in_page = {*pages.PAGE_ORDER, *(value for name, value in vars(common).items() if name.startswith("X_"))} - set(apply.EVIDENCE_ORDER)
+        self.assertEqual(tables.pop("IN_SOURCES"), set(apply.EVIDENCE_ORDER) - {"type", "title", "generated"})  # この 3 つは、ページと同じ意味
+        self.assertEqual(set().union(*tables.values()), in_page | {*pages.PAGE_ORDER} | {"by", "at"})  # by と at は、書いた記録と、確かめた記録の中の項目
         self.assertIn(f"(OKF)v{Doc.parse(read(PLUGIN / 'page-repo' / 'wiki' / 'index.md')).get('okf_version')} ", text)
         [stated] = re.findall(r"const WRITTEN = \[(.*?)\]", text)
         self.assertEqual(tuple(re.findall(r"'(\w+)'", stated)), common.STATUSES)
