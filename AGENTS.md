@@ -6,7 +6,7 @@
 | --- | --- |
 | `.claude-plugin/marketplace.json` | このリポジトリを marketplace として登録するためのマニフェスト |
 | `plugin/.claude-plugin/plugin.json`・`plugin/plugin.json` | プラグインの名前と版。前が Claude Code、後ろが Copilot(Agent Plugins v1 の書式)のもので、同じ中身にそろえる |
-| `plugin/rules/` | 決まり 8 つ。`schema.md`(ページの形と下書きの渡し方)・`query.md`(探す)・`conditions.md`(書いてよい条件)・`delegate.md`(裏の `wiki-write` への任せ方)・`ingest.md`(書く手順)・`asked.md`(頼まれて書くとき。`guide ingest --asked` にだけ出る)・`review.md`(審査の観点)・`maintain.md`(見直し) |
+| `plugin/rules/` | 決まり 9 つ。`schema.md`(ページの形と下書きの渡し方)・`query.md`(探す)・`conditions.md`(書いてよい条件)・`choose.md`(下書きの前に、新しいページを選んでもらう。書き方が「提案」で、人がいるときにだけ出る)・`delegate.md`(裏の `wiki-write` への任せ方)・`ingest.md`(書く手順)・`asked.md`(頼まれて書くとき。`guide ingest --asked` にだけ出る)・`review.md`(審査の観点)・`maintain.md`(見直し) |
 | `plugin/skills/` | スキル 4 本。`allowed-tools` は 1 行の文字列で書く(一覧で書くと、Copilot がスキルごと外す) |
 | `plugin/com.github.copilot/` | Copilot が読む場所。`agents/` は、裏で書く `wiki-write` と、審査する `wiki-review` のサブエージェント(Claude Code からも、`plugin.json` の `agents` で同じファイルを指す)、`extensions/` は設定の画面を出す canvas と、それを開くコマンド(`/wiki-settings`)。名前と説明は `extension.json` にだけ書く(Copilot は、使うまで `extension.mjs` を動かさず、これを読んで一覧に出す)。`hooks/` はセッションの初めに AI への短い案内を渡すフック |
 | `plugin/mod/`・`plugin/types/` | Claude Code の中に設定の画面を出す pane(`/wiki-settings`)と、会話の初めに AI への短い案内を渡すフックと、その型 |

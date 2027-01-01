@@ -4,7 +4,7 @@ description: 作業の中で確かめた知見を、LLM Wiki に書く・直す�
 allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py" *) Edit(~/.llm-wiki/inbox/**)
 ---
 
-LLM Wiki に書く。機械の点検と別の AI の審査を通れば、そのまま公開される。新しいページを書く前に人が選ぶ設定のときは、`save` が `state: ask` を返す。中身の判断に迷ったら、黙ってやめず、`guide` で出る決まりのとおりに人に聞く。
+LLM Wiki に書く。機械の点検と別の AI の審査を通れば、そのまま公開される。新しいページを人が選ぶ設定のときは、下書きを作る前に聞く(`guide` に、聞き方が出る)。中身の判断に迷ったら、黙ってやめず、`guide` で出る決まりのとおりに人に聞く。
 
 以下の `<wiki>` は `python "${CLAUDE_PLUGIN_ROOT}/scripts/wiki.py"`。このパスが `$` で始まる名前のまま見えているハーネスでは、この SKILL.md のフォルダから 2 つ上の `scripts/wiki.py` を絶対パスで使う。引用符の付け方と順番を変えず、1 回に 1 コマンドだけ動かす(`cd` や `&&` を足すと、許可の確認が出る)。
 
@@ -19,7 +19,7 @@ LLM Wiki に書く。機械の点検と別の AI の審査を通れば、その�
 1. 上から順に、当てはまる所の決まりを読む(続きがあれば全部)。
    - **人に頼まれた** → `<wiki> guide ingest --asked`
    - **自分がサブエージェントである**(`wiki-write` も)、**人が見ていない実行だと分かっている**(`-p`、予定した実行など)、サブエージェントを裏で動かせないハーネスにいる、のどれか → `<wiki> guide ingest`。書くものが無ければ、ここで終わる。
-   - **自分から書く**(ふだん)→ `<wiki> guide delegate`(この会話でもう読んでいれば、省く)。そのとおりに、裏の `wiki-write` サブエージェントに任せて、元の作業に戻る。下の 2 と 3 は、`wiki-write` がする。
+   - **自分から書く**(ふだん)→ `<wiki> guide delegate`(この会話でもう読んでいれば、省く)。そのとおりに(人に選んでもらう設定なら、聞いてから)、裏の `wiki-write` サブエージェントに任せて、元の作業に戻る。下の 2 と 3 は、`wiki-write` がする。
 2. 決まりのとおりに、`search` で同じ話題を探し、迷った所を聞き(頼まれたときは、書くページの案も選んでもらい)、下書きを作って `save` に渡す。
 3. 返ってきた `state` に従って進める。
 

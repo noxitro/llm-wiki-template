@@ -190,6 +190,143 @@ class WriteTest(ProposeCase):
         self.assertNotIn("wiki/common/build/foo.md", self.world.files())
         self.assertFalse([f for f in self.world.files() if "/log-" in f])  # 選ばれなかった分の根拠も出さない
 
+    def test_what_was_chosen_before_the_draft_is_not_asked(self) -> None:
+        """下書きの前に選んでもらったページは、聞かずに審査へ進む。直しても、分けて渡しても、聞き直さない。"""
+        reply = self.assertState(self.a.save(evidence(), page(), args=("--pick", "common/build/foo")), "review")
+        self.assertState(self.a.save(page(description="直した説明。", body=None), draft=reply.id), "review")
+        self.assertState(self.a.save(page(description="もう一度直した説明。", body=None), draft=reply.id, args=("--pick", "common/build/foo")), "review")
+        self.assertState(self.a.approve(self.a.save_again(reply.id)), "published")
+        self.assertIn("wiki/common/build/foo.md", self.world.files())
+        wrong = self.assertState(self.a.save(*TWO, page("common/five", "五つ目の話題", keywords="five", confidence="?"), args=("--pick", "common/two", "common/five")), "errors")
+        self.assertNotIn("新しく書きますか", self.a.save(page("common/five", "五つ目の話題", keywords="five"), draft=wrong.id))
+
+    def test_what_was_not_chosen_before_the_draft_is_still_asked(self) -> None:
+        """選んでもらっていないページが混ざっていれば、黙って書かず、黙って捨てもしない。"""
+        reply = self.assertState(self.a.save(evidence(), page(), *TWO, args=("--pick", "common/two")), "ask")
+        self.assertIn("foo のリンクが止まる — ", reply)
+        self.assertNotIn("影がちらつく — ", reply)
+        again = self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", "common/two", stdin=""), "ask")  # 選んである分だけを挙げ直しても、聞いていない分は残る
+        self.assertIn("foo のリンクが止まる — ", again)
+        for args in (("--pick",), ("--pick", "common/none"), ("--answered",)):
+            self.assertState(self.a.save(evidence(), page(), args=args), "errors")
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}  # 人がいなければ、選んだと言えない
+        alone = self.assertState(self.a.save(evidence(), page(), args=("--pick", "common/build/foo")), "errors")
+        self.assertIn("人が見ていない実行では", alone)
+        self.assertIn("`--later` も付けて", alone)
+        self.assertNotIn("--id", alone)  # まだ番号が無い
+        self.assertState(self.a.save(evidence(), page(), args=("--later",)), "later")
+
+    def test_what_was_never_shown_is_not_dropped(self) -> None:
+        """分けて渡した前の分や、直す前に渡した分は、人に見せていない。選ばれた分だけを挙げても、取り消さない。"""
+        for write, state in (("propose", "ask"), ("auto", "review")):
+            self.setting(write=write)
+            first = self.assertState(self.a.save(evidence(), page(), end="more"), "more")
+            reply = self.assertState(self.a.save(*TWO, draft=first.id, args=("--pick", "common/two")), state)
+            self.assertNotIn("取り消した", reply)
+            self.assertIn("foo のリンクが止まる", reply if write == "propose" else self.a.wiki("packet", reply.id))
+            self.a.wiki("discard", reply.id)
+        self.setting(write="propose")
+        wrong = self.assertState(self.a.save(evidence(), page(), page("common/five", "五つ目の話題", keywords="five", confidence="?")), "errors")
+        reply = self.assertState(self.a.save(page("common/five", "五つ目の話題", keywords="five"), draft=wrong.id, args=("--pick", "common/five")), "ask")
+        self.assertIn("foo のリンクが止まる — ", reply)
+        gone = self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", stdin=""), "review")  # 見せた後なら、選ばれなかった分を取り消す
+        self.assertIn("選ばれなかったので取り消した: common/build/foo", gone)
+
+    def test_only_what_the_reply_named_is_dropped(self) -> None:
+        """似たページがあると言われた分や、残しておいた分を片付けるときに、返事に出ていないページを取り消さない。"""
+        self.setting(write="auto")
+        self.a.write(evidence(), page())
+        for write, state in (("propose", "ask"), ("auto", "review")):
+            with self.subTest(write=write):
+                self.setting(write=write)
+                like = self.assertState(self.a.save(evidence(), page("common/build/foo2"), *TWO), "similar")
+                self.assertNotIn("common/two", like)
+                reply = self.assertState(self.a.save(page("common/build/foo2", different_from="common/build/foo", body=None), draft=like.id, args=("--pick", "common/build/foo2")), state)
+                self.assertNotIn("取り消した", reply)
+                self.assertIn("影がちらつく", reply if write == "propose" else self.a.wiki("packet", reply.id))
+                self.a.wiki("discard", reply.id)
+        self.setting(write="propose")
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+        kept = self.assertState(self.a.save(*TWO, args=("--later",)), "later")
+        self.a.env = {}
+        reply = self.assertState(self.a.save(evidence(), page("common/net/bar", "bar の接続が切れる", keywords="reset"), draft=kept.id, args=("--pick", "common/net/bar")), "ask")
+        self.assertIn("影がちらつく — ", reply)
+
+    def test_nothing_chosen_does_not_drop_the_unseen(self) -> None:
+        """どれも選ばれなかったときも、人に見せていないページは、消さずに断る。"""
+        reply = self.assertState(self.a.save(evidence(), page()), "ask")
+        self.assertState(self.a.save(TWO[0], page("common/two", "影がちらつく", body="**要点**: 影。[^two]", keywords="shadow", confidence="?"), draft=reply.id), "errors")
+        refused = self.assertState(self.a.wiki("save", "--id", reply.id, "--pick", stdin=""), "errors")
+        self.assertIn("まだ見せていない新しいページがあるので、`--pick` では、どれも取り消さない: common/two", refused)
+        self.assertIn("書かないことになった common/build/foo を `remove page` で外し", refused)
+        self.assertIn(reply.id, self.a.wiki("status"))
+
+    def test_a_doubt_nobody_heard_is_kept(self) -> None:
+        """迷った所を人に聞く前に、ほかのページを選んだことにしても、聞いたことにはしない。"""
+        for write in ("propose", "auto"):
+            with self.subTest(write=write):
+                self.setting(write=write)
+                five = ("common/five", "五つ目の話題")
+                wrong = self.assertState(self.a.save(evidence(), page(), page(*five, keywords="five", confidence="?"), args=("--later", "範囲は foo だけか")), "errors")
+                reply = self.assertState(self.a.save(page(*five, keywords="five"), draft=wrong.id, args=("--pick", "common/five")), "ask")
+                self.assertIn("範囲は foo だけか", reply)
+                how = ("--pick", "common/build/foo") if write == "propose" else ("--answered",)  # 聞いた後は、答えで進む
+                self.assertState(self.a.wiki("save", "--id", reply.id, *how, stdin=""), "review")
+                self.a.wiki("discard", reply.id)
+
+    def test_a_doubt_added_after_the_question_is_kept(self) -> None:
+        """一度聞いた後で書き足した、別の迷った所は、前の質問の答えでは消えない。"""
+        reply = self.assertState(self.a.save(evidence(), page()), "ask")
+        five = ("common/five", "五つ目の話題")
+        self.assertState(self.a.save(page(*five, keywords="five", confidence="?"), draft=reply.id, args=("--later", "置き場所")), "errors")
+        again = self.assertState(self.a.save(page(*five, keywords="five"), draft=reply.id, args=("--pick", "common/build/foo", "common/five")), "ask")
+        self.assertIn("置き場所", again)
+
+    def test_an_answer_is_used_only_once(self) -> None:
+        """答えをもらった後で、同じ文の迷った所が付いても、聞いたことにはしない。"""
+        doubt = "置き場所は common か"
+        five = ("common/five", "五つ目の話題")
+        for how in (("--pick", "common/build/foo"), ("--pick", "common/build/foo", "--answered")):
+            with self.subTest(how=how):
+                kept = self.assertState(self.a.save(evidence(), page(), args=("--later", doubt)), "later")
+                self.assertIn(doubt, self.assertState(self.a.wiki("save", "--id", kept.id, stdin=""), "ask"))
+                self.assertState(self.a.wiki("save", "--id", kept.id, *how, stdin=""), "review")
+                self.assertState(self.a.save(page(*five, keywords="five", confidence="?"), draft=kept.id, args=("--later", doubt)), "errors")
+                self.assertIn(doubt, self.assertState(self.a.save(page(*five, keywords="five"), draft=kept.id, args=("--pick", "common/five")), "ask"))
+                self.a.wiki("discard", kept.id)
+
+    def test_an_answer_for_what_was_kept_goes_on_at_once(self) -> None:
+        """残しておいた分の、書くかと迷った所の答えを、一緒に渡せば、聞き直さずに進む。"""
+        kept = self.assertState(self.a.save(evidence(), page(), args=("--later", "範囲")), "later")
+        self.assertState(self.a.wiki("save", "--id", kept.id, "--pick", "common/build/foo", "--answered", stdin=""), "review")
+
+    def test_a_removed_page_is_asked_again(self) -> None:
+        """選ばれたページを外した後、同じパスに別の中身を書いたら、もう一度選んでもらう。"""
+        first = self.assertState(self.a.save(evidence(), page(), *TWO, args=("--pick", "common/build/foo", "common/two")), "review")
+        self.assertState(self.a.save(f"===== {MARK} remove page common/two", f"===== {MARK} remove evidence two", draft=first.id), "review")
+        again = self.assertState(self.a.save(TWO[0], page("common/two", "影の色が変わる", body="**要点**: 色。[^two]", keywords="color"), draft=first.id), "ask")
+        self.assertIn("影の色が変わる", again)
+        self.assertNotIn("foo のリンク", again)
+
+    def test_an_unreadable_first_draft_keeps_the_answer(self) -> None:
+        """初めての下書きを読めなかったときも、選んでもらったことを、付け直すように言う。"""
+        self.assertIn("`--pick common/build/foo` も、もう一度付ける", self.assertState(self.a.save("===== nothing here", args=("--pick", "common/build/foo")), "errors"))
+
+    def test_when_the_guide_says_to_ask_first(self) -> None:
+        """聞き方が出るのは、書き方が「提案」で、人がいて、頼まれていないときだけ。"""
+        head = "# 先に選んでもらう"
+        for name in ("delegate", "ingest"):
+            self.assertIn(head, self.a.guide(name))
+            self.assertNotIn(head, self.a.guide(name, "--asked"))
+        self.assertNotIn(head, self.a.guide("maintain"))
+        self.setting(write="auto")
+        self.assertNotIn(head, self.a.guide("delegate"))
+        self.setting(write="propose")
+        self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
+        alone = self.a.guide("ingest")
+        self.assertNotIn(head, alone)
+        self.assertIn("- 書き方: 提案。人が見ていないので", alone)
+
     def test_the_question_says_where_to_read(self) -> None:
         """題名と説明を質問の画面の中に書かせ、会話の文章を読むのかと、人を迷わせない。"""
         one = self.assertState(self.a.save(evidence(), page()), "ask")
