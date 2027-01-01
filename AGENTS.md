@@ -38,6 +38,10 @@
 - AI への案内のファイルを、PC やプロジェクトに置かない。渡すのは、セッションの初めのフックだけにする。フックは、失敗しても何も言わずに終わり、毎回同じ文を返す(時刻などを入れると、キャッシュが効かなくなる)。
 - `open.pyw` は、古い版が PC に残ったまま動く。変えたら `OPENER` の番号を上げる。
 - `plugin/` を変えたら、2 つの `plugin.json` の `version` を `main` より上げる(上げないと、入れてある人に届かず、PR の検査も通らない)。先に別の PR が入ったら、`main` を取り込んで、もう一度上げる。
+- `plugin/` の変更が `main` に入ったら、原則として、作業した PC に入っている llm-wiki も、聞かずに新しくする。入っているものだけでよい。終わったら、それぞれの版を確かめて報告する。
+  - Claude Code: `claude plugin marketplace update llm-wiki` の後に、`claude plugin update llm-wiki@llm-wiki`
+  - GitHub Copilot CLI: `copilot plugin update llm-wiki@llm-wiki`
+  - claude.ai のアカウントに足した分: Claude のデスクトップアプリが、定期の同期で取り込む。コマンドは要らないので、届いたことだけを確かめる
 - テスト: `python tests/run.py`(同時に動かす。語を渡すと、名前に含むものだけ)。マニフェストの検査: `claude plugin validate .` と `claude plugin validate plugin`。pane のテスト: `claude plugin test plugin`
 - `main` にマージする条件にするテストは、`test.yml` の `passed` 1 つだけ(GitHub の設定で必須にする)。ジョブを足したら、`passed` の `needs` と判定にも足す。`passed` の名前は変えず、`test.yml` に `paths` の絞り込みを付けない(検査が始まらず、マージできないまま待ち続ける)。
 - 機能を変えたら README.md(日本語)を同じ変更で直す。
