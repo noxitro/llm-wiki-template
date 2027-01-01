@@ -487,7 +487,7 @@ def status(session: Session) -> str:
 
 
 CONFIRMED = {"other": "書いた人とは別の人の AI が、確かめた記録を付けたとき", "self": "書いたときとは別の作業で、確かめた記録を付けたとき(書いた本人でもよい)"}
-GUIDES = {"query": ("query",), "delegate": ("delegate", "conditions"), "ingest": ("conditions", "ingest", "schema"), "review": ("review",), "maintain": ("maintain", "conditions", "ingest", "schema")}
+GUIDES = {"query": ("query",), "delegate": ("conditions", "delegate"), "ingest": ("conditions", "ingest", "schema"), "review": ("review",), "maintain": ("maintain", "conditions", "ingest", "schema")}
 
 
 WRITES = {"auto": "自動。書いてよいかは聞かない。中身に迷った所だけを、下書きの前に聞く", "ask": "頼まれたときだけ書く",
@@ -496,6 +496,8 @@ NOBODY_CHOOSES = "提案。人が見ていないので、新しいページも�
 ASKED = "人に頼まれた。「頼まれて書くとき」から始める"
 MYSELF = "裏には任せずに、下のとおりに自分で書く(人が見ていない実行か、人に頼まれた作業なので、任せても早くならない)。"
 
+ASK_FIRST = "下の節を、上から順に行う: 書くものを条件で選ぶ → 新しいページの候補を、人に選んでもらう → 選ばれた分と、今あるページの直しを、`wiki-write` に任せる。**新しいページは、人の答えをもらうまで、`wiki-write` に渡さない。**"
+
 
 def guide(session: Session, name: str, asked: bool = False) -> str:
     """決まりの本文と、その時点の種類・タグ・scope・上限。"""
@@ -503,9 +505,9 @@ def guide(session: Session, name: str, asked: bool = False) -> str:
     name = "ingest" if myself else name
     choosing = session.write == "propose" and name in ("delegate", "ingest") and not asked and not unattended()
     names = [*(["asked"] if name == "ingest" and asked else []), *GUIDES[name]]
-    if choosing:  # 条件で選んだ後、書く手順の前に読む
+    if choosing:  # 行う順に並べる。後ろに置くと、先に書いてある手順だけを行って、聞かずに進む AI がいる
         names.insert(names.index("conditions") + 1, "choose")
-    text = "\n\n".join([*([MYSELF] if myself else []), *((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in names)])
+    text = "\n\n".join([*([MYSELF] if myself else [ASK_FIRST] if choosing and name == "delegate" else []), *((RULES_DIR / f"{n}.md").read_text(encoding="utf-8").strip() for n in names)])
     if name == "query":  # 方針は、書くときのもの
         return with_heading(session, text)
     if name != "review":

@@ -319,8 +319,13 @@ class WriteTest(ProposeCase):
             self.assertIn(head, self.a.guide(name))
             self.assertNotIn(head, self.a.guide(name, "--asked"))
         self.assertNotIn(head, self.a.guide("maintain"))
+        given = self.a.guide("delegate")  # 行う順に並べる。後ろに置くと、聞く前に任せてしまう
+        self.assertLess(given.index("# 書いてよい条件"), given.index(head))
+        self.assertLess(given.index(head), given.index("# 裏の `wiki-write` に任せる"))
+        self.assertLess(given.index("人の答えをもらうまで、`wiki-write` に渡さない"), given.index("# 書いてよい条件"))
         self.setting(write="auto")
         self.assertNotIn(head, self.a.guide("delegate"))
+        self.assertNotIn("人の答えをもらうまで", self.a.guide("delegate"))
         self.setting(write="propose")
         self.a.env = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
         alone = self.a.guide("ingest")
