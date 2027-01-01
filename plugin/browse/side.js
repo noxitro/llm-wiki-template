@@ -6,7 +6,7 @@ import { go } from './nav.js';
 import { dot, leaf, mark, needsCare, tally, typeBoth } from './parts.js';
 import { alive, guess, site, to, unknown, wiki } from './store.js';
 
-const PLACES = [['', 'home', '入口'], ['map', 'map', 'グラフ'], ['list', 'list', '一覧'], ['types', 'kind', '種類'], ['tags', 'tag', 'タグ'], ['care', 'care', '見直し'], ['changes', 'changes', '変更の記録']];
+const PLACES = [['', 'home', '入口'], ['map', 'map', 'グラフ'], ['list', 'list', '一覧'], ['types', 'kind', '種類'], ['tags', 'tag', 'タグ'], ['care', 'care', '見直し'], ['changes', 'changes', '変更の記録'], ['help', 'help', 'ヘルプ']];
 const collator = new Intl.Collator('ja', { numeric: true });
 
 // 木の切り口。値は、行 → 入る枝(いくつでも)

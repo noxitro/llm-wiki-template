@@ -214,7 +214,7 @@ function folding(nodes) {
 }
 
 /** 目次。右の柱が無いときは、本文の前にたたんで置く。 */
-function contents(found, slot, signal) {
+export function contents(found, slot, signal) {
   const heads = found.outline.filter(o => o.n <= 4);
   if (heads.length < 2) return null;
   const links = heads.map(o => h('a', { href: `#${headingId(o.id)}` }, o.x));
@@ -250,7 +250,8 @@ function record(found) {
     pair('探すための語', found.keyword.length ? joined(found.keyword.map(k => h('a', { href: to('search', { q: term('keyword', k) }) }, k))) : null),
     pair('長さ', `${number(found.size)} 文字`),
     found.moved.length ? pair('ここへ移ってきたページ', joined(found.moved.map(p => pageLink(p, p)))) : null,
-    Object.entries(found.props).filter(([key]) => !KNOWN.has(key) && !key.startsWith('x-llm-wiki-')).map(([key, value]) => pair(key, h('code', null, typeof value === 'string' ? value : JSON.stringify(value))))));
+    Object.entries(found.props).filter(([key]) => !KNOWN.has(key) && !key.startsWith('x-llm-wiki-')).map(([key, value]) => pair(key, h('code', null, typeof value === 'string' ? value : JSON.stringify(value))))),
+    h('p', null, h('a', { href: to('help') }, '項目の意味(ヘルプ)')));
 }
 
 // ---------------------------------------------------------------------------

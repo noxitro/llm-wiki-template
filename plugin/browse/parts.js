@@ -55,7 +55,7 @@ const MARKS = {
 export const mark = state => svg('svg', { viewBox: '0 0 16 16', class: `mark ${state}`, 'aria-hidden': 'true' }, ...(MARKS[state] ?? MARKS.unchecked)());
 
 /** 状態がどういう意味か。初めての人にも通じる 1 文。 */
-const MEANS = {
+export const MEANS = {
   stable: '書いた後に、もう一度確かめた記録があります。前提にしてよいページですが、あなたの環境で確かめたとは限りません',
   draft: '書いた後に、もう一度確かめた記録がまだありません。手がかりに使うページです',
   stale: '確かめてから時間がたちました。手がかりに使うページです',

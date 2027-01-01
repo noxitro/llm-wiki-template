@@ -13,7 +13,7 @@ from unittest import mock
 from helpers import PLUGIN, ROOT
 import wiki
 import wiki_admin
-from llm_wiki import check, common, draft, report, save, setup
+from llm_wiki import apply, check, common, draft, pages, report, save, setup
 from llm_wiki.common import load_config
 from llm_wiki.draft import parse
 from llm_wiki.frontmatter import Doc
@@ -243,6 +243,16 @@ class PackageTest(unittest.TestCase):
         for name, value in vars(common).items():
             if name.startswith("X_"):
                 self.assertIn(f"`{value}`", read(ROOT / "README.md"))
+
+    def test_every_item_is_in_the_help(self) -> None:
+        """ヘルプの画面に、ページと根拠のファイルに書く項目の全部があり、無い項目の説明は残っていない。"""
+        text = read(PLUGIN / "browse" / "help.js")
+        told = {key for key in re.findall(r"^  \['[^']+', '([^']+)', ", text, re.MULTILINE)}
+        written = {*pages.PAGE_ORDER, *apply.EVIDENCE_ORDER, *(value for name, value in vars(common).items() if name.startswith("X_"))}
+        self.assertEqual(told, written | {"by", "at"})  # この 2 つは、書いた記録と、確かめた記録の中の項目
+        self.assertIn(f"(OKF)v{Doc.parse(read(PLUGIN / 'page-repo' / 'wiki' / 'index.md')).get('okf_version')} ", text)
+        [stated] = re.findall(r"const WRITTEN = \[(.*?)\]", text)
+        self.assertEqual(tuple(re.findall(r"'(\w+)'", stated)), common.STATUSES)
 
     def test_links_in_our_documents(self) -> None:
         for path in (ROOT / "README.md", ROOT / "AGENTS.md"):
