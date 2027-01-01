@@ -364,7 +364,7 @@ h1 .plate { padding: 0; background: none; font-size: inherit; line-height: inher
 .tabs { display: flex; gap: 1.5rem; margin-block: .5rem 1.5rem; border-block-end: 1px solid var(--line); font-size: .9375rem; }
 .tabs :is(a, button) { min-block-size: 0; padding: .45rem 0; margin-block-end: -1px; border: 0 solid transparent; border-block-end-width: 2px; border-radius: 0; background: none; color: var(--soft); text-decoration: none; }
 .tabs :is(a, button):hover { background: none; color: var(--ink); border-color: var(--frame); }
-.tabs :is([aria-current="page"], [aria-selected="true"]) { color: var(--ink); font-weight: 600; border-color: var(--link); }
+.tabs :is(a, button):is([aria-current="page"], [aria-selected="true"]) { color: var(--ink); font-weight: 600; border-color: var(--link); }
 .lead { font-size: 1.0625rem; line-height: 1.85; margin-block-end: 1.25rem; max-inline-size: 42em; }
 .lit-words { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; margin-block-end: 1rem; font-size: .9375rem; }
 
@@ -845,7 +845,7 @@ ins { background: light-dark(#cfeedd, #14472f); }
   .quick li[aria-selected="true"], .side li > a[aria-current="page"], .facet button[aria-pressed="true"], .views a[aria-current="page"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .plate::before, .dot, .board, .spread-bar, .inks, .line-key { forced-color-adjust: none; }
   .tabs :is(a, button):not([aria-current], [aria-selected="true"]) { border-color: Canvas; }
-  .tabs :is([aria-current="page"], [aria-selected="true"]) { border-color: Highlight; }
+  .tabs :is(a, button):is([aria-current="page"], [aria-selected="true"]) { border-color: Highlight; }
   .edge:focus-visible { outline: 2px solid Highlight; }
 }
 @media print {

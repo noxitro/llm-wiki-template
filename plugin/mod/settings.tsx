@@ -309,6 +309,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text>{now.names[one.wiki] ?? one.wiki}</Text>
         {one.problem !== '' && <Text color="warning">{one.unread ? one.problem : `最新を取り込めないので、手元の分で見せています(${one.problem})。`}</Text>}
+        {one.waiting && <Text color="warning">最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。</Text>}
       </Box>
     )
     /** 管理者のタブの、1 つの wiki。変えると、この wiki を使う全員に効く。 */
@@ -329,14 +330,13 @@ export const register: Register = on => {
           <Text color="warning">リポジトリの main の履歴が、書き直されています。取り込まずに止めてあり、読めるのは、この PC にある前の分だけです。書くのも止めてあります。何が無くなるかを見て、新しい履歴に合わせるかを決めるのは、ブラウザで開いた設定の画面で行います。</Text>
           <Box><Button key={`history ${one.wiki}`} onPress={() => wide($)}>ブラウザで確かめる</Button></Box>
         </Box>}
-        {one.waiting && <Text color="warning">最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。</Text>}
         {one.unread ? null : one.started ? <Text dimColor>{`scope: ${one.scopes.join('、')}`}</Text> : one.rewritten ? null : <Box flexDirection="column">
           <Text>このリポジトリは、まだ空です。確定の条件を選んで、最初の中身を入れると、書き始められます。</Text>
           {Pick(`init by ${one.wiki}`, CONFIRM, [...(words[`init ${one.wiki}`] ? [] : [{ value: '-', label: '選んでください' }]), ...named(now.choices.confirm_by)], words[`init ${one.wiki}`] || '-', by => type({ [`init ${one.wiki}`]: by === '-' ? '' : by }))}
           <Text dimColor>{hint(words[`init ${one.wiki}`] ?? '')}</Text>
           <Box><Button key={`init ${one.wiki}`} onPress={() => alter($, '入れています…', '最初の中身を入れました。', { do: 'init', wiki: one.wiki, confirm_by: words[`init ${one.wiki}`] ?? '' })}>最初の中身を入れる</Button></Box>
         </Box>}
-        {one.started && one.rules && <Text dimColor>{`確定の条件: ${now.choices.confirm_by.find(([v]) => v === one.rules?.confirm_by)?.[1] ?? ''}、${one.rules.min_verifications} 人(変えるのは「管理者」)`}</Text>}
+        {one.started && one.rules && <Text dimColor>{`確定の条件: ${now.choices.confirm_by.find(([v]) => v === one.rules?.confirm_by)?.[1] ?? ''}、${one.rules.min_verifications} 人${one.rewritten ? '' : '(変えるのは「管理者」)'}`}</Text>}
       </Box>
     )
     const mine = found.find(one => one.wiki === plan?.wiki)

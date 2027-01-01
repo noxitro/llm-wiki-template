@@ -56,6 +56,7 @@ async function enter() {
 async function run(name, act, next = '') {
   if (busy) return false;
   busy = name;
+  const from = tab;
   delete failed[name];
   draw();
   try {
@@ -67,7 +68,9 @@ async function run(name, act, next = '') {
   } finally {
     busy = '';
     draw();
-    if (failed[name]) document.getElementById(idOf('failed', name))?.focus();
+    const shown = document.getElementById(idOf('failed', name));
+    if (shown) shown.focus();
+    else if (failed[name] && tab !== from) say(`「${TABS.find(([key]) => key === from)[1]}」タブでした操作が、できませんでした。理由は、そのタブに出ています。`);  // 待つ間にタブを移った
     else if (next && (document.activeElement === document.body || document.activeElement === main.querySelector('h1'))) main.querySelector(next)?.focus();
   }
 }
@@ -151,8 +154,8 @@ async function look(url) {
   draw();
 }
 
-/** wiki を変える操作。返事に、変わった後の様子が入っている。 */
-const act = (name, url, asked, text) => run(name, async () => {
+/** wiki を変える操作。返事に、変わった後の様子が入っている。できて、押したボタンが無くなったら、next(渡さなければ、その wiki の名前)へ移る。 */
+const act = (name, url, asked, text, next = `place ${url}`) => run(name, async () => {
   let state;
   try {
     state = await ask({ ...asked, wiki: url, yes: true });
@@ -162,7 +165,7 @@ const act = (name, url, asked, text) => run(name, async () => {
   }
   about.set(url, { state });
   say([text, ...state.told.map(line => `${line}。`)].join(''));
-});
+}, `[data-same="${CSS.escape(next)}"]`);
 
 const urlForm = first => form(register,
   field('wiki', 'ページのリポジトリの URL', first ? 'wiki のページを入れるリポジトリです。これから、作業で得た記録(コマンドの出力など)を、ここへ送るようになります。' : 'ここへも、作業で得た記録を送るようになります。', { inputmode: 'url', placeholder: 'https://github.com/<持ち主>/<名前>', required: true }),
@@ -212,11 +215,12 @@ function rewrittenForm(url, { mark, empty, lost, gone, gone_count, changed, chan
 function top(url, i) {
   const { state, failed: why } = about.get(url) ?? {};
   return [
-    h('p', { class: 'place' }, label(url), now.wikis.length > 1 && !i ? h('span', { class: 'soft' }, 'いつもの wiki') : null),
+    h('p', { class: 'place', tabindex: '-1', id: idOf('place', url), data: { same: `place ${url}` } }, label(url), now.wikis.length > 1 && !i ? h('span', { class: 'soft' }, 'いつもの wiki') : null),
     !state && !why ? h('p', { class: 'soft' }, '様子を確かめています…') : null,
     why ? h('p', { class: 'band' }, icon('caution'), h('span', { class: 'says' }, titled(why))) : null,
     state?.problem ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, `最新を取り込めないので、手元の分で見せています(${state.problem})。`)) : null,
     why || state?.problem ? h('p', null, h('button', { type: 'button', class: 'small', data: { same: `again ${url}` }, on: { click: () => { about.set(url, {}); draw(); look(url); } } }, 'もう一度確かめる')) : null,
+    state?.waiting ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, '最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。続くときは、このリポジトリに書き込む権限があるかを確かめてください。')) : null,
   ];
 }
 
@@ -232,9 +236,8 @@ function oneWiki(url, i) {
         picker(init, CONFIRM, [...(typed[init] ? [] : [['', '選んでください']]), ...now.choices.confirm_by], typed[init] ?? '', value => { typed[init] = value; }, confirmHint(typed[init]) ?? '書いたばかりのページは「下書き」です。どうなったら「確定」にするかを決めます(後から変えられます)。'),
         button(init, '最初の中身を入れる', '入れています…'))] : null,
     trouble(init), failed[init] && state?.rules ? h('p', null, h('button', { type: 'button', class: 'small', on: { click: () => show('admin') } }, '「管理者」タブで条件を選ぶ')) : null,
-    state?.waiting ? h('p', { class: 'band quiet' }, icon('caution'), h('span', { class: 'says' }, '最初の中身か scope を、まだ公開できていません。この PC に残してあり、次に wiki を使うときに、もう一度出します。続くときは、このリポジトリに書き込む権限があるかを確かめてください。')) : null,
     state?.started ? h('p', { class: 'soft' }, `scope: ${state.scopes.join('、')}`) : null,
-    state?.started && state.rules ? h('p', { class: 'soft' }, `確定の条件: ${now.choices.confirm_by.find(([v]) => v === state.rules.confirm_by)?.[1]}、${state.rules.min_verifications} 人(変えるのは「管理者」タブ)`) : null,
+    state?.started && state.rules ? h('p', { class: 'soft' }, `確定の条件: ${now.choices.confirm_by.find(([v]) => v === state.rules.confirm_by)?.[1]}、${state.rules.min_verifications} 人${state.rewritten ? '' : '(変えるのは「管理者」タブ)'}`) : null,
     leaveForm(url), ['remove', 'leave', 'erase'].map(name => trouble(`${name} ${url}`)));
 }
 
@@ -279,7 +282,7 @@ function confirmForm(url, rules) {
   const missed = failed[`init ${url}`] && !rules.marks[CONFIG];  // 最初の中身だけが入って、条件を書けていない。今の値と同じものを選んでも、書けるようにする
   const changed = missed || mine.confirm_by !== rules.confirm_by || mine.min_verifications !== rules.min_verifications;
   const counts = [...new Set([1, 2, 3, rules.min_verifications])].sort((a, b) => a - b);
-  return form(() => !busy && act(name, url, { do: 'confirm', confirm_by: mine.confirm_by, min_verifications: mine.min_verifications, mark: mine.mark ?? '' }, '確定の条件を変えました。この wiki を使う全員に効きます。').then(done => {  // ほかの操作の間は、送らず、選んだものも捨てない
+  return form(() => !busy && act(name, url, { do: 'confirm', confirm_by: mine.confirm_by, min_verifications: mine.min_verifications, mark: mine.mark ?? '' }, '確定の条件を変えました。この wiki を使う全員に効きます。', `in-${name}`).then(done => {  // ほかの操作の間は、送らず、選んだものも捨てない
     if (done) delete failed[`init ${url}`];  // 最初の中身を入れたときに書けなかった知らせは、もう古い
     delete drafts[name];  // できなかったときも、今の条件を出し直す
     draw();
@@ -415,6 +418,7 @@ const TABS = [['mine', '自分の設定'], ['admin', '管理者']];
 const show = name => { tab = name; draw(); document.getElementById(`tab-${name}`).focus(); };
 /** 左右のキーと Home・End で移る。Tab キーで止まるのは、開いているタブだけ。 */
 const turn = event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;  // Alt+← は、ブラウザの「戻る」
   const at = TABS.findIndex(([name]) => name === tab);
   const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: -1 }[event.key];
   if (to === undefined) return;
@@ -474,7 +478,9 @@ function draw() {
   document.title = now.ready ? 'LLM Wiki の設定' : 'LLM Wiki を使い始める';
   const inside = main.contains(at);
   swap(main, now.ready ? usual() : begin());
-  if (inside && document.activeElement === document.body) main.querySelector('h1').focus({ preventScroll: true });  // 押したものが無くなった
+  for (const next of [document.getElementById(at?.id), main.querySelector('h1')]) {  // できなかった知らせや wiki の名前を選んでいれば、そのまま。押したものが無くなったら、先頭へ
+    if (inside && document.activeElement === document.body) next?.focus({ preventScroll: true });
+  }
   const again = document.activeElement;
   if (from != null && again !== at && again?.id === at.id) again.setSelectionRange(from, to);
 }
