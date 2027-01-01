@@ -134,6 +134,23 @@ test('全員に効く設定は、管理者のタブにだけ出る', async ($, o
   }
 })
 
+test('まだ公開できていない知らせは、どちらのタブにも出る。履歴が書き直されている間は、管理者のタブへ案内しない', async ($, on) => {
+  const answers: Record<string, unknown> = { look: { ...NOW, wikis: [URL] }, wiki: { ...STATE, waiting: true }, project: HERE }
+  python(on, [], '', answers)
+  await $.command.run({ command: 'wiki-settings', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'check' })
+  const seen = async (text: RegExp) => Boolean(await ui.find({ type: 'Text', text }))
+  expect([await seen(/まだ公開できていません/), await seen(/変えるのは「管理者」/)]).toEqual([true, true])
+  await ui.press({ key: 'tab admin' })
+  expect(await seen(/まだ公開できていません/)).toBe(true)
+  await ui.press({ key: 'tab mine' })
+  answers.wiki = { ...STATE, rewritten: { mark: 'n1', empty: false, lost: 3, gone: [], gone_count: 0, changed: [], changed_count: 0, waiting: 0 } }
+  await ui.press({ key: 'check' })
+  expect([await seen(/確定の条件: /), await seen(/変えるのは「管理者」/)]).toEqual([true, false])
+  await ui.unmount()
+})
+
 test('確定の条件は、選んだだけでは書かず、ボタンで書く', async ($, on) => {
   const after = { ...STATE, rules: { ...STATE.rules, confirm_by: 'self', marks: { 'wiki.config.json': 'c2' } } }
   const ran = python(on, [], '', { look: { ...NOW, wikis: [URL] }, wiki: STATE, project: HERE, confirm: after })
