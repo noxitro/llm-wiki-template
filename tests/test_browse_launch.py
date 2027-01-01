@@ -119,8 +119,11 @@ class ProcessTest(_Home):
         first = process.ensure()
         with mock.patch.object(process, "_ping", return_value=process.Pong(1, True)):
             self.assertEqual(process.ensure(), first)
-            with swapped(HTTPS_PROXY="http://127.0.0.1:1"):
-                self.assertNotEqual(process.ensure()["pid"], first["pid"])
+            for name, value in (("HTTPS_PROXY", "http://127.0.0.1:1"), ("COPILOT_TRAMPOLINE_PORT", "1")):
+                with self.subTest(name), swapped(**{name: value}):
+                    second = process.ensure()
+                    self.assertNotEqual(second["pid"], first["pid"])
+                    first = second
 
     def test_removed_state_comes_back(self) -> None:
         """動いている間に ~/.llm-wiki を消されても、使えなくも、止められなくもならない。"""

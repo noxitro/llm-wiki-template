@@ -20,7 +20,7 @@ from .apply import TEXT_OPS, Applier, Outcome, load, maintains, replies, text_ma
 from .check import BAD_LIMIT, BAD_REFERENCE, BAD_SOURCE, BAD_STATUS, ERROR, IN_FUTURE, Finding, check_evidence, check_page, check_text, errors
 from .common import CLOCK_SKEW, HOME_PAGE, X_QUESTION, WikiError, format_time, is_evidence, one_line, parse_time, read_json, remove_file, short, visible, write_json
 from .frontmatter import Doc, text_of
-from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page
+from .repo import REWRITTEN, Busy, Repo, Tree, Unreadable, file_lock, is_page, reason
 
 # 出せなかった後、次に自動で試すまでの秒数
 RETRY_SECONDS = 120
@@ -907,7 +907,7 @@ def refresh(repo: Repo, config: dict, now: datetime, send: bool, latest: bool = 
             else:
                 problem = catch_up(repo, config, now)  # 取り込めたときも、出すのを休んでいる間なら、その残りは変えない
             if problem and problem != REWRITTEN:  # 書き直されていることは、答えの先頭に、いつも出る(report.with_heading)
-                notes.append(f"最新を取り込めないので、手元にある分で答える: {problem.splitlines()[-1]}")
+                notes.append(f"最新を取り込めないので、手元にある分で答える: {reason(problem)}")
     except Busy:
         notes += ["この PC で、ほかの AI が書いているので、最新を取り込まずに、手元にある分を読んだ"] if latest else []
     return notes

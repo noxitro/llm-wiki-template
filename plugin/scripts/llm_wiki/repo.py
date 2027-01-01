@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import IO, Iterable, Iterator, NamedTuple
 from urllib.parse import SplitResult, urlsplit
 
-from .common import BUNDLE, NO_WINDOW, NOT_READ, PRIVATE, RAW, RESERVED, SLUG_RE, WikiError, home, patiently, read_json, some_of, write_json
+from .common import BUNDLE, NO_WINDOW, NOT_READ, PRIVATE, RAW, RESERVED, SLUG_RE, WikiError, home, one_line, patiently, read_json, some_of, write_json
 
 # Windows は、名前だけで呼んだプログラムを作業フォルダからも探す。よそのリポジトリに置かれた git.exe を動かさない
 os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
@@ -72,6 +72,10 @@ _WINDOW_RE = re.compile(r"(?:^|[\\/])git-(?:gui--)?askpass(?:\.exe)?$", re.IGNOR
 _BROKEN_RE = re.compile("cannot read existing object|unable to stream")
 # 書く権限が無いか、ログインしていないと、はっきり分かる返事
 _DENIED_RE = re.compile(r"Permission to \S+ denied|Permission denied \(|marked as read only|[Ww]rite access to \S+ not granted|repository was archived|returned error: 40[13]\b|Authentication failed|could not read (?:Username|Password)")
+# 資格情報をだれからも受け取れなかったときの返事
+_NO_LOGIN_RE = re.compile("could not read (?:Username|Password)")
+# GIT_CONFIG_PARAMETERS に並んだ設定の 1 つ('名前=値' か '名前'='値')
+_GIVEN_RE = re.compile(r"(?:'[^']*'|\\.|=)+")
 
 
 class GitError(WikiError):
@@ -113,13 +117,45 @@ def run_git(args: Iterable[str], cwd: Path | None = None, data: bytes | None = N
     if _WINDOW_RE.search(full.get("SSH_ASKPASS", "")):
         full["SSH_ASKPASS"] = ""
     full.update(env or {})
+    done = _run(args, cwd, data, full, timeout)
+    if done.code and _NO_LOGIN_RE.search(done.error()) and (own := _own_login(full)):
+        app, done = done, _run(args, cwd, data, own, timeout)
+        if done.code and _NO_LOGIN_RE.search(done.error()):  # どちらからも受け取れなかった。アプリの側が言った理由も、最後の行の前に残す
+            said, lines = [ln for ln in app.stderr.splitlines() if not ln.startswith(b"fatal:")], done.stderr.splitlines()
+            done = done._replace(stderr=b"\n".join([*lines[:-1], *said[-1:], *lines[-1:]]))
+    if check and done.code:
+        raise GitError(args, done.code, done.error())
+    return done
+
+
+def _own_login(env: dict[str, str]) -> dict[str, str] | None:
+    """Copilot のアプリが替えた資格情報の渡し方を、その人がいつも使うものに戻した環境変数。替えられていなければ None。
+
+    アプリは、会話に結び付いたアカウントとリポジトリの分しか答えないことがあり、アプリを起動し直した後は、前に起動したサーバーには答えない。
+    外すのは、アプリが足した 2 つ(同じ名前の、前のものを全部消す空の指定と、copilot)が、その名前の最後にあるときの、その 2 つだけ。
+    ほかの道具が替えたものは、わざと止めていることがあるので、残す。
+    """
+    given = _GIVEN_RE.findall(env.get("GIT_CONFIG_PARAMETERS", ""))
+    helpers: dict[str, list[tuple[int, str]]] = {}
+    for i, one in enumerate(given):
+        name, _, value = one.replace("'", "").partition("=")
+        if re.fullmatch(r"credential\.(?:.*\.)?helper", name, re.IGNORECASE):
+            helpers.setdefault(name.lower(), []).append((i, value))
+    added = {i for found in helpers.values() if [v for _, v in found[-2:]] == ["", "copilot"] for i, _ in found[-2:]}
+    if not added:
+        return None
+    # GH_TOKEN もアプリが入れたもの。残すと、gh は、その人がログインしたアカウントより、こちらを使う
+    return {**{k: v for k, v in env.items() if k != "GH_TOKEN"}, "GIT_CONFIG_PARAMETERS": " ".join(one for i, one in enumerate(given) if i not in added)}
+
+
+def _run(args: tuple[str, ...], cwd: Path | None, data: bytes | None, env: dict[str, str], timeout: float) -> Done:
     command = ["git", *(a for setting in _GIT_SETTINGS for a in ("-c", setting)), *args]
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, tempfile.TemporaryFile() as source:
         if data:
             source.write(data)
             source.seek(0)
         try:
-            process = subprocess.Popen(command, cwd=cwd, env=full, stdin=source, stdout=out, stderr=err, start_new_session=os.name != "nt", creationflags=NO_WINDOW)
+            process = subprocess.Popen(command, cwd=cwd, env=env, stdin=source, stdout=out, stderr=err, start_new_session=os.name != "nt", creationflags=NO_WINDOW)
         except FileNotFoundError as e:
             raise WikiError("git が見つからない。git を入れてから、もう一度実行する") from e
         try:
@@ -129,10 +165,7 @@ def run_git(args: Iterable[str], cwd: Path | None = None, data: bytes | None = N
             if isinstance(e, subprocess.TimeoutExpired):
                 raise GitError(args, -1, f"{int(timeout)} 秒待っても終わらなかった") from e
             raise
-        done = Done(code, _all(out), _all(err))
-    if check and code:
-        raise GitError(args, code, done.error())
-    return done
+        return Done(code, _all(out), _all(err))
 
 
 @functools.cache
@@ -1207,6 +1240,14 @@ def _tail(text: str) -> str:
     lines = [ln for ln in lines if ln not in _ALWAYS_SAID] or lines
     end = max((i for i, ln in enumerate(lines, 1) if ln.startswith(("fatal:", "error:"))), default=len(lines))
     return "\n".join(lines[max(end - 3, 0):end])
+
+
+def reason(problem: str) -> str:
+    """取り込めなかった理由(sync の返事)を、1 行で人に見せる形。"""
+    lines = problem.splitlines()
+    if not _NO_LOGIN_RE.search(lines[-1]):
+        return one_line(lines[-1])
+    return f"git が、ログインの情報を受け取れなかった: {one_line(' / '.join(lines[-3:]))}"  # 資格情報を渡すプログラムが言った理由は、前の行にある
 
 
 def _torn(idx: Path) -> bool:
