@@ -672,6 +672,20 @@ html:has(.sheet-of), .sheet-of { scrollbar-gutter: stable; }  /* スクロール
   .kinds .meter-cell { grid-area: auto; }
   .kinds .meter-cell > span { grid-template-columns: minmax(3rem, 7rem) max-content; }
 }
+.help { max-inline-size: 58rem; }
+.help > p { max-inline-size: 46rem; margin-block-end: .6rem; }
+.help h2 { margin-block: 2.5rem .6rem; font-size: 1.1875rem; }
+.help h3 { margin-block: 1.75rem .5rem; font-size: 1rem; }
+.help ul { padding-inline-start: 1.25rem; list-style: disc; }
+.help li { padding-block: .2rem; }
+.fields > div { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: .25rem 1.5rem; padding-block: .7rem; border-block-end: 1px solid var(--line); }
+.fields > div:first-child { border-block-start: 1px solid var(--line); }
+.fields dt { font-weight: 600; }
+.fields dt > .mark { margin-inline-end: .4em; }
+.fields dt > :is(code, span) { display: block; inline-size: fit-content; max-inline-size: 100%; margin-block-start: .2rem; font-size: .875rem; font-weight: 400; line-height: 1.6; overflow-wrap: anywhere; }
+.fields dt > span { color: var(--soft); }
+.fields dd { line-height: 1.75; }
+@container work (inline-size < 44rem) { .fields > div { grid-template-columns: minmax(0, 1fr); } }
 .care section { margin-block-end: 2.5rem; }
 .care section > p { margin-block-end: .6rem; }
 .care .apart { margin-block: 3rem 1.5rem; padding-block-start: 1.5rem; border-block-start: 1px solid var(--line); font-size: 1.3125rem; }

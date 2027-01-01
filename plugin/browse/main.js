@@ -13,6 +13,7 @@ import { care } from './care.js';
 import { changes } from './changes.js';
 import { find } from './find.js';
 import { group, tags, types } from './group.js';
+import { help } from './help.js';
 import { bareWiki, home } from './home.js';
 import { list } from './list.js';
 import { map } from './map.js';
@@ -26,7 +27,7 @@ import { openQuick } from './quick.js';
 import { edge, side } from './side.js';
 import { ask, load, Problem, site, to, unread, wiki } from './store.js';
 
-const VIEWS = { '': home, page, raw, search: find, list, map, scope: group, folder: group, type: group, tag: group, person: group, types, tags, care, changes };
+const VIEWS = { '': home, page, raw, search: find, list, map, scope: group, folder: group, type: group, tag: group, person: group, types, tags, care, changes, help };
 const WIDE = ['', 'search', 'list', 'map', 'types', 'tags', 'care'];  // wiki の全体を見る画面
 const LOOK = 3000;   // 変わったかを聞く間隔
 const AGAIN = 5000;  // 止まっているときに、聞き直す間隔

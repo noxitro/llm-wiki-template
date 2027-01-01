@@ -214,7 +214,7 @@ function folding(nodes) {
 }
 
 /** 目次。右の柱が無いときは、本文の前にたたんで置く。 */
-function contents(found, slot, signal) {
+export function contents(found, slot, signal) {
   const heads = found.outline.filter(o => o.n <= 4);
   if (heads.length < 2) return null;
   const links = heads.map(o => h('a', { href: `#${headingId(o.id)}` }, o.x));
@@ -235,9 +235,12 @@ function record(found) {
   const { trust: t } = found;
   const KNOWN = new Set(['title', 'description', 'type', 'tags', 'status', 'generated', 'verified', 'sources', 'stale_after', 'superseded_by']);
   const pair = (name, value) => value && value.length !== 0 ? [h('dt', null, name), h('dd', null, value)] : null;
-  const file = path => path.replace(/^\/|\.md$/g, '');
+  const proof = id => {
+    const s = found.sources.find(s => s.id === id);
+    return s?.path && !s.missing && !s.file ? h('a', { href: pageUrl(s.path), data: { path: s.path } }, titled(s.title || id)) : titled(s?.title || id);
+  };
   const checks = t.checks.map(c => h('li', null, person(c.user), ` の AI(${c.by || '不明'})、`, dated(c.at), c.counted ? null : h('span', { class: 'soft' }, `。${c.why}`),
-    c.evidence.length ? ['。根拠: ', joined(c.evidence.map(e => h('a', { href: pageUrl(file(e)), data: { path: file(e) } }, file(e).split('/').at(-1))))] : null));
+    c.evidence.length ? ['。根拠: ', joined(c.evidence.map(proof))] : null));
   return h('details', { class: 'record-of' }, h('summary', null, 'このページの記録'), h('dl', null,
     pair('場所', h('code', null, found.path)),
     pair('書いた AI', t.user ? [person(t.user), ` の ${t.by}`, t.with.length ? ['(', joined(t.with.map(person)), ' と)'] : null] : null),
@@ -250,7 +253,8 @@ function record(found) {
     pair('探すための語', found.keyword.length ? joined(found.keyword.map(k => h('a', { href: to('search', { q: term('keyword', k) }) }, k))) : null),
     pair('長さ', `${number(found.size)} 文字`),
     found.moved.length ? pair('ここへ移ってきたページ', joined(found.moved.map(p => pageLink(p, p)))) : null,
-    Object.entries(found.props).filter(([key]) => !KNOWN.has(key) && !key.startsWith('x-llm-wiki-')).map(([key, value]) => pair(key, h('code', null, typeof value === 'string' ? value : JSON.stringify(value))))));
+    Object.entries(found.props).filter(([key]) => !KNOWN.has(key) && !key.startsWith('x-llm-wiki-')).map(([key, value]) => pair(key, h('code', null, typeof value === 'string' ? value : JSON.stringify(value))))),
+    h('p', null, h('a', { href: to('help') }, '項目の意味(ヘルプ)')));
 }
 
 // ---------------------------------------------------------------------------

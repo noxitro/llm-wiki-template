@@ -26,6 +26,7 @@ const acts = () => [
   ['tag', 'タグを開く', to('tags'), 'tags'],
   ['care', '見直しを開く', to('care'), '手入れ 矛盾 期限 lint'],
   ['changes', '変更の記録を開く', to('changes'), '履歴 history'],
+  ['help', 'ヘルプを開く', to('help'), '項目の意味 用語 パラメータ OKF frontmatter プロパティ properties help'],
   ['dice', '無作為に 1 ページ開く', () => go(pageUrl(anyPage())), 'ランダムなノート random'],
   [dark() ? 'sun' : 'moon', dark() ? '明るくする' : '暗くする', () => choose('theme', dark() ? 'light' : 'dark'), 'ダークモード ライトモード テーマ theme dark light'],
   ['dial', '表示とキーの設定', openPrefs, '設定 ホットキー settings hotkeys'],
