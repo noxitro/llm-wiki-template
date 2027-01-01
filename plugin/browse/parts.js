@@ -75,9 +75,9 @@ export const ending = ({ at, user, why }, head) => [head, user && at ? [person(u
 /** 中身を取り寄せられなかったページの、本文の代わり。 */
 export const away = () => h('p', { class: 'band' }, icon('caution'), h('span', null, '本文を取り寄せられませんでした。信じてよいページかも、まだ分かりません。つながると、もう一度取り寄せます。'));
 
-export const typeName = name => site.kinds[name] ?? name;
+export const typeName = name => Object.hasOwn(site.kinds, name) ? site.kinds[name] : name;
 /** 種類の、英語の名前(ファイル・URL・検索に書くもの)と呼び名。種類を選ぶ所と説明する所で使う。何度も並ぶ行では、呼び名だけにして、触れたときに両方を出す。 */
-export const typeBoth = name => site.kinds[name] ? `${name}(${site.kinds[name]})` : name;
+export const typeBoth = name => Object.hasOwn(site.kinds, name) ? `${name}(${site.kinds[name]})` : name;
 export const type = row => row.type ? h('span', { title: typeBoth(row.type) }, typeName(row.type)) : null;
 export const SURE = { '◎': 'じかに確かめた', '○': '間接の裏付けがある' };
 
