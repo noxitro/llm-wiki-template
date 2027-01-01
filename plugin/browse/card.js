@@ -4,7 +4,7 @@
 import { fill, h, titled, typing, when } from './dom.js';
 import { light } from './lit.js';
 import { blocks } from './markup.js';
-import { away, failed, place, state, troubles, typeName, waiting } from './parts.js';
+import { away, failed, place, state, troubles, type, waiting } from './parts.js';
 import { chosen } from './prefs.js';
 import { evidenceBody, evidenceFacts } from './proof.js';
 import { detail, evidence, pageUrl } from './store.js';
@@ -77,7 +77,7 @@ async function pageCard(link) {
     el.removeAttribute('id');
   }
   return [[h('p', { class: 'card-title' }, h('a', { href: link.getAttribute('href') }, titled(page.title))),
-    h('p', { class: 'facts' }, place(page, false), state(page), page.type ? h('span', null, typeName(page.type)) : null, troubles(page), when(page.updated)), body], () => {
+    h('p', { class: 'facts' }, place(page, false), state(page), type(page), troubles(page), when(page.updated)), body], () => {
     const head = url.hash && body.querySelector(`[data-at="${CSS.escape(decodeURIComponent(url.hash.slice(1)))}"]`);
     const hit = light(body, url.searchParams.getAll('find').filter(Boolean), 'peek')[0]?.startContainer.parentElement;
     const at = head || hit;

@@ -22,6 +22,7 @@ const acts = () => [
   ['home', '入口を開く', to(), 'ホーム home'],
   ['map', 'グラフを開く', to('map'), 'グラフビュー つながり graph view map 地図'],
   ['list', '一覧(表)を開く', to('list'), 'テーブル bases database'],
+  ['kind', '種類を開く', to('types'), 'types カテゴリ category'],
   ['tag', 'タグを開く', to('tags'), 'tags'],
   ['care', '見直しを開く', to('care'), '手入れ 矛盾 期限 lint'],
   ['changes', '変更の記録を開く', to('changes'), '履歴 history'],

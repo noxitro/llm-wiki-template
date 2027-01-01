@@ -7,7 +7,7 @@ import { blocks } from './markup.js';
 import { go, kept, remember, write } from './nav.js';
 import { chosen, choose, forget, GROUPS, LINES, net, rearrange, usualLines } from './net.js';
 import { USUAL } from './force.js';
-import { away, failed, ORDER, paged, placed, state, tagged, tally, topic, troubles, typeName, waiting } from './parts.js';
+import { away, failed, ORDER, paged, placed, state, tagged, tally, topic, troubles, type, typeBoth, waiting } from './parts.js';
 import { flip, has, markButton, queryBar } from './query.js';
 import { ask, detail, pageUrl, site, subject, term, to, unread, wiki } from './store.js';
 
@@ -15,7 +15,7 @@ import { ask, detail, pageUrl, site, subject, term, to, unread, wiki } from './s
 const COLORS = {
   scope: ['scope', r => r.scope, v => v, v => term('scope', v)],
   topic: ['話題', r => subject(r.path), v => topic(v) || v, v => term('path', `${v}/`)],
-  type: ['種類', r => r.type, typeName, v => term('type', typeName(v))],
+  type: ['種類', r => r.type, typeBoth, v => term('type', v)],
   state: ['状態', r => r.state, v => site.states[v], v => term('state', site.states[v])],
   tag: ['タグ', r => r.labels, v => `#${v}`, v => term('tag', v)],
   user: ['書いた人', r => r.user, v => v, v => term('user', v)],
@@ -286,7 +286,7 @@ export async function map({ params, signal }) {
     swap(aside, h('section', { class: 'about-page' },
       h('p', { class: 'acts' }, h('a', { class: 'button small', href: pageUrl(path) }, 'ページを開く'), h('button', { type: 'button', class: 'small', on: { click: close } }, icon('close'), '選ぶのをやめる')),
       h('h2', null, name),
-      h('p', { class: 'facts' }, h('span', { class: 'whereabouts' }, h('span', { class: `dot z${row.zone}` }), placed(row)), state(row), row.type ? h('span', null, typeName(row.type)) : null, troubles(row)),
+      h('p', { class: 'facts' }, h('span', { class: 'whereabouts' }, h('span', { class: `dot z${row.zone}` }), placed(row)), state(row), type(row), troubles(row)),
       steps,
       h('h3', null, 'つながり', h('span', { class: 'count' }, number(next.length))),
       next.length ? paged(next, ([i, kinds]) => line(i, why(kinds, board.net.rows[i])), { name: 'near', first: 6, step: 30, wrap: all => h('ul', { class: 'seen' }, all) }) : h('p', { class: 'soft' }, me < 0 ? '廃止や「使わない」のページは、グラフには出しません。' : 'いま引いている線では、どのページともつながっていません。'), body), name);

@@ -3,7 +3,7 @@
 import { bare, fill, h, icon, number } from './dom.js';
 import { marks, recent, sawAll, unseen } from './mine.js';
 import { overview } from './overview.js';
-import { dot, empty, newest, paged, pageRow, plate, rows as rowsOf, shortRow, tagged, tally, typeName } from './parts.js';
+import { dot, empty, newest, paged, pageRow, plate, rows as rowsOf, shortRow, tagged, tally, typeBoth } from './parts.js';
 import { alive, to, wiki } from './store.js';
 
 /** ページが 1 つも無い wiki。探す・一覧・グラフなども、これになる。 */
@@ -23,13 +23,13 @@ export async function home({ signal }) {
         h('section', { class: 'directory' }, h('h2', null, '話題'), directory()),
         h('section', { class: 'overview' }, h('h2', null, 'グラフ'), overview(signal)),
         latest(),
+        h('section', { class: 'cuts' }, h('h2', null, 'ほかの分け方'), h('dl', null,
+          cut('種類', tally(pages, r => r.type), v => to(`type/${v}`), typeBoth, h('a', { href: to('types') }, '種類の説明')),
+          cut('タグ', tagged(pages).slice(0, 16), v => to(`tag/${v}`), v => v, h('a', { href: to('tags') }, 'タグの全部')),
+          cut('書いた人', tally(pages, r => r.user).slice(0, 16), v => to(`person/${v}`)))),
         seen.length || kept.length ? h('div', { class: 'home-two' },
           seen.length ? h('section', null, h('h2', null, '最近見たページ'), h('ul', { class: 'plain' }, seen.map(r => shortRow(r)))) : null,
-          kept.length ? h('section', null, h('h2', null, 'しおり'), h('ul', { class: 'plain marks' }, kept.map(m => h('li', null, icon('mark'), h('a', { href: m.url }, m.title))))) : null) : null),
-      h('section', { class: 'cuts' }, h('h2', null, 'ほかの分け方'), h('dl', null,
-        cut('種類', tally(pages, r => r.type), v => to(`type/${v}`), typeName),
-        cut('タグ', tagged(pages).slice(0, 16), v => to(`tag/${v}`), v => v, h('a', { href: to('tags') }, 'タグの全部')),
-        cut('書いた人', tally(pages, r => r.user).slice(0, 16), v => to(`person/${v}`))))),
+          kept.length ? h('section', null, h('h2', null, 'しおり'), h('ul', { class: 'plain marks' }, kept.map(m => h('li', null, icon('mark'), h('a', { href: m.url }, m.title))))) : null) : null)),
     focus: input,
   };
 }

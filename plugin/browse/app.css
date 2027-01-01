@@ -613,10 +613,11 @@ html:has(.sheet-of), .sheet-of { scrollbar-gutter: stable; }  /* スクロール
 .home-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2rem 2.5rem; }
 .home-two { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2rem; }
 @container work (inline-size >= 60rem) {
-  /* 左に目次と「最近変わったページ」、右に図と「最近見たページ」。左右の高さは、そろえない */
-  .home-top { grid-template: "directory overview" auto "latest overview" auto "latest two" 1fr / minmax(0, 1.6fr) minmax(20rem, 1fr); }
+  /* 左に目次と「最近変わったページ」、右に図・「ほかの分け方」・「最近見たページ」。左右の高さは、そろえない */
+  .home-top { grid-template: "directory overview" auto "latest overview" auto "latest cuts" auto "latest two" 1fr / minmax(0, 1.6fr) minmax(20rem, 1fr); }
   .directory { grid-area: directory; }
   .overview { grid-area: overview; }
+  .cuts { grid-area: cuts; }
   .latest { grid-area: latest; }
   .home-two { grid-area: two; }
 }
@@ -654,6 +655,22 @@ html:has(.sheet-of), .sheet-of { scrollbar-gutter: stable; }  /* スクロール
 @container work (inline-size < 36rem) {
   .tags .with { display: none; }
   .tags .meter-cell > span { grid-template-columns: minmax(3rem, 1fr) 2.5em; }
+}
+.kinds { max-inline-size: 62rem; }
+.kinds .rows { margin-block-start: 1.25rem; }
+.kinds .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem 2.5rem; }
+.kinds h2 { font-size: 1.0625rem; line-height: 1.5; }
+.kinds h2 a { text-decoration: none; }
+.kinds h2 a:hover { text-decoration: underline; }
+.kinds .row > * { grid-column: 1; margin-block: 0; }
+.kinds .meter-cell { grid-area: 1 / 2 / span 3; color: var(--soft); font-size: .9375rem; }
+.kinds .meter-cell > span { grid-template-columns: 7rem 5em; }
+.kinds .meter-cell span > span { text-align: end; }
+.kinds .meter-cell b { color: var(--ink); }
+@container work (inline-size < 44rem) {
+  .kinds .row { grid-template-columns: minmax(0, 1fr); }
+  .kinds .meter-cell { grid-area: auto; }
+  .kinds .meter-cell > span { grid-template-columns: minmax(3rem, 7rem) max-content; }
 }
 .care section { margin-block-end: 2.5rem; }
 .care section > p { margin-block-end: .6rem; }

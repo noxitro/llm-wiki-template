@@ -20,6 +20,7 @@ const WAYS = [
   ['cmake OR ninja', 'どちらかを含む'],
   ['cmake -ninja', 'cmake を含み、ninja を含まない'],
   ['title:リンク', '題名に含む'],
+  ['type:Trap', 'はまりどころだけ(ほかに、Decision・Playbook・Finding)'],
   ['tag:build', 'このタグが付いている'],
   ['scope:common', 'この scope にある'],
   ['state:下書き', '下書きだけ(ほかに、確定・要再確認・未点検・廃止・使わない)'],
