@@ -533,7 +533,7 @@ class RemoveTest(WikiTest):
         a.screen(do="register", wiki=self.other.url)
         shown = json.loads(a.screen(do="remove", wiki=self.world.url, yes=False))
         self.assertEqual((shown["left"], self.person()["wikis"]), (0, [self.world.url, self.other.url]))
-        self.assertIn(f"いつもの wiki が、{self.other.url} に替わる", "\n".join(shown["told"]))
+        self.assertIn(f"ふだんの保存先が、{self.other.url} に替わる", "\n".join(shown["told"]))
         got = json.loads(a.screen(do="remove", wiki=self.world.url, seen=shown["seen"]))
         self.assertEqual((got["ready"], got["wikis"]), (True, [self.other.url]))
         self.assertEqual(sorted(p.name for p in a.repo.dir.iterdir()), ["drafts.lock", "lock"])

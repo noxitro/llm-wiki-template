@@ -215,7 +215,7 @@ def parser() -> argparse.ArgumentParser:
     p = add("history", "だれが何を書いたかの履歴")
     p.add_argument("page", nargs="?")
     p.add_argument("--count", type=int, default=20)
-    p = add("settings", "人が設定する画面を開く(使い始める・wiki を足す・書き方・使う所・プロジェクト)")
+    p = add("settings", "人が設定する画面を開く(使い始める・保存先を追加する・書き方・使う所・プロジェクト)")
     p.add_argument("--no-open", action="store_true", help="ブラウザを開かず、URL だけを出す")
     p.add_argument("--folder", default="", help="「プロジェクトで使う」に入れておくフォルダ(省くと、今いる所)")
     p.add_argument("--panel", action="store_true", help=argparse.SUPPRESS)

@@ -224,7 +224,7 @@ def checked_settings(person: dict, wanted: dict) -> dict:
     if new["write"] not in ("", *WRITES) or new["submit"] not in SUBMITS or not isinstance(new["everywhere"], bool):
         raise WikiError(f"write は {'・'.join(WRITES)}(決めないなら空)、submit は {'・'.join(SUBMITS)}、everywhere は true か false", state="errors")
     if not isinstance(new["wikis"], list) or sorted(map(str, new["wikis"])) != sorted(now["wikis"]):
-        raise WikiError("wiki を足すのは setup-user で行う(ここでは、並べ替えだけができる)", state="errors")
+        raise WikiError("保存先を追加するのは setup-user で行う(ここでは、並べ替えだけができる)", state="errors")
     if not isinstance(new["folders"], list) or len(new["folders"]) > FOLDERS_MAX:
         raise WikiError(f"folders は {FOLDERS_MAX} 個までの一覧", state="errors")
     folders, seen = [], set()
@@ -382,7 +382,7 @@ def set_up_project(folder: Path, url: str, scope: str, scopes: list[str], write:
         if path.is_file():
             how = f"今の中身は使えないので、作り直す({problem})" if problem else "wiki・scope・書き方だけを書き換える(ほかの項目は残す)"
             if isinstance(old := before.get("wiki"), str) and old and wiki_key(old) != wiki_key(url):
-                how += f"。使う wiki が {reveal(old)} から {url} に替わる"
+                how += f"。保存先が {reveal(old)} から {url} に替わる"
         changed.append(f"{PROJECT_FILE}: {how}")
         if not dry_run:
             write_text(path, json.dumps(project, ensure_ascii=False, indent=2) + "\n")
