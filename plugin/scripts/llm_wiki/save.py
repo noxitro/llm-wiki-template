@@ -641,6 +641,8 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
             if name not in bases or _known(session, came.get(name, name), bases[name]):
                 clashed.pop(name, None)
         draft.data["sections"] = [s.as_dict() for s in merge(draft.sections, parsed)]
+        for key in ("chosen", "shown"):  # 外したページの答えは、後で同じパスに書いた、別の中身には使わない
+            draft.data[key] = [p for p in draft.data.get(key) or [] if ("page", p) not in parsed.removed]
         more = draft.data["more"] = parsed.more
         if placed:  # ファイルが残っても(この後の失敗、ほかのプログラムが使用中)、渡した後だと分かる
             draft.data.setdefault("passed", []).append(placed)
@@ -675,13 +677,13 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         given_now = {s.name for s in parsed.sections if s.kind == "page"} if parsed else set()
         if left := [p for p in _undecided(session, draft) if p in given_now and p not in chosen]:  # 渡したばかりのページを、黙って捨てない
             raise WikiError(f"いま渡した新しいページ {'、'.join(map(short, left))} が、`--pick` に無い。書くなら `--pick` に足し、書かないなら区切りから外して、もう一度渡す(いま渡した区切りは受け取っていない{'。公開を待っていた分は、下書きに戻した' if waiting else ''})", state="errors")
-        done = _pick(session, draft, chosen)
+        done = _pick(session, draft, chosen, "。公開を待っていた分は、下書きに戻した" if waiting else "")
         if done:
             return done
     # 新しいページを選んでもらうかは、書き始めた所の書き方で決める。続きをする所の書き方や、頼まれた印では変えない
     draft.data.setdefault("propose", session.write == "propose" and not (asked or draft.data["maintain"]))
     if answered:
-        draft.data.pop("unsure", None)
+        _heard(draft)
     # 選んでもらうのを待つだけで、迷った所が無ければ、今あるページの直しは待たせない(_wait)
     if later is not None and (later.strip() or "unsure" in draft.data or not (draft.data["propose"] and _undecided(session, draft))):
         draft.data["unsure"] = one_line(later)[:UNSURE_MAX] or draft.data.get("unsure", "")
@@ -760,7 +762,13 @@ def _show(draft: Draft, paths: list[str]) -> None:
         draft.data["shown"] = list(dict.fromkeys([*(draft.data.get("shown") or []), *paths]))
 
 
-def _pick(session: Session, draft: Draft, chosen: list[str]) -> Reply | None:
+def _heard(draft: Draft) -> None:
+    """迷った所の答えをもらった。聞いた文も忘れる(後で同じ文の迷った所が付いても、聞いたことにしない)。"""
+    draft.data.pop("unsure", None)
+    draft.data.pop("heard", None)
+
+
+def _pick(session: Session, draft: Draft, chosen: list[str], back: str) -> Reply | None:
     """人が選ばなかった新しいページと、そこでだけ使う根拠を外す。何も残らなければ、下書きを消す。人に見せるように返事に出していないページ(shown に無い)は、外さない。"""
     settled = draft.data.get("chosen") or []
     new = _undecided(session, draft)
@@ -773,10 +781,11 @@ def _pick(session: Session, draft: Draft, chosen: list[str]) -> Reply | None:
         raise WikiError(f"{short(unknown[0])} は、この下書きの新しいページではない。選べるのは {'、'.join(map(short, new)) or 'もう無い'}", state="errors")
     shown = draft.data.get("shown") or []
     if not chosen and (unseen := [p for p in new if p not in shown]):  # 何が消えるのかを、人も AI も知らないまま、消さない
-        raise WikiError(f"人にまだ見せていない新しいページがあるので、`--pick` では取り消さない: {'、'.join(map(short, unseen))}。書かないなら、`remove page <パス>` を `save --id {draft.id}` で渡して外す(ほかに書くものが無ければ、`discard {draft.id}`)。いま一緒に渡した区切りがあれば、受け取っていない", state="errors")
+        refused = "、".join(short(p) for p in new if p in shown)
+        raise WikiError(f"人にまだ見せていない新しいページがあるので、`--pick` では、どれも取り消さない: {'、'.join(map(short, unseen))}。これから聞くなら、{f'書かないことになった {refused} を `remove page` で外し、' if refused else ''}`save --id {draft.id}` の返事のとおりに聞く。これも書かないなら、`remove page <パス>` で外す(ほかに書くものが無ければ、`discard {draft.id}`)。いま一緒に渡した区切りがあれば、受け取っていない{back}", state="errors")
     draft.data["chosen"] = [*settled, *chosen]
     if draft.data.get("heard") == draft.data.get("unsure"):  # 迷った所は、新しいページと一緒に聞いたものだけ、答えをもらったことにする。聞いた後で書き足した分は残す
-        draft.data.pop("unsure", None)
+        _heard(draft)
     gone = [p for p in new if p not in chosen and p in shown]
     kept, _ = _split(draft.sections, set(gone))
     if any(s.kind != "evidence" for s in kept):
