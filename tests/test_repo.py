@@ -17,7 +17,7 @@ from helpers import WikiTest, evidence, git, page, repo_module, swapped
 from llm_wiki import draft
 from llm_wiki.browse import process
 from llm_wiki.common import WikiError, write_json
-from llm_wiki.repo import EMPTIED, NEXT, REWRITTEN, VIEW, Busy, Done, GitError, Repo, Tree, Unreadable, check_url, file_lock, open_to_all, run_git, ssh_env, wiki_key
+from llm_wiki.repo import EMPTIED, NEXT, REWRITTEN, VIEW, Busy, Done, GitError, Repo, Tree, Unreadable, check_url, file_lock, open_to_all, reason, run_git, ssh_env, wiki_key
 
 ME = ("alice", "alice@example.com")
 
@@ -482,6 +482,38 @@ class RepoTest(WikiTest):
             with self.subTest(settings=settings, given=given), swapped(**{**self.person(settings), "SSH_ASKPASS": None, "GIT_ASKPASS": None, **given}):
                 got = run_git(["credential", "fill"], data=b"protocol=https\nhost=example.invalid\n\n", check=False)
                 self.assertEqual((got.code, asked.exists()), (code, not code))
+
+    def test_the_login_of_the_person_is_used_when_the_copilot_app_gives_none(self) -> None:
+        """Copilot のアプリは、git の資格情報の渡し方を、自分のものに替える。答えなければ、その人がいつも使うもので、もう一度試す。"""
+        tools = self.world.dir / "tools"
+        tools.mkdir()
+        for name, answer in (("copilot", '[ "$1" = get ] && [ -n "$APP_SAYS" ] && printf "username=app\\npassword=x\\n"; echo "no account for host" >&2'), ("other", "exit 0")):
+            program = tools / f"git-credential-{name}"
+            program.write_text(f"#!/bin/sh\n{answer}\n", encoding="utf-8", newline="\n")
+            program.chmod(0o755)
+        theirs = '[credential "https://example.invalid"]\n\thelper = "!f() { echo \\"username=me$GH_TOKEN\\"; echo password=$(git config x.y); }; f"\n'
+
+        def user(given: str, settings: str = theirs, **env: str) -> str:
+            with swapped(**{**self.person(settings), "SSH_ASKPASS": None, "GIT_ASKPASS": None, "APP_SAYS": None, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "GH_TOKEN": "-app", "GIT_CONFIG_PARAMETERS": given, **env}):
+                done = run_git(["credential", "fill"], data=b"protocol=https\nhost=example.invalid\n\n", check=False)
+                return " ".join(ln for ln in done.text().splitlines() if ln.startswith(("username=", "password="))) or done.why()
+
+        place = "credential.https://example.invalid.helper"
+        for given in (f"'{place}=' '{place}=copilot' 'x.y=it'\\''s'", f"'{place}'='' '{place}'='copilot' 'x.y'='it'\\''s'", "'x.y=it'\\''s' 'credential.helper=' 'credential.helper=copilot'"):
+            with self.subTest(given):
+                self.assertEqual(user(given, APP_SAYS="1"), "username=app password=x", "アプリが答えたら、それを使う")
+                self.assertEqual(user(given), "username=me password=it's", "ほかの設定は残る")
+        app, elsewhere = f"'{place}=' '{place}=copilot'", "credential.https://example.com.helper"
+        for given in (f"'{place}=' '{place}=other'", f"{app} '{place}='", f"{app} '{place}=' '{place}=other'", f"'{place}=' '{place}=other' {app}", f"{app} 'credential.helper='",
+                      f"'{elsewhere}=' '{elsewhere}=copilot' '{place}=' '{place}=other'", f"'credential.helper=' 'credential.helper=copilot' '{place}=' '{place}=other'"):
+            with self.subTest(given):
+                self.assertIn("could not read Username", user(given), "ほかの道具が止めたものは、迂回しない")
+        self.assertRegex(reason(user(app, settings="")), "受け取れなかった: no account for host / fatal: could not read Username", "どちらも答えないときは、アプリの側の理由も出す")
+
+    def test_the_reason_tells_what_the_login_program_said(self) -> None:
+        said = "git-credential-copilot: not running\nfatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        self.assertEqual(reason(said), "git が、ログインの情報を受け取れなかった: git-credential-copilot: not running / fatal: could not read Username for 'https://github.com': terminal prompts disabled")
+        self.assertEqual(reason("remote: x\nfatal: y"), "fatal: y")
 
     def test_uses_the_ssh_the_person_uses(self) -> None:
         ours, batch = "[core]\n\tsshCommand = ssh -i work\n", " -oBatchMode=yes"

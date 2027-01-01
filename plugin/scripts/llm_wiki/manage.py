@@ -13,7 +13,7 @@ from . import custom, news, setup
 from .check import check_local, check_text
 from .common import BUNDLE, COMMON, CONFIRM_BY, HIDDEN_RE, HOME_PAGE, PAGE_REPO_DIR, WIKI_CONFIG, WikiError, format_time, load_config, now, one_line, one_plain_line, plugin_version, short, some_of
 from .publish import NOT_FETCHED, RACE_RE, STOPPED, Outbox, canceled, catch_up, drafts_lock, layers_of, names_of, plugin_line, publish, read_view, refresh, refresh_view, settle, switched, why_returned
-from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, head_tip, is_page, left_urls, open_to_all, run_git, ssh_env, wiki_key
+from .repo import EMPTIED, HALTED, REWRITTEN, RULES_BRANCH, Busy, GitError, Repo, Tree, Unreadable, check_url, head_of, head_tip, is_page, left_urls, open_to_all, reason, run_git, ssh_env, wiki_key
 from .save import waiting_drafts
 
 MAX_DESCRIPTION = 200
@@ -64,7 +64,7 @@ def peek(repo: Repo) -> tuple[Tree, str]:
         ssh_env.cache_clear()
     if repo.unsure() and not repo.tip():
         raise Unreachable(NOT_FETCHED, state="git_error")
-    return read_view(repo)[0], one_line(problem.splitlines()[-1]) if problem else ""
+    return read_view(repo)[0], reason(problem) if problem else ""
 
 
 def started(tree: Tree) -> Tree:

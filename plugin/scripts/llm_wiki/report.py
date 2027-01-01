@@ -14,7 +14,7 @@ from .draft import ENCODING_CHECK, SAMPLE_MARK, new_mark, place_for
 from .frontmatter import Doc, YamlError, dicts_of, strings_of, text_of
 from .output import FENCE_NOTE, LIST_NOTE, fence
 from .publish import STOPPED, UNREVIEWED, Outbox, base_of, catch_up, names_of, offline, places
-from .repo import HALTED, RULES_BRANCH, Busy, Tree, Unreadable, is_page, wiki_key
+from .repo import HALTED, RULES_BRANCH, Busy, Tree, Unreadable, is_page, reason, wiki_key
 from .save import HOW_TO_ASK, ONLY_ASKED, left_behind
 from .search import alike, disagreeing, pointed_out, used_tags
 from .session import Session
@@ -452,7 +452,7 @@ def _behind(session: Session) -> str:
     if not offline(repo):
         with suppress(Busy), repo.lock(timeout=3):
             problem = catch_up(repo, session.config, session.now)
-            return f"最新を取り込めない: {one_line(problem.splitlines()[-1])}" if problem else ""
+            return f"最新を取り込めない: {reason(problem)}" if problem else ""
     return "前に取り込んだとき、できなかった。少したってから、もう一度見る"
 
 

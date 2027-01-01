@@ -78,8 +78,8 @@ def _ports() -> list[int]:
 
 
 def _around(secret: str) -> str:
-    """取り込めるかどうかを左右する環境変数の印。鍵を含むので、そのままでは書かない。"""
-    found = sorted((k, v) for k, v in os.environ.items() if k in ("GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "PATH") or k.upper().endswith("_PROXY") or k.startswith("GIT_"))
+    """取り込めるかどうかを左右する環境変数の印。鍵を含むので、そのままでは書かない。COPILOT_TRAMPOLINE_ は、Copilot のアプリが資格情報を渡す口で、アプリを起動し直すと変わる。"""
+    found = sorted((k, v) for k, v in os.environ.items() if k in ("GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "PATH") or k.upper().endswith("_PROXY") or k.startswith(("GIT_", "COPILOT_TRAMPOLINE_")))
     return server.sign(secret, "env", *(f"{k}={v}" for k, v in found))
 
 
