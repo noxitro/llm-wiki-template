@@ -154,7 +154,7 @@ def _first_condition(repo: Repo, person: dict, confirm_by: str) -> str:
             told = f"確定の条件は、もう決めてある(今は「{next(name for value, name, _ in custom.CONDITIONS if value == config['confirm_by'])}」、{config['min_verifications']} 人)ので、変えていない"
             if same:
                 return told
-            raise WikiError(f"{told}。変えるなら、設定の画面の「ページが確定になる条件」か wiki-config で変える", state="conflict")
+            raise WikiError(f"{told}。変えるなら、設定の画面の「管理者」タブの「ページが確定になる条件」か wiki-config で変える", state="conflict")
         try:
             return change_rules(repo, person, WIKI_CONFIG, config_text(confirm_by), "")
         except WikiError as e:

@@ -180,6 +180,7 @@ export const register: Register = on => {
 
   on('command.run', { command: NAME }, async $ => {
     await load($)
+    await update($, typed, all => ({ ...all, tab: '' }))
     const { isPlaced } = await $.ui.open({ id: NAME, title: TITLE })
     return { text: isPlaced ? '設定を開きました。' : await admin($, ['wiki.py', 'settings']) }
   })
@@ -304,10 +305,25 @@ export const register: Register = on => {
         </Box>}
       </Box>
     }
-    const wiki = (one: WikiState) => (
+    const top = (one: WikiState) => (
       <Box flexDirection="column">
         <Text>{now.names[one.wiki] ?? one.wiki}</Text>
         {one.problem !== '' && <Text color="warning">{one.unread ? one.problem : `最新を取り込めないので、手元の分で見せています(${one.problem})。`}</Text>}
+      </Box>
+    )
+    /** 管理者のタブの、1 つの wiki。変えると、この wiki を使う全員に効く。 */
+    const ruled = (one: WikiState) => (
+      <Box flexDirection="column">
+        {top(one)}
+        {one.rewritten ? <Text>main の履歴が書き直されているので、ここは変えられません。先に「自分の設定」で確かめてください。</Text>
+          : one.rules ? <Box flexDirection="column">{confirm(one.wiki, one.rules)}{policy(one, one.rules)}</Box>
+          : one.started ? <Text>今の決まりを読めないので、変えられません。</Text>
+          : one.unread ? null : <Text>このリポジトリは、まだ空です。「自分の設定」で最初の中身を入れると、変えられます。</Text>}
+      </Box>
+    )
+    const wiki = (one: WikiState) => (
+      <Box flexDirection="column">
+        {top(one)}
         {one.public !== '' && <Text color="warning">{one.public}</Text>}
         {one.rewritten && <Box flexDirection="column">
           <Text color="warning">リポジトリの main の履歴が、書き直されています。取り込まずに止めてあり、読めるのは、この PC にある前の分だけです。書くのも止めてあります。何が無くなるかを見て、新しい履歴に合わせるかを決めるのは、ブラウザで開いた設定の画面で行います。</Text>
@@ -320,16 +336,34 @@ export const register: Register = on => {
           <Text dimColor>{hint(words[`init ${one.wiki}`] ?? '')}</Text>
           <Box><Button key={`init ${one.wiki}`} onPress={() => alter($, '入れています…', '最初の中身を入れました。', { do: 'init', wiki: one.wiki, confirm_by: words[`init ${one.wiki}`] ?? '' })}>最初の中身を入れる</Button></Box>
         </Box>}
-        {one.rules && !one.rewritten && confirm(one.wiki, one.rules)}
-        {one.rules && !one.rewritten && policy(one, one.rules)}
+        {one.started && one.rules && <Text dimColor>{`確定の条件: ${now.choices.confirm_by.find(([v]) => v === one.rules?.confirm_by)?.[1] ?? ''}、${one.rules.min_verifications} 人(変えるのは「管理者」)`}</Text>}
       </Box>
     )
     const mine = found.find(one => one.wiki === plan?.wiki)
     const set = (part: Partial<WikiProject>) => update($, project, now => now && { ...now, ...part, changed: [], exposed: '' })
+    const look = () => act($, '確かめています…', () => check($, now.wikis).then(() => ''))
+    const again = <Button key="check" onPress={look}>{found.length ? 'もう一度確かめる' : '今の様子を見る'}</Button>
+    const admins = words.tab === 'admin'
+    const tab = (name: string, label: string, chosen: boolean) => <Button key={`tab ${name}`} onPress={async () => {
+      await type({ tab: name })
+      if (name === 'admin' && !found.length) await look()  // 今の決まりを読むまで、出すものが無い
+    }}>{chosen ? `✓ ${label}` : label}</Button>
+    const head = <Box flexDirection="column" gap={1}>
+      <Box><Button key="browse" onPress={() => browse($)}>wiki をブラウザで開く</Button></Box>
+      <Box gap={2}>{tab('mine', '自分の設定', !admins)}{tab('admin', '管理者', admins)}</Box>
+      {message !== '' && <Text color="suggestion">{message}</Text>}
+    </Box>
+    if (admins) {
+      return <Box flexDirection="column" gap={1}>
+        {head}
+        <Text>変えると、その wiki を使う全員に効きます。wiki を管理する人が変えてください。</Text>
+        {found.map(ruled)}
+        <Box gap={2} flexWrap="wrap">{again}<Button key="wide" onPress={() => wide($)}>scope を足す(ブラウザで設定する)</Button></Box>
+      </Box>
+    }
     return (
       <Box flexDirection="column" gap={1}>
-        <Box><Button key="browse" onPress={() => browse($)}>wiki をブラウザで開く</Button></Box>
-        {message !== '' && <Text color="suggestion">{message}</Text>}
+        {head}
         {wish && <Box flexDirection="column">
           {wish.told.map(line => <Text color="warning">{line}</Text>)}
           <Box gap={2}>
@@ -356,8 +390,8 @@ export const register: Register = on => {
           {mine?.started && <Box>{plan.changed.length ? <Button key="write files" onPress={() => place($, true)}>このとおりに書く</Button> : <Button key="preview" onPress={() => place($, false)}>書くファイルを見る</Button>}</Box>}
         </Box>}
         <Box gap={2} flexWrap="wrap">
-          <Button key="check" onPress={() => act($, '確かめています…', () => check($, now.wikis).then(() => ''))}>{found.length ? 'もう一度確かめる' : '今の様子を見る'}</Button>
-          <Button key="wide" onPress={() => wide($)}>wiki を足す・外す、scope を足す(ブラウザで設定する)</Button>
+          {again}
+          <Button key="wide" onPress={() => wide($)}>wiki を足す・外す(ブラウザで設定する)</Button>
         </Box>
         <Text bold>フォルダごとの設定(その下にも効く)</Text>
         {now.folders.map(folder)}
