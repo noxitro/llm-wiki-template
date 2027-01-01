@@ -484,6 +484,15 @@ class HistoryTest(_Seen):
         self.assertEqual(views.changes(library, only="0" * 40), [], "この wiki に無い変更")
         self.assertTrue(history.diff(library.repo, "0" * 40, file["new"])["missing"])
 
+    def test_what_it_was_checked_with_is_listed(self) -> None:
+        """確かめた記録の根拠は、場所ではなく名前(id)。画面は、根拠の一覧から同じ名前を探して開く。"""
+        self.world.pc("hina").write(evidence("seen"), page("render/shader/seen", title="境目が見える", keywords="seen", description="境目。", body="**要点**: 1 行目。[^seen]"))
+        self.world.pc("ren").verify("render/shader/seen")
+        got = views.page(self.read(self.library), "render/shader/seen")
+        [check] = got["trust"]["checks"]
+        self.assertTrue(check["evidence"])
+        self.assertEqual([s["id"] for s in got["sources"] if s["id"] in check["evidence"] and s["path"] and not s["missing"]], check["evidence"])
+
     def test_touched_but_not_reviewed(self) -> None:
         """ほかのページの直しと一緒に、文章を変えずに触れたページの記録に、審査を通ったと出さないための印。"""
         pc = self.world.pc("hina")

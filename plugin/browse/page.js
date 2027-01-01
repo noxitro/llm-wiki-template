@@ -235,9 +235,12 @@ function record(found) {
   const { trust: t } = found;
   const KNOWN = new Set(['title', 'description', 'type', 'tags', 'status', 'generated', 'verified', 'sources', 'stale_after', 'superseded_by']);
   const pair = (name, value) => value && value.length !== 0 ? [h('dt', null, name), h('dd', null, value)] : null;
-  const file = path => path.replace(/^\/|\.md$/g, '');
+  const proof = id => {
+    const s = found.sources.find(s => s.id === id);
+    return s?.path && !s.missing && !s.file ? h('a', { href: pageUrl(s.path), data: { path: s.path } }, s.title || id) : s?.title || id;
+  };
   const checks = t.checks.map(c => h('li', null, person(c.user), ` の AI(${c.by || '不明'})、`, dated(c.at), c.counted ? null : h('span', { class: 'soft' }, `。${c.why}`),
-    c.evidence.length ? ['。根拠: ', joined(c.evidence.map(e => h('a', { href: pageUrl(file(e)), data: { path: file(e) } }, file(e).split('/').at(-1))))] : null));
+    c.evidence.length ? ['。根拠: ', joined(c.evidence.map(proof))] : null));
   return h('details', { class: 'record-of' }, h('summary', null, 'このページの記録'), h('dl', null,
     pair('場所', h('code', null, found.path)),
     pair('書いた AI', t.user ? [person(t.user), ` の ${t.by}`, t.with.length ? ['(', joined(t.with.map(person)), ' と)'] : null] : null),
