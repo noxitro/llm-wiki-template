@@ -293,6 +293,17 @@ test('PC 全体で使う人には、フォルダとプロジェクトの設定�
   }
 })
 
+test('プロジェクトにできないフォルダでは、確かめた後に、そう伝える', async ($, on) => {
+  python(on, [], '', { look: { ...NOW, wikis: [URL] }, wiki: STATE, project: 'state: errors\n\nプロジェクトにできない' })
+  await $.command.run({ command: 'wiki-settings', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const seen = async (text: RegExp) => Boolean(await ui.find({ type: 'Text', text }))
+  expect([await seen(/を押すと出ます/), await seen(/プロジェクトとして使えないか/)]).toEqual([true, false])
+  await ui.press({ key: 'check' })
+  expect([await seen(/を押すと出ます/), await seen(/プロジェクトとして使えないか/)]).toEqual([false, true])
+  await ui.unmount()
+})
+
 test('書き方を、プロジェクトに任せられる', async ($, on) => {
   const ran = python(on)
   for (const surface of SURFACES) {

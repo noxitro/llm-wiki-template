@@ -107,9 +107,9 @@ const UNREAD = { started: false, unread: true, scopes: [], rules: null, waiting:
 /** wiki の様子と、いまのフォルダのプロジェクトの設定を確かめる。通信するので、開いたときには動かさない。 */
 async function check($: EngineInterface, wikis: string[]): Promise<void> {
   const found = await Promise.all(wikis.map(wiki => ask<WikiState>($, { do: 'wiki', wiki }).catch((error): WikiState => ({ ...UNREAD, wiki, problem: String((error as Error).message) }))))  // 1 つを読めなくても、ほかは出す
-  await update($, states, () => found)
   const folder = await $.session.cwd()
   const here = folder ? await ask<WikiProject>($, { do: 'project', folder }).catch(() => null) : null
+  await update($, states, () => found)
   await update($, project, () => here && (here.foreign ? { ...here, was: here.wiki, wiki: '', scope: '' } : { ...here, wiki: here.wiki || wikis[0] || '' }))
 }
 
@@ -199,7 +199,7 @@ export const register: Register = on => {
         }} />
       return <Box flexDirection="column" gap={1}>
         <Text bold>LLM Wiki を使い始める</Text>
-        <Text>AI が作業の中で確かめた知見を、この wiki に溜めます。これから、作業で得た記録(コマンドの出力など)を、ここへ送るようになります。</Text>
+        <Text>AI が作業の中で確かめた知見を、この wiki に溜めます。次に入れるリポジトリが、知見の保存先です。これから、作業で得た記録(コマンドの出力など)を、ここへ送るようになります。</Text>
         {now.problem ? <Text color="warning">{`今の設定を読めないので、作り直します(元の中身は、名前を変えて残します)。${now.problem}`}</Text> : null}
         {field('url', 'ページのリポジトリの URL', 'https://github.com/<持ち主>/<名前>')}
         {field('user', 'GitHub のユーザー名', 'gh にログインしていれば、空のまま')}
@@ -386,6 +386,7 @@ export const register: Register = on => {
         <Text dimColor>AI が確かめた知見を読み書きする、Git リポジトリです。</Text>
         {found.length ? found.map(wiki) : wikis.map(one => <Text>{one.label}</Text>)}
         {now.wikis.length > 1 && Pick('default', 'ふだんの保存先', wikis, now.wikis[0] ?? '', url => change($, { wikis: [url, ...now.wikis.filter(u => u !== url)] }))}
+        {now.wikis.length > 1 && <Text dimColor>フォルダやプロジェクトで、保存先を決めていないときに使います。</Text>}
         <Box gap={2} flexWrap="wrap">
           {again}
           <Button key="wide" onPress={() => wide($)}>保存先を追加する・外す(ブラウザで設定する)</Button>
@@ -393,7 +394,7 @@ export const register: Register = on => {
         <Text bold>フォルダやプロジェクトごとに変える</Text>
         <Text dimColor>{now.everywhere ? 'ふつうは要りません。決めていない所では、上の設定が効きます。' : '今は、設定を置いたプロジェクトでだけ、AI が自分から wiki を使います。'}</Text>
         {fold('project', 'このプロジェクトの設定', placing, async () => { if (!plan) await look() })}
-        {placing && !(mine?.started || plan?.was) && <Text dimColor>{plan ? '上の保存先を読めて、最初の中身が入っていると、決められます。' : '「今の様子を見る」を押すと出ます。'}</Text>}
+        {placing && !(mine?.started || plan?.was) && <Text dimColor>{plan ? '上の保存先を読めて、最初の中身が入っていると、決められます。' : found.length ? 'このフォルダは、プロジェクトとして使えないか、読めません。' : '「今の様子を見る」を押すと出ます。'}</Text>}
         {placing && plan && (mine?.started || plan.was) && <Box flexDirection="column">
           <Text>{plan.folder}</Text>
           <Text dimColor>{[plan.exists ? 'もう設定があります。' : 'まだ設定がありません。', plan.problem && `今の設定は使えません(${plan.problem})。`, ...plan.notes.map(line => `${line}。`)].join('')}</Text>

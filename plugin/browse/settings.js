@@ -108,7 +108,7 @@ async function change(set, back = null, done = set.everywhere === undefined ? '�
     }
     asking = null;
     now = await send(set, true);
-    if (set.everywhere === false) unfold();
+    if (set.everywhere === false) opened.add('project');
     if (set.folder?.path === typed.rule) typed.rule = '';
     draw();
     say(done, back && (() => change(back)));
@@ -174,7 +174,7 @@ const act = (name, url, asked, text, next) => run(name, async () => {
 }, next && `[data-same="${CSS.escape(next)}"]`);
 
 const urlForm = first => form(register,
-  field('wiki', 'ページのリポジトリの URL', first ? '知見の保存先です。これから、作業で得た記録(コマンドの出力など)を、ここへ送るようになります。' : '追加した後、使う所を「フォルダごとの設定」か「プロジェクトで使う」で選びます。選んだ所では、作業で得た記録(コマンドの出力など)を、ここへ送るようになります。', { inputmode: 'url', placeholder: 'https://github.com/<持ち主>/<名前>', required: true }),
+  field('wiki', 'ページのリポジトリの URL', first ? '知見の保存先です。これから、作業で得た記録(コマンドの出力など)を、ここへ送るようになります。' : '追加した後、使う所を「フォルダごとの設定」か「プロジェクトで使う」で選びます。選んだ所と、この保存先を使う設定がもうあるプロジェクトでは、作業で得た記録(コマンドの出力など)を、ここへ送るようになります。', { inputmode: 'url', placeholder: 'https://github.com/<持ち主>/<名前>', required: true }),
   first ? field('user', 'GitHub のユーザー名', 'wiki の履歴に残る名前です。gh にログインしていれば、空のままで構いません。') : null,
   button('register', first ? 'つないで始める' : '保存先に追加する', 'つないでいます…'), trouble('register'));
 
