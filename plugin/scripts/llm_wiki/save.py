@@ -625,7 +625,7 @@ def receive(session: Session, text: str | None, draft_id: str | None, by: str, m
         if parsed.problems:
             # 読めなかった下書きは入れない。前に受け取った分は残っている
             flags = [*([" ".join(["--pick", *map(short, chosen)])] if pick is not None else []), *(["--answered"] if answered else []), *([f'--later "{one_line(later)}"'.replace(' ""', "")] if later is not None else [])]
-            how = IN_PLACE if placed else f"渡し方: `{' '.join([f'save --id {draft.id}', *flags])}`。{_next_mark(draft.id)}" if draft_id else _next_mark("")
+            how = IN_PLACE if placed else f"渡し方: `{' '.join([f'save --id {draft.id}', *flags])}`。{_next_mark(draft.id)}" if draft_id else (f"`{' '.join(flags)}` も、もう一度付ける。" if flags else "") + _next_mark("")
             draft.data["tries"] += part == 1  # 理由の続きを読むだけの分は、数えない
             draft.reading = True  # 受け取っていないので、下書きは前のまま(戻った理由も残る)
             return _again(draft, "errors", ["下書きを読めなかった。直して、もう一度渡す。", *unread], how, keep=bool(draft_id), unread=True)
@@ -715,9 +715,12 @@ def _nobody(data: dict, declared: bool) -> bool:
     return declared or unattended() or bool(agent_mark()) and data.get("declared") == agent_mark()
 
 
-def _leave_it(draft_id: str, maintain: bool) -> str:
+def _leave_it(draft_id: str | None, maintain: bool) -> str:
     """答える人がいないときに、どうするか。"""
-    return "決められないことは、`question` で、人に聞くこととしてページに残す" if maintain else f"`save --id {draft_id} --later` で、この PC に残す(次に人がいる作業で聞く)"
+    if maintain:
+        return "決められないことは、`question` で、人に聞くこととしてページに残す"
+    how = f"`save --id {draft_id} --later` で" if draft_id else "`--pick` を外し、代わりに `--later` を付けて、下書きを渡し"  # まだ受け取っていない下書きには、番号が無い
+    return f"{how}、この PC に残す(次に人がいる作業で聞く)"
 
 
 def _way_back(draft_id: str, declared: bool) -> str:
@@ -752,7 +755,7 @@ def _undecided(session: Session, draft: Draft) -> list[str]:
 
 
 def _pick(session: Session, draft: Draft, chosen: list[str]) -> Reply | None:
-    """人が選ばなかった新しいページと、そこでだけ使う根拠を外す。何も残らなければ、下書きを消す。"""
+    """人が選ばなかった新しいページと、そこでだけ使う根拠を外す。何も残らなければ、下書きを消す。まだ聞いていないページ(shown に無い)は、どれも選ばれなかったときのほかは、外さない。"""
     settled = draft.data.get("chosen") or []
     new = _undecided(session, draft)
     again = [p for p in chosen if p in settled and p in _new_pages(session, draft)]
@@ -764,10 +767,11 @@ def _pick(session: Session, draft: Draft, chosen: list[str]) -> Reply | None:
         raise WikiError(f"{short(unknown[0])} は、この下書きの新しいページではない。選べるのは {'、'.join(map(short, new)) or 'もう無い'}", state="errors")
     draft.data["chosen"] = [*settled, *chosen]
     draft.data.pop("unsure", None)
-    kept, _ = _split(draft.sections, set(new) - set(chosen))
+    gone = [p for p in new if p not in chosen and (not chosen or p in (draft.data.get("shown") or []))]
+    kept, _ = _split(draft.sections, set(gone))
     if any(s.kind != "evidence" for s in kept):
         draft.data["sections"] = [s.as_dict() for s in kept]
-        if gone := [p for p in new if p not in chosen]:
+        if gone:
             session.notes.append(f"選ばれなかったので取り消した: {'、'.join(map(short, gone))}")
         return None
     with session.repo.lock():
@@ -803,6 +807,7 @@ def _asked(op: dict) -> list[str]:
 def _wait(session: Session, draft: Draft, new: list[dict], alike: list[str], later: bool, closing: list[dict]) -> Reply:
     """人の答えを待つ。new は、書くかどうかを選んでもらう新しいページ。迷った所(unsure)があれば、一緒に聞く。closing(「使わない」にするページ)は、新しいページが決まった後で聞く。"""
     draft.data["waiting"] = [op["path"] for op in new]
+    draft.data["shown"] = _undecided(session, draft)
     if later:
         draft.data.setdefault("since", time.time())
         draft.data["closed"] = draft.data.get("closed", 0) + bool(draft.data.pop("asking", False))
@@ -889,6 +894,7 @@ def _go_on(session: Session, draft: Draft, given: bool, reason: str, review: str
     unsure = "unsure" in draft.data
     spelled = [] if unsure or review else _spelled(session, draft, change)
     if alike and not unsure:  # 迷った所の答えを待っているなら、似たページのことも一緒に聞く
+        draft.data["shown"] = _undecided(session, draft)  # 読み比べても決められなければ、書くかどうかも、ここで人に聞く
         return _again(draft, "similar", [*spelled, *alike, f"読み比べても決められず、人にも聞けないなら: `save --id {draft.id} --later \"<迷った所>\"`", *kept])
     if spelled:
         return _again(draft, "errors", [*spelled, *kept])
