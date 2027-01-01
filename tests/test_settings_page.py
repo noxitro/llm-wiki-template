@@ -258,6 +258,25 @@ class WarningTest(PageCase):
             with self.subTest(folder=folder):
                 self.assertIn(why, self.refused(pc, yes=True, do="project", folder=folder, wiki=self.world.url))
 
+    def test_the_real_home_is_kept_while_trying(self) -> None:
+        """LLM_WIKI_HOME で置き場所を替えて試しても、本物のホームにある人ごとの設定を、プロジェクトの設定として読み書きしない。"""
+        pc, real = self.world.pc("mio", scope=None), self.world.dir / "real-home"
+        pc.env = {"HOME": str(real), "USERPROFILE": str(real)}
+        file, below = real / setup.PROJECT_FILE, real / "work" / "tool"
+        below.mkdir(parents=True)
+        (real / ".git").mkdir()  # 探すのは、ここまで。この PC の本物のホームまで上らせない
+        for text in ({"user": "someone", "wikis": ["https://example.com/a/b.git"]}, {"wiki": self.world.url, "scope": "render"}):  # 人ごとの設定と、プロジェクトの設定に見えるもの
+            file.write_text(json.dumps(text), encoding="utf-8")
+            before = file.read_bytes()
+            with self.subTest(text=text):
+                for folder in (str(real), str(below / ".." / "..")):
+                    self.assertIn("ホームのフォルダ", self.refused(pc, yes=True, do="project", folder=folder, wiki=self.world.url, scope="render"))
+                self.assertIn("ホームのフォルダ", pc.admin("setup-project", "--dir", str(real), "--wiki", self.world.url, "--scope", "render", "--yes"))
+                self.assertEqual(file.read_bytes(), before)
+                with swapped(LLM_WIKI_HOME=str(pc.home), **pc.env):
+                    self.assertEqual((setup.project_root(below), setup.find_project(below)), ("", (None, {})))
+        self.assertEqual(self.ask(pc, yes=True, do="project", folder=str(below), wiki=self.world.url, scope="render")["scope"], "render", "ホームの下のフォルダは、使える")
+
 
 if __name__ == "__main__":
     unittest.main()
