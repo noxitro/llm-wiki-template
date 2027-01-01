@@ -114,13 +114,50 @@ test('まだ設定していなければ、URL を聞いて、つなぐ', async (
   await ui.unmount()
 })
 
+test('全員に効く設定は、管理者のタブにだけ出る', async ($, on) => {
+  const ran = python(on, [], '', { look: { ...NOW, wikis: [URL] }, wiki: STATE, project: HERE })
+  for (const surface of SURFACES) {
+    await $.command.run({ command: 'wiki-settings', args: '' })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const rules = async () => [await ui.find({ key: surface === 'mobile' ? `confirm ${URL} self` : `confirm ${URL}` }), await ui.find({ type: 'Text', text: /この wiki を使う全員|その wiki を使う全員/ })].map(Boolean)
+    const mine = async () => Boolean(await ui.find({ key: surface === 'mobile' ? 'write propose' : 'write' }))
+    await ui.press({ key: 'check' })
+    expect([await rules(), await mine()]).toEqual([[false, false], true])
+    expect(await ui.find({ type: 'Text', text: /確定の条件: .+1 人/ })).toBeDefined()
+    const before = ran.length
+    await ui.press({ key: 'tab admin' })
+    expect([await rules(), await mine()]).toEqual([[true, true], false])
+    expect(ran.length).toBe(before)  // もう読んであれば、読み直さない
+    await ui.press({ key: 'tab mine' })
+    expect([await rules(), await mine()]).toEqual([[false, false], true])
+    await ui.unmount()
+  }
+})
+
+test('まだ公開できていない知らせは、どちらのタブにも出る。履歴が書き直されている間は、管理者のタブへ案内しない', async ($, on) => {
+  const answers: Record<string, unknown> = { look: { ...NOW, wikis: [URL] }, wiki: { ...STATE, waiting: true }, project: HERE }
+  python(on, [], '', answers)
+  await $.command.run({ command: 'wiki-settings', args: '' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'check' })
+  const seen = async (text: RegExp) => Boolean(await ui.find({ type: 'Text', text }))
+  expect([await seen(/まだ公開できていません/), await seen(/変えるのは「管理者」/)]).toEqual([true, true])
+  await ui.press({ key: 'tab admin' })
+  expect(await seen(/まだ公開できていません/)).toBe(true)
+  await ui.press({ key: 'tab mine' })
+  answers.wiki = { ...STATE, rewritten: { mark: 'n1', empty: false, lost: 3, gone: [], gone_count: 0, changed: [], changed_count: 0, waiting: 0 } }
+  await ui.press({ key: 'check' })
+  expect([await seen(/確定の条件: /), await seen(/変えるのは「管理者」/)]).toEqual([true, false])
+  await ui.unmount()
+})
+
 test('確定の条件は、選んだだけでは書かず、ボタンで書く', async ($, on) => {
   const after = { ...STATE, rules: { ...STATE.rules, confirm_by: 'self', marks: { 'wiki.config.json': 'c2' } } }
   const ran = python(on, [], '', { look: { ...NOW, wikis: [URL] }, wiki: STATE, project: HERE, confirm: after })
   for (const surface of SURFACES) {
     await $.command.run({ command: 'wiki-settings', args: '' })
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'check' })
+    await ui.press({ key: 'tab admin' })
     expect(await ui.find({ key: `save confirm ${URL}` })).toBeUndefined()
     if (surface === 'mobile') await ui.press({ key: `confirm ${URL} self` })
     else await ui.select({ key: `confirm ${URL}`, value: 'self' })
@@ -140,7 +177,7 @@ test('方針は、畳んだ中で書く。無ければ、何も言わない', as
     answers.policy = 'state: conflict\n\nほかの人が変えた'
     await $.command.run({ command: 'wiki-settings', args: '' })
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'check' })
+    await ui.press({ key: 'tab admin' })
     expect(await ui.find({ type: 'Text', text: /書くことと書かないこと|方針/ })).toBeUndefined()
     const key = `policy text ${URL} common`
     expect(await ui.find({ key })).toBeUndefined()
@@ -164,7 +201,7 @@ test('携帯のアプリでは、打つ欄が出ないので、方針はブラ�
   python(on, [], '', { look: { ...NOW, wikis: [URL] }, wiki: written, project: HERE })
   await $.command.run({ command: 'wiki-settings', args: '' })
   const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
-  await ui.press({ key: 'check' })
+  await ui.press({ key: 'tab admin' })
   expect(await ui.find({ key: `policy ${URL}` })).toBeUndefined()
   expect(await ui.find({ key: `save policy ${URL}` })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /ブラウザの設定で決めます/ })).toBeDefined()
@@ -177,7 +214,7 @@ test('方針を書いている間に、ほかの scope の方針が増えても�
   const ran = python(on, [], '', answers)
   await $.command.run({ command: 'wiki-settings', args: '' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'check' })
+  await ui.press({ key: 'tab admin' })
   await ui.press({ key: `policy ${URL}` })
   answers.wiki = { ...STATE, rules: { ...STATE.rules, policies: { tool: '- 道具の方針' }, marks: { 'rules/tool.md': 't1' } } }
   await ui.input({ key: `policy text ${URL} common`, text: '- 共通の下書き' })
@@ -194,7 +231,7 @@ test('方針を保存している間に打った続きは、残る', async ($, o
   const ran = python(on, [], '', answers)
   await $.command.run({ command: 'wiki-settings', args: '' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'check' })
+  await ui.press({ key: 'tab admin' })
   await ui.press({ key: `policy ${URL}` })
   answers.policy = async () => {
     await new Promise(done => setTimeout(done, 100))
