@@ -19,7 +19,7 @@ import { map } from './map.js';
 import { sawPage } from './mine.js';
 import { go as visit, kept, remember, strayed } from './nav.js';
 import { page } from './page.js';
-import { empty, failed, plate } from './parts.js';
+import { empty, failed, plate, typeBoth } from './parts.js';
 import { CTRL, chosen, openPrefs, singleKeys } from './prefs.js';
 import { raw } from './proof.js';
 import { openQuick } from './quick.js';
@@ -250,7 +250,7 @@ async function again() {
 
 function lost({ verb, name }) {
   const near = name ? name.split('/').at(-1).replaceAll('-', ' ') : '';
-  if (name && ['type', 'tag', 'person'].includes(verb) && unread()) return { title: 'まだ分かりません', body: empty(`「${name}」のページがあるかは、まだ分かりません`, `本文を取り寄せられていないページが ${number(unread())} あります。つながると、もう一度取り寄せます。`) };
+  if (name && ['type', 'tag', 'person'].includes(verb) && unread()) return { title: 'まだ分かりません', body: empty(`「${verb === 'type' ? typeBoth(name) : name}」のページがあるかは、まだ分かりません`, `本文を取り寄せられていないページが ${number(unread())} あります。つながると、もう一度取り寄せます。`) };
   return { title: 'ページが見つかりません', body: empty(name ? `「${name}」は、この wiki にありません` : 'この場所には、何もありません', '名前が変わったか、消されたのかもしれません。', h('p', null, h('a', { href: near ? to('search', { q: near }) : to() }, near ? `「${near}」で探す` : '入口へ')), verb === 'page' && name ? h('p', null, h('a', { href: to('changes', { path: name }) }, 'この場所の変更の記録を見る')) : null) };
 }
 

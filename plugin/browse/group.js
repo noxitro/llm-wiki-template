@@ -23,8 +23,8 @@ export async function group({ verb, name, signal }) {
   const all = wiki.rows.filter(verb === 'folder' ? r => r.folder === name || r.folder.startsWith(`${name}/`) : r => [kind.of(r)].flat().includes(verb === 'tag' ? tagName(name) : name));
   const inside = alive(all);
   if (verb === 'person') return person(name, inside, signal);
-  // まだページの無い、scope と種類。種類は、本文を取り寄せられていないページがある間は、無いと言い切れない
-  const known = verb === 'scope' ? wiki.scopes.some(s => s.name === name) : verb === 'type' && Object.hasOwn(wiki.types, name) && !unread();
+  const unsure = ['type', 'tag'].includes(verb) && unread();  // 種類とタグは本文に書いてあるので、取り寄せられていないページがある間は、「無い」と言い切れない
+  const known = verb === 'scope' ? wiki.scopes.some(s => s.name === name) : verb === 'type' && Object.hasOwn(wiki.types, name) && !unsure;
   if (!all.length && !known) throw new Problem('', 'not_found');
   const query = term(kind.field, verb === 'folder' ? `${name}/` : name);
   const note = verb === 'scope' ? wiki.scopes.find(s => s.name === name)?.description : verb === 'type' ? wiki.types[name]?.about : '';
@@ -45,7 +45,7 @@ export async function group({ verb, name, signal }) {
       note ? h('p', { class: 'lead' }, titled(note)) : null,
       h('p', { class: 'group-links' }, h('a', { class: 'button small', href: to('search', { q: query }) }, icon('search'), 'この中を探す'), h('a', { class: 'button small', href: to('list', { q: query }) }, icon('list'), '一覧'), h('a', { class: 'button small', href: to('map', { q: query }) }, icon('map'), 'グラフ'), mark),
       deeper.length ? h('section', null, h('h2', null, '話題'), h('ul', { class: 'topics' }, deeper.map(([v, n]) => h('li', null, h('a', { href: to(`folder/${name}/${v}`) }, v), h('span', { class: 'count' }, number(n)))))) : null,
-      inside.length ? pageList(inside, 'pages', 'ページ', { kind: verb !== 'type' }) : empty(all.length ? 'いま使われているページは、ありません' : 'まだページがありません', all.length ? null : `この${verb === 'type' ? '種類のページ' : ' scope の話'}を AI が書くと、ここに並びます。`),
+      inside.length ? pageList(inside, 'pages', 'ページ', { kind: verb !== 'type' }) : unsure ? empty('いま使われているページがあるかは、まだ分かりません', `本文を取り寄せられていないページが ${number(unsure)} あります。つながると、もう一度取り寄せます。`) : empty(all.length ? 'いま使われているページは、ありません' : 'まだページがありません', all.length ? null : `この${verb === 'type' ? '種類のページ' : ' scope の話'}を AI が書くと、ここに並びます。`),
       beside.length ? pageList(beside, 'beside', `ほかの話題にある「${word}」のページ`) : null),
     aside: [
       all.length ? part('状態', [inside.length ? stateBar(inside, query) : null, care ? h('p', null, h('a', { href: to('list', { q: `${query} ${term('has', site.signs.care)}` }) }, `見直しが要る ${number(care)} ページ`)) : null, old ? h('p', null, h('a', { href: to('list', { q: `${query} ${term('state', site.states.deprecated)}` }) }, `廃止と「使わない」の ${number(old)} ページ`)) : null]) : null,
