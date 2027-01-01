@@ -189,6 +189,18 @@ def home() -> Path:
     return Path(override) if override else Path(os.path.expanduser("~"))
 
 
+def is_home(folder: Path) -> bool:
+    """人ごとの設定がある、ホームのフォルダか。LLM_WIKI_HOME で置き場所を替えていても、本物のホームも含める(試しているときに、本物の設定を、プロジェクトの設定として読み書きしないように)。"""
+    for place in (home(), Path(os.path.expanduser("~"))):
+        try:
+            if os.path.samefile(folder, place):
+                return True
+        except OSError:  # どちらかが、まだ無いか、見られない
+            if folder.resolve() == place.resolve():
+                return True
+    return False
+
+
 def read_json(path: Path) -> Any:
     """無ければ None。読めなければ WikiError。"""
     for left in range(24, -1, -1):

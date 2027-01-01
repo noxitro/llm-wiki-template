@@ -10,7 +10,7 @@ from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import ContextManager
 
-from .common import COMMON, NO_WINDOW, PLUGIN_ROOT, RAW, SLUG_RE, USER_RE, WikiError, home, name_problem, patiently, read_json, reveal, write_json, write_text
+from .common import COMMON, NO_WINDOW, PLUGIN_ROOT, RAW, SLUG_RE, USER_RE, WikiError, home, is_home, name_problem, patiently, read_json, reveal, write_json, write_text
 from .repo import Repo, check_url, file_lock, wiki_key
 
 PERSON_FILE = ".llm-wiki.json"
@@ -296,7 +296,7 @@ def _project_folder(start: Path) -> Path | None:
     current = start.resolve()
     for folder in (current, *current.parents):
         # ホームにあるのは人ごとの設定で、プロジェクトの設定ではない
-        if (folder / PROJECT_FILE).is_file() and folder != home().resolve():
+        if (folder / PROJECT_FILE).is_file() and not is_home(folder):
             return folder
         if (folder / ".git").exists():
             break
@@ -328,7 +328,7 @@ def project_root(start: Path) -> str:
     with suppress(OSError):
         here = start.resolve()
         found = _project_folder(here) or next((f for f in (here, *here.parents) if (f / ".git").exists()), None)
-        if found and found != home().resolve() and not PLUGIN_ROOT.is_relative_to(found):
+        if found and not is_home(found) and not PLUGIN_ROOT.is_relative_to(found):
             return str(found)
     return ""
 
@@ -362,7 +362,7 @@ def project_scope(project: dict) -> str | None:
 
 def project_in(folder: Path) -> tuple[dict, str]:
     """このフォルダに置いてあるプロジェクトの設定と、使えない理由。"""
-    if folder.resolve() == home().resolve():  # 同じ名前の、人ごとの設定を上書きしてしまう
+    if is_home(folder):  # 同じ名前の、人ごとの設定を上書きしてしまう
         raise WikiError("ホームのフォルダは、プロジェクトにできない。どのフォルダでも使うなら、「AI が自分から使う所」を PC 全体にする", state="errors")
     problem = _unusable(folder / PROJECT_FILE)
     return ({} if problem else read_json(folder / PROJECT_FILE) or {}), problem
