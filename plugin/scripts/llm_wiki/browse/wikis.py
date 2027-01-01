@@ -18,7 +18,7 @@ from typing import Callable, NamedTuple
 from .. import settings, setup
 from ..common import CONFIDENCES, WikiError, now, plugin_version, read_json, write_json
 from ..publish import NOT_FETCHED, refresh_view
-from ..repo import MAIN, RULES, VIEW, Busy, Repo, file_lock, ssh_env, wiki_key
+from ..repo import MAIN, RULES, VIEW, Busy, Repo, file_lock, reason, ssh_env, wiki_key
 from ..session import Session
 from . import find, history, process, query, views
 from .care import Checked
@@ -251,7 +251,7 @@ class Wiki:
             refresh_view(session.repo, session.config, now())
         if problem:
             ssh_env.cache_clear()
-        return f"最新を取り込めません: {problem.splitlines()[-1]}" if problem else ""
+        return f"最新を取り込めません: {reason(problem)}" if problem else ""
 
     # -- 答える
 
