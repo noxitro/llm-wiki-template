@@ -119,7 +119,10 @@ def run_git(args: Iterable[str], cwd: Path | None = None, data: bytes | None = N
     full.update(env or {})
     done = _run(args, cwd, data, full, timeout)
     if done.code and _NO_LOGIN_RE.search(done.error()) and (own := _own_login(full)):
-        done = _run(args, cwd, data, own, timeout)
+        app, done = done, _run(args, cwd, data, own, timeout)
+        if done.code and _NO_LOGIN_RE.search(done.error()):  # どちらからも受け取れなかった。アプリの側が言った理由も、最後の行の前に残す
+            said, lines = [ln for ln in app.stderr.splitlines() if not ln.startswith(b"fatal:")], done.stderr.splitlines()
+            done = done._replace(stderr=b"\n".join([*lines[:-1], *said[-1:], *lines[-1:]]))
     if check and done.code:
         raise GitError(args, done.code, done.error())
     return done
@@ -129,13 +132,20 @@ def _own_login(env: dict[str, str]) -> dict[str, str] | None:
     """Copilot のアプリが替えた資格情報の渡し方を、その人がいつも使うものに戻した環境変数。替えられていなければ None。
 
     アプリは、会話に結び付いたアカウントとリポジトリの分しか答えないことがあり、アプリを起動し直した後は、前に起動したサーバーには答えない。
-    ほかの道具が替えたものは、わざと止めていることがあるので、戻さない。
+    外すのは、アプリが足した 2 つ(同じ名前の、前のものを全部消す空の指定と、copilot)が、その名前の最後にあるときの、その 2 つだけ。
+    ほかの道具が替えたものは、わざと止めていることがあるので、残す。
     """
-    given = [(one, one.replace("'", "").lower()) for one in _GIVEN_RE.findall(env.get("GIT_CONFIG_PARAMETERS", ""))]
-    if not any(re.fullmatch(r"credential\.(?:.*\.)?helper=copilot", plain) for _, plain in given):
+    given = _GIVEN_RE.findall(env.get("GIT_CONFIG_PARAMETERS", ""))
+    helpers: dict[str, list[tuple[int, str]]] = {}
+    for i, one in enumerate(given):
+        name, _, value = one.replace("'", "").partition("=")
+        if re.fullmatch(r"credential\.(?:.*\.)?helper", name, re.IGNORECASE):
+            helpers.setdefault(name.lower(), []).append((i, value))
+    added = {i for found in helpers.values() if [v for _, v in found[-2:]] == ["", "copilot"] for i, _ in found[-2:]}
+    if not added:
         return None
     # GH_TOKEN もアプリが入れたもの。残すと、gh は、その人がログインしたアカウントより、こちらを使う
-    return {**{k: v for k, v in env.items() if k != "GH_TOKEN"}, "GIT_CONFIG_PARAMETERS": " ".join(one for one, plain in given if not plain.startswith("credential."))}
+    return {**{k: v for k, v in env.items() if k != "GH_TOKEN"}, "GIT_CONFIG_PARAMETERS": " ".join(one for i, one in enumerate(given) if i not in added)}
 
 
 def _run(args: tuple[str, ...], cwd: Path | None, data: bytes | None, env: dict[str, str], timeout: float) -> Done:

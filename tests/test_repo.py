@@ -503,9 +503,12 @@ class RepoTest(WikiTest):
             with self.subTest(given):
                 self.assertEqual(user(given, APP_SAYS="1"), "username=app password=x", "アプリが答えたら、それを使う")
                 self.assertEqual(user(given), "username=me password=it's", "ほかの設定は残る")
-        self.assertIn("could not read Username", user(f"'{place}=' '{place}=other'"), "ほかの道具が止めたものは、迂回しない")
-        said = user(f"'{place}=' '{place}=copilot'", settings="")
-        self.assertIn("could not read Username", said, "どちらも答えない")
+        app, elsewhere = f"'{place}=' '{place}=copilot'", "credential.https://example.com.helper"
+        for given in (f"'{place}=' '{place}=other'", f"{app} '{place}='", f"{app} '{place}=' '{place}=other'", f"'{place}=' '{place}=other' {app}", f"{app} 'credential.helper='",
+                      f"'{elsewhere}=' '{elsewhere}=copilot' '{place}=' '{place}=other'", f"'credential.helper=' 'credential.helper=copilot' '{place}=' '{place}=other'"):
+            with self.subTest(given):
+                self.assertIn("could not read Username", user(given), "ほかの道具が止めたものは、迂回しない")
+        self.assertRegex(reason(user(app, settings="")), "受け取れなかった: no account for host / fatal: could not read Username", "どちらも答えないときは、アプリの側の理由も出す")
 
     def test_the_reason_tells_what_the_login_program_said(self) -> None:
         said = "git-credential-copilot: not running\nfatal: could not read Username for 'https://github.com': terminal prompts disabled"
