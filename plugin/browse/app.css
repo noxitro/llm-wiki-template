@@ -505,7 +505,7 @@ dialog::backdrop { background: rgb(15 18 28 / .4); }
 .pick-by { margin-inline-start: .8rem; color: var(--soft); font-size: .875rem; }
 .pick-more { flex: none; max-inline-size: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font-size: .875rem; }
 [aria-selected="true"] :is(.pick-more, .pick-by) { color: inherit; }
-.pick-more .plate { margin-inline-end: .6em; }
+.pick-more .whereabouts { margin-inline-end: .6em; }
 .quick-help { display: flex; gap: 1.2rem; padding: .5rem 1.1rem; border-block-start: 1px solid var(--line); color: var(--soft); font-size: .875rem; }
 .sheet { inline-size: min(36rem, calc(100vw - 2rem)); padding: 1rem 1.5rem 1.5rem; }
 .sheet header { display: flex; align-items: center; justify-content: space-between; margin-block-end: .75rem; }

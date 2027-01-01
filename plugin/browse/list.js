@@ -210,7 +210,7 @@ function grouped(rows, by) {
   const [, compare, , of] = COLUMNS[by];
   const parts = new Map();
   for (const r of rows) {
-    const values = (by === 'folder' ? [r.folder] : by === 'tag' ? r.labels : [of(r)].flat()).filter(Boolean);
+    const values = (by === 'folder' ? [r.folder] : by === 'type' ? [r.type] : by === 'tag' ? r.labels : [of(r)].flat()).filter(Boolean);
     for (const v of values.length ? values : [unknown(r)]) {
       if (!parts.has(v)) parts.set(v, []);
       parts.get(v).push(r);
@@ -218,7 +218,7 @@ function grouped(rows, by) {
   }
   const last = v => !v || v === unknown({ state: 'away' });
   return [...parts].sort((a, b) => last(a[0]) - last(b[0]) || (by === 'state' ? compare(a[1][0], b[1][0]) : collator.compare(a[0], b[0])))
-    .map(([v, inside]) => [v ? by === 'confidence' ? SURE[v] ?? v : v.replaceAll('/', ' / ') : '(なし)', inside]);
+    .map(([v, inside]) => [v ? by === 'confidence' ? SURE[v] ?? v : by === 'type' ? typeBoth(v) : v.replaceAll('/', ' / ') : '(なし)', inside]);
 }
 
 /** 表計算で開ける形。式として動く文字で始まる値は、頭に ' を付けて、ただの文字にする。 */

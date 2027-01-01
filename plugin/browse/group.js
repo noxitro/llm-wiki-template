@@ -23,7 +23,9 @@ export async function group({ verb, name, signal }) {
   const all = wiki.rows.filter(verb === 'folder' ? r => r.folder === name || r.folder.startsWith(`${name}/`) : r => [kind.of(r)].flat().includes(verb === 'tag' ? tagName(name) : name));
   const inside = alive(all);
   if (verb === 'person') return person(name, inside, signal);
-  if (!all.length && !(verb === 'scope' ? wiki.scopes.some(s => s.name === name) : verb === 'type' && Object.hasOwn(wiki.types, name))) throw new Problem('', 'not_found');
+  // まだページの無い、scope と種類。種類は、本文を取り寄せられていないページがある間は、無いと言い切れない
+  const known = verb === 'scope' ? wiki.scopes.some(s => s.name === name) : verb === 'type' && Object.hasOwn(wiki.types, name) && !unread();
+  if (!all.length && !known) throw new Problem('', 'not_found');
   const query = term(kind.field, verb === 'folder' ? `${name}/` : name);
   const note = verb === 'scope' ? wiki.scopes.find(s => s.name === name)?.description : verb === 'type' ? wiki.types[name]?.about : '';
   const popular = [...inside].sort((a, b) => b.backlinks - a.backlinks).filter(r => r.backlinks).slice(0, 5);
@@ -122,7 +124,7 @@ export async function types() {
     return h('article', { class: 'row' }, h('h2', null, h('a', { href: to(`type/${name}`) }, typeBoth(name))),
       h('p', { class: 'about' }, titled(about)),
       headings.length ? h('p', { class: 'facts' }, `必ず書く見出し: ${headings.join('・')}`) : null,
-      h('div', { class: 'meter-cell' }, here.length ? [h('span', null, meter(here.length, top), h('span', null, h('b', null, number(here.length)), ' ページ')), `確定 ${Math.round(100 * here.filter(r => r.state === 'stable').length / here.length)}%`] : 'まだありません'));
+      h('div', { class: 'meter-cell' }, here.length ? [h('span', null, meter(here.length, top), h('span', null, h('b', null, number(here.length)), ' ページ')), `確定 ${Math.round(100 * here.filter(r => r.state === 'stable').length / here.length)}%`] : unread() ? 'まだ分かりません' : 'まだありません'));
   };
   return {
     title: '種類',
