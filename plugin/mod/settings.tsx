@@ -180,7 +180,7 @@ export const register: Register = on => {
 
   on('command.run', { command: NAME }, async $ => {
     await load($)
-    await update($, typed, all => ({ ...all, tab: '' }))
+    await update($, typed, all => ({ ...all, tab: '', 'fold project': '', 'fold folders': '' }))
     const { isPlaced } = await $.ui.open({ id: NAME, title: TITLE })
     return { text: isPlaced ? '設定を開きました。' : await admin($, ['wiki.py', 'settings']) }
   })
@@ -343,6 +343,13 @@ export const register: Register = on => {
     const set = (part: Partial<WikiProject>) => update($, project, now => now && { ...now, ...part, changed: [], exposed: '' })
     const look = () => act($, '確かめています…', () => check($, now.wikis).then(() => ''))
     const again = <Button key="check" onPress={look}>{found.length ? 'もう一度確かめる' : '今の様子を見る'}</Button>
+    /** 要る人にだけ、開いて見せる。人が開け閉めしたら、それに従う。 */
+    const unfolded = (name: string, needed: boolean) => (words[`fold ${name}`] || (needed ? 'open' : 'shut')) === 'open'
+    const [placing, foldered] = [unfolded('project', !now.everywhere), unfolded('folders', now.folders.length > 0 || now.wikis.length > 1)]
+    const fold = (name: string, title: string, open: boolean, opening?: () => Promise<unknown>) => <Box><Button key={`fold ${name}`} onPress={async () => {
+      await type({ [`fold ${name}`]: open ? 'shut' : 'open' })
+      if (!open) await opening?.()
+    }}>{`${open ? '▾' : '▸'} ${title}`}</Button></Box>
     const admins = words.tab === 'admin'
     const tab = (name: string, label: string, chosen: boolean) => <Button key={`tab ${name}`} onPress={async () => {
       await type({ tab: name })
@@ -383,9 +390,11 @@ export const register: Register = on => {
           {again}
           <Button key="wide" onPress={() => wide($)}>保存先を追加する・外す(ブラウザで設定する)</Button>
         </Box>
-        <Text bold>このプロジェクトの設定</Text>
-        {!plan && <Text dimColor>「今の様子を見る」を押すと出ます。</Text>}
-        {plan && (mine?.started || plan.was) && <Box flexDirection="column">
+        <Text bold>フォルダやプロジェクトごとに変える</Text>
+        <Text dimColor>{now.everywhere ? 'ふつうは要りません。決めていない所では、上の設定が効きます。' : '今は、設定を置いたプロジェクトでだけ、AI が自分から wiki を使います。'}</Text>
+        {fold('project', 'このプロジェクトの設定', placing, async () => { if (!plan) await look() })}
+        {placing && !(mine?.started || plan?.was) && <Text dimColor>{plan ? '上の保存先を読めて、最初の中身が入っていると、決められます。' : '「今の様子を見る」を押すと出ます。'}</Text>}
+        {placing && plan && (mine?.started || plan.was) && <Box flexDirection="column">
           <Text>{plan.folder}</Text>
           <Text dimColor>{[plan.exists ? 'もう設定があります。' : 'まだ設定がありません。', plan.problem && `今の設定は使えません(${plan.problem})。`, ...plan.notes.map(line => `${line}。`)].join('')}</Text>
           {plan.was && <Text color="warning">{`今の設定の保存先(${plan.was})は、この PC に登録していません。使ってよいリポジトリなら、先にブラウザの設定で追加してください。ここで別の保存先を選ぶと、このプロジェクトを使う全員の設定が替わります。`}</Text>}
@@ -397,9 +406,9 @@ export const register: Register = on => {
           {plan.changed.map(line => <Text>{line}</Text>)}
           {mine?.started && <Box>{plan.changed.length ? <Button key="write files" onPress={() => place($, true)}>このとおりに書く</Button> : <Button key="preview" onPress={() => place($, false)}>書くファイルを見る</Button>}</Box>}
         </Box>}
-        <Text bold>フォルダごとの設定(その下にも効く)</Text>
-        {now.folders.map(folder)}
-        {here && !now.folders.some(rule => rule.path === here) && <Button key="here" onPress={() => change($, { folder: { path: here } })}>{`このフォルダを足す(${here})`}</Button>}
+        {fold('folders', 'フォルダごとの設定(その下にも効く)', foldered)}
+        {foldered && now.folders.map(folder)}
+        {foldered && here && !now.folders.some(rule => rule.path === here) && <Button key="here" onPress={() => change($, { folder: { path: here } })}>{`このフォルダを足す(${here})`}</Button>}
       </Box>
     )
   })

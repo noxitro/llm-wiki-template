@@ -275,6 +275,24 @@ test('プロジェクトの設定は、書くファイルを見せてから書�
   await ui.unmount()
 })
 
+test('PC 全体で使う人には、フォルダとプロジェクトの設定を畳んでおく', async ($, on) => {
+  const ran = python(on, [], '', { look: { ...NOW, wikis: [URL], folders: [], everywhere: true }, wiki: STATE, project: HERE })
+  for (const surface of SURFACES) {
+    await $.command.run({ command: 'wiki-settings', args: '' })
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const seen = async () => [await ui.find({ key: 'preview' }), await ui.find({ key: 'here' })].map(Boolean)
+    expect(await seen()).toEqual([false, false])
+    await ui.press({ key: 'fold folders' })
+    expect(await seen()).toEqual([false, true])
+    await ui.press({ key: 'fold project' })
+    expect(ran.at(-1)?.set).toEqual({ do: 'project', folder: '/work/here' })  // まだ読んでいなければ、開いたときに読む
+    expect(await seen()).toEqual([true, true])
+    await ui.press({ key: 'fold project' })
+    expect(await seen()).toEqual([false, true])
+    await ui.unmount()
+  }
+})
+
 test('書き方を、プロジェクトに任せられる', async ($, on) => {
   const ran = python(on)
   for (const surface of SURFACES) {

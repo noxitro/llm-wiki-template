@@ -108,6 +108,7 @@ async function change(set, back = null, done = set.everywhere === undefined ? '�
     }
     asking = null;
     now = await send(set, true);
+    if (set.everywhere === false) unfold();
     if (set.folder?.path === typed.rule) typed.rule = '';
     draw();
     say(done, back && (() => change(back)));
@@ -144,6 +145,7 @@ const register = () => run('register', async () => {
   typed.wiki = '';
   about.delete(done.wiki);  // 描き直すときに確かめる
   if (first) raised = done.empty;  // 続けて、最初の中身を入れる
+  unfold();
   say([first ? 'つながりました。' : '保存先に追加しました。', done.empty ? '次に、最初の中身を入れてください。' : '', ...done.told.map(line => `${line}。`)].join(''));
 });
 
@@ -187,7 +189,7 @@ const leave = ({ wiki, seen }, erase) => run(`${erase ? 'erase' : 'leave'} ${wik
 });
 
 const leaveForm = url => leaving?.wiki === url ? h('div', { class: 'band asking leaving', id: 'leaving', role: 'group', 'aria-label': 'この保存先を外す', tabindex: '-1' }, icon('caution'),
-  h('div', { class: 'says' }, h('p', null, 'この保存先を外すと、この PC では読み書きしなくなります。リポジトリは消えません。'), h('ul', { class: 'points' }, leaving.told.map(line => h('li', null, `${line}。`)))),
+  h('div', { class: 'says' }, h('p', null, 'この保存先を外すと、この PC では読み書きしなくなります。'), h('ul', { class: 'points' }, leaving.told.map(line => h('li', null, `${line}。`)))),
   h('p', { class: 'choose' }, leaving.left
     ? [button(`leave ${url}`, '外して、残しておく', '外しています…', () => leave(leaving, false), { class: 'small' }), button(`erase ${url}`, '外して、残っている分も消す', '消しています…', () => leave(leaving, true), { class: 'small' })]
     : button(`leave ${url}`, '外す', '外しています…', () => leave(leaving, false), { class: 'small' }),
@@ -335,6 +337,13 @@ function policyForm(url, { rules, scopes }) {
   ];
 }
 const opened = new Set();  // 開いてある折り畳み
+/** フォルダとプロジェクトの設定は、要る人にだけ、開いて見せる。 */
+const unfold = () => {
+  if (!now.ready) return;
+  if (!now.everywhere) opened.add('project');
+  if (now.folders.length || now.wikis.length > 1) opened.add('folders');
+};
+const fold = (name, title, ...inside) => h('details', { open: opened.has(name), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete'](name); } } }, h('summary', { data: { same: `open ${name}` } }, title), inside);
 
 // ---------------------------------------------------------------------------
 // プロジェクトで使う
@@ -472,7 +481,7 @@ const stores = () => [
   now.wikis.length > 1 ? h('div', { class: 'item' }, h('label', { for: 'set-wiki' }, 'ふだんの保存先'),
     h('select', { id: 'set-wiki', data: { same: 'set-wiki' }, on: { change: event => change({ wikis: [event.target.value, ...now.wikis.filter(u => u !== event.target.value)] }) } }, options(now.wikis.map(u => [u, label(u)]), now.wikis[0])),
     h('p', { class: 'soft' }, 'フォルダやプロジェクトで、保存先を決めていないときに使います。')) : null,
-  h('details', { open: opened.has('add'), on: { toggle: event => { opened[event.target.open ? 'add' : 'delete']('add'); } } }, h('summary', { data: { same: 'open add' } }, '別の保存先を追加する'),
+  fold('add', '別の保存先を追加する',
     h('p', { class: 'soft' }, '公開用と非公開用のように、知見を分けて置きたいときだけ使います。1 つで足りるなら、要りません。'), urlForm(false)),
 ];
 
@@ -481,14 +490,16 @@ const forMe = () => [
   asking ? h('div', { class: 'band asking', role: 'alert' }, icon('caution'), h('div', null, asking.told.map(line => h('p', null, `${line}。`)), h('p', null, '変えますか?')),
     h('button', { type: 'button', class: 'small', data: { same: 'asking yes' }, on: { click: event => settle(event, () => change(asking.set)) } }, '変える'), h('button', { type: 'button', class: 'small', data: { same: 'asking no' }, on: { click: event => settle(event, () => { asking = null; draw(); }) } }, 'やめる')) : null,
   raised ? [stores(), habits()] : [habits(), stores()],
-  h('h2', null, 'プロジェクトで使う'),
-  h('p', { class: 'soft' }, 'プロジェクトのフォルダに、設定のファイルを 1 つ(.llm-wiki.json)置きます。コミットすると、ほかの人にも同じ設定が効きます。', now.everywhere ? null : '今は、設定を置いたプロジェクトでだけ、AI が自分から wiki を使います。'),
-  form(findProject, field('folder', 'プロジェクトのフォルダ', null, { placeholder: example(), required: true }), button('find', '今の設定を見る', '見ています…', null, { class: 'button calm' }), trouble('find')),
-  place ? projectForm() : null,
-  h('h2', null, 'フォルダごとの設定'),
-  h('p', { class: 'soft' }, 'そのフォルダと、その下だけの設定です。プロジェクトの設定より先に効きます。この PC だけに残り、フォルダには何も置きません。'),
-  now.folders.length ? h('ul', { class: 'folders' }, now.folders.map(folder)) : null,
-  form(() => { if (typed.rule?.trim()) change({ folder: { path: typed.rule } }); }, field('rule', 'フォルダの場所', null, { placeholder: example(), required: true }), h('button', { type: 'submit' }, 'フォルダを足す')),
+  h('h2', null, 'フォルダやプロジェクトごとに変える'),
+  h('p', { class: 'soft' }, now.everywhere ? 'ふつうは要りません。決めていない所では、上の設定が効きます。' : '今は、「プロジェクトで使う」で設定を置いた所でだけ、AI が自分から wiki を使います。'),
+  fold('project', 'プロジェクトで使う',
+    h('p', { class: 'soft' }, 'プロジェクトのフォルダに、設定のファイルを 1 つ(.llm-wiki.json)置きます。コミットすると、ほかの人にも同じ設定が効きます。知見をプロジェクトの scope に分けて置くときも、ここで決めます。'),
+    form(findProject, field('folder', 'プロジェクトのフォルダ', null, { placeholder: example(), required: true }), button('find', '今の設定を見る', '見ています…', null, { class: 'button calm' }), trouble('find')),
+    place ? projectForm() : null),
+  fold('folders', 'フォルダごとの設定',
+    h('p', { class: 'soft' }, 'そのフォルダと、その下だけ、wiki を使わないことにしたり、保存先や書き方を変えたりします。プロジェクトの設定より先に効きます。この PC だけに残り、フォルダには何も置きません。'),
+    now.folders.length ? h('ul', { class: 'folders' }, now.folders.map(folder)) : null,
+    form(() => { if (typed.rule?.trim()) change({ folder: { path: typed.rule } }); }, field('rule', 'フォルダの場所', null, { placeholder: example(), required: true }), h('button', { type: 'submit' }, 'フォルダを足す'))),
   now.icons.length ? [h('h2', null, 'すぐに開くアイコン'),
     h('p', { class: 'soft' }, now.icon ? `${now.icons.join('と')}に置いてあります。開くと、wiki がブラウザで出ます。` : `${now.icons.join('と')}に「LLM Wiki」を置くと、いつでもダブルクリックで wiki を開けます。`),
     h('p', null, button('icon', now.icon ? 'アイコンを消す' : 'アイコンを置く', now.icon ? '消しています…' : '置いています…', () => putIcon(!now.icon))), trouble('icon')] : null,
@@ -545,6 +556,7 @@ async function start() {
       error.status === 401 ? h('p', null, framed ? 'この枠を閉じて、/wiki-settings と打つと、開き直せます。' : '/wiki-settings と打つか、「LLM Wiki」のアイコンから wiki を開いて「表示とキー」を押すと、開き直せます。') : null);
     return;
   }
+  unfold();
   draw();
 }
 
