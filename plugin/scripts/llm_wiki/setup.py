@@ -382,7 +382,7 @@ def set_up_project(folder: Path, url: str, scope: str, scopes: list[str], write:
         if path.is_file():
             how = f"今の中身は使えないので、作り直す({problem})" if problem else "wiki・scope・書き方だけを書き換える(ほかの項目は残す)"
             if isinstance(old := before.get("wiki"), str) and old and wiki_key(old) != wiki_key(url):
-                how += f"。使う wiki が {reveal(old)} から {url} に替わる"
+                how += f"。保存先が {reveal(old)} から {url} に替わる"
         changed.append(f"{PROJECT_FILE}: {how}")
         if not dry_run:
             write_text(path, json.dumps(project, ensure_ascii=False, indent=2) + "\n")

@@ -234,9 +234,9 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text>{rule.path}</Text>
         <Box gap={2} flexWrap="wrap">
-          {rule.used && now.wikis.length > 1 && Pick(`wiki ${rule.path}`, 'wiki', [{ value: '-', label: rule.above?.wiki ? `上のフォルダと同じ(${now.names[rule.above.wiki] ?? rule.above.wiki})` : 'いつもの wiki' }, ...wikis], rule.wiki || '-',
+          {rule.used && now.wikis.length > 1 && Pick(`wiki ${rule.path}`, '保存先', [{ value: '-', label: rule.above?.wiki ? `上のフォルダと同じ(${now.names[rule.above.wiki] ?? rule.above.wiki})` : 'ふだんの保存先' }, ...wikis], rule.wiki || '-',
             wiki => change($, { folder: { path: rule.path, wiki: wiki === '-' ? '' : wiki } }))}
-          {rule.used && Pick(`write ${rule.path}`, '書き方', [{ value: '-', label: rule.above?.write ? `上のフォルダと同じ(${now.choices.write.find(([v]) => v === rule.above?.write)?.[1] ?? ''})` : 'いつもの書き方' }, ...named(now.choices.write)], rule.write || '-',
+          {rule.used && Pick(`write ${rule.path}`, '書き方', [{ value: '-', label: rule.above?.write ? `上のフォルダと同じ(${now.choices.write.find(([v]) => v === rule.above?.write)?.[1] ?? ''})` : 'ふだんの書き方' }, ...named(now.choices.write)], rule.write || '-',
             write => change($, { folder: { path: rule.path, write: write === '-' ? '' : write } }))}
           <Button key={`off ${rule.path}`} onPress={() => change($, { folder: { path: rule.path, off: rule.used } })}>{rule.used ? '使わないことにする' : '使うことにする'}</Button>
           <Button key={`forget ${rule.path}`} onPress={() => change($, { forget: rule.path })}>設定を消す</Button>
@@ -371,17 +371,25 @@ export const register: Register = on => {
             <Button key="no" onPress={() => update($, asking, () => null)}>やめる</Button>
           </Box>
         </Box>}
+        <Text bold>AI の動き方</Text>
         {choice('write', '新しいページの書き方', now.write, write => ({ write }), [...now.choices.mine, ...now.choices.write])}
         {choice('everywhere', 'AI が自分から使う所', now.everywhere ? 'on' : 'off', value => ({ everywhere: value === 'on' }))}
         {choice('submit', 'いつ公開するか', now.submit, submit => ({ submit }))}
-        {now.wikis.length > 1 && Pick('default', 'いつもの wiki', wikis, now.wikis[0] ?? '', url => change($, { wikis: [url, ...now.wikis.filter(u => u !== url)] }))}
-        <Text bold>使う wiki と、このプロジェクトの設定</Text>
-        {found.map(wiki)}
+        <Text bold>知見の保存先</Text>
+        <Text dimColor>AI が確かめた知見を読み書きする、Git リポジトリです。</Text>
+        {found.length ? found.map(wiki) : wikis.map(one => <Text>{one.label}</Text>)}
+        {now.wikis.length > 1 && Pick('default', 'ふだんの保存先', wikis, now.wikis[0] ?? '', url => change($, { wikis: [url, ...now.wikis.filter(u => u !== url)] }))}
+        <Box gap={2} flexWrap="wrap">
+          {again}
+          <Button key="wide" onPress={() => wide($)}>保存先を追加する・外す(ブラウザで設定する)</Button>
+        </Box>
+        <Text bold>このプロジェクトの設定</Text>
+        {!plan && <Text dimColor>「今の様子を見る」を押すと出ます。</Text>}
         {plan && (mine?.started || plan.was) && <Box flexDirection="column">
           <Text>{plan.folder}</Text>
           <Text dimColor>{[plan.exists ? 'もう設定があります。' : 'まだ設定がありません。', plan.problem && `今の設定は使えません(${plan.problem})。`, ...plan.notes.map(line => `${line}。`)].join('')}</Text>
-          {plan.was && <Text color="warning">{`今の設定の wiki(${plan.was})は、この PC に登録していません。使ってよいリポジトリなら、先にブラウザの設定で足してください。ここで別の wiki を選ぶと、このプロジェクトを使う全員の設定が替わります。`}</Text>}
-          {(now.wikis.length > 1 || plan.was) ? Pick('project wiki', 'wiki', plan.wiki ? wikis : [{ value: '-', label: '選んでください' }, ...wikis], plan.wiki || '-', wiki => set({ wiki: wiki === '-' ? '' : wiki, scope: '' })) : <Text>{`wiki: ${now.names[plan.wiki] ?? plan.wiki}`}</Text>}
+          {plan.was && <Text color="warning">{`今の設定の保存先(${plan.was})は、この PC に登録していません。使ってよいリポジトリなら、先にブラウザの設定で追加してください。ここで別の保存先を選ぶと、このプロジェクトを使う全員の設定が替わります。`}</Text>}
+          {(now.wikis.length > 1 || plan.was) ? Pick('project wiki', '保存先', plan.wiki ? wikis : [{ value: '-', label: '選んでください' }, ...wikis], plan.wiki || '-', wiki => set({ wiki: wiki === '-' ? '' : wiki, scope: '' })) : <Text>{`保存先: ${now.names[plan.wiki] ?? plan.wiki}`}</Text>}
           {mine?.started && Pick('project scope', 'scope', [{ value: '-', label: '決めない(common だけを使う)' }, ...new Set([...(mine?.scopes ?? []), plan.scope].filter(name => name && name !== 'common'))].map(one => typeof one === 'string' ? { value: one, label: one } : one), plan.scope || '-', scope => set({ scope: scope === '-' ? '' : scope }))}
           {mine?.started && Pick('project write', '新しいページの書き方', [{ value: '-', label: '決めない' }, ...named(now.choices.write)], plan.write || '-', write => set({ write: write === '-' ? '' : write }))}
           {mine?.started && <Text dimColor>書き方は、自分で決めていない人にだけ、使われます。</Text>}
@@ -389,10 +397,6 @@ export const register: Register = on => {
           {plan.changed.map(line => <Text>{line}</Text>)}
           {mine?.started && <Box>{plan.changed.length ? <Button key="write files" onPress={() => place($, true)}>このとおりに書く</Button> : <Button key="preview" onPress={() => place($, false)}>書くファイルを見る</Button>}</Box>}
         </Box>}
-        <Box gap={2} flexWrap="wrap">
-          {again}
-          <Button key="wide" onPress={() => wide($)}>wiki を足す・外す(ブラウザで設定する)</Button>
-        </Box>
         <Text bold>フォルダごとの設定(その下にも効く)</Text>
         {now.folders.map(folder)}
         {here && !now.folders.some(rule => rule.path === here) && <Button key="here" onPress={() => change($, { folder: { path: here } })}>{`このフォルダを足す(${here})`}</Button>}

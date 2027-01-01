@@ -308,9 +308,9 @@ def remove(person: dict, url: str, erase: bool = False, seen: str = "", yes: boo
             before = setup.settings_of(person)
             after, _ = setup.save_settings({}, mark=chosen, dry_run=not yes, without=mine)
             changed = [new["path"] for old, new in zip(before["folders"], after["folders"]) if {**old, "path": ""} != {**new, "path": ""}]
-            told += [*([f"いつもの wiki が、{after['wikis'][0]} に替わる"] if after["wikis"] and before["wikis"][0] == mine else []),
-                     *([f"この wiki を使うことにしていたフォルダを、「使わない」にする: {'、'.join(changed)}"] if changed else []),
-                     *(["使う wiki が無くなるので、「AI が自分から使う所」を、「設定を置いたプロジェクトだけ」に戻す"] if before["everywhere"] and not after["everywhere"] else [])]
+            told += [*([f"ふだんの保存先が、{after['wikis'][0]} に替わる"] if after["wikis"] and before["wikis"][0] == mine else []),
+                     *([f"この保存先を使うことにしていたフォルダを、「使わない」にする: {'、'.join(changed)}"] if changed else []),
+                     *(["保存先が無くなるので、「AI が自分から使う所」を、「設定を置いたプロジェクトだけ」に戻す"] if before["everywhere"] and not after["everywhere"] else [])]
         stuck = repo.erase(copy=not unsure) if yes and repo.dir.exists() and goes else []
         if yes and mine and repo.state().get("url"):
             repo.update_state(left=True)  # 足し直すまで、別の URL で足すときに比べる(left_urls)
@@ -372,14 +372,14 @@ def exposed(folder: Path, url: str) -> str:
     return "このプロジェクトは、ログインしなくても読めます。コミットすると、wiki の URL と scope の名前が、だれにでも見えます(wiki の中身は見えません)。見せたくなければ、ここには書かずに、フォルダごとの設定で、この PC だけの設定にしてください(scope は使えません)。"
 
 
-OPEN = "このリポジトリは、ログインしなくても読めます。AI が書いたページと根拠(コマンドの出力など)は、だれにでも見えます。見せてよい wiki でなければ、リポジトリを非公開にするか、この wiki を外してください。"
+OPEN = "このリポジトリは、ログインしなくても読めます。AI が書いたページと根拠(コマンドの出力など)は、だれにでも見えます。見せてよい中身でなければ、リポジトリを非公開にするか、この保存先を外してください。"
 
 
 def known(person: dict, url: object) -> Repo:
     """画面から指された wiki。登録してあるものだけを扱う。"""
     mine = setup.registered(person, url) if isinstance(url, str) and url else None
     if mine is None:
-        raise WikiError("登録していない wiki です。先に、この画面で足してください", state="errors")
+        raise WikiError("登録していない wiki です。先に、この画面で保存先に追加してください", state="errors")
     return Repo(mine)
 
 
