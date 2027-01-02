@@ -59,11 +59,12 @@ async function run(name, act, next = '') {
   if (busy) return false;
   busy = name;
   const from = tab;
-  delete failed[name];
+  let said = '';
+  for (const other in failed) if (kin(other) === kin(name)) delete failed[other];
   hush();
   draw();
   try {
-    await act();
+    said = await act();
     return true;
   } catch (error) {
     failed[name] = error.message;
@@ -74,10 +75,12 @@ async function run(name, act, next = '') {
     const shown = document.getElementById(idOf('failed', name));
     if (shown) shown.focus();
     else if (failed[name] && tab !== from) say(`「${TABS.find(([key]) => key === from)[1]}」タブでした操作が、できませんでした。理由は、そのタブに出ています。`);  // 待つ間にタブを移った
-    else if (tab !== from) away(Object.keys(notes), from);
+    else if (tab !== from) away() || say(said || `「${TABS.find(([key]) => key === from)[1]}」タブでした操作が、終わりました。`);
     else if (next) onward(main.querySelector(next));
   }
 }
+/** ひと続きの操作。どれかを押し直したら、前にできなかった理由は、まとめて消す。 */
+const kin = name => name.replace(/^(remove|leave|erase) /, 'remove ').replace(/^(preview|write)$/, 'find');
 const failed = {};  // 操作の名前 → できなかった理由。押したボタンのそばに出す
 const notes = {};   // 操作か部品の名前 → 結果の短い知らせ { text, kind, undo }。次に何かをするまで、そのそばに出しておく
 const hush = () => { for (const name in notes) delete notes[name]; };
@@ -85,17 +88,24 @@ const hush = () => { for (const name in notes) delete notes[name]; };
 const hear = text => {
   const box = document.getElementById('heard');
   box.textContent = '';
-  setTimeout(() => { box.textContent = text; }, 50);  // 同じ文が続いても、読み上げられるように
+  clearTimeout(hearing);
+  hearing = setTimeout(() => { box.textContent = text; }, 50);  // 同じ文が続いても、読み上げられるように
 };
+let hearing = 0;
 /** 結果を、操作した所のそばに出す。描き直すのは、呼んだ側。 */
 const tell = (name, text, kind = 'done', undo = null) => {
   notes[name] = { text, kind, undo };
   hear(text);
 };
-/** 待つ間にタブを移った人には、そばの知らせが見えないので、画面の隅に出す。 */
-const away = (names, from) => {
-  const text = names.map(name => notes[name]?.text ?? '').join('');
-  if (tab !== from && text) say(text);
+/** 待つ間にタブを移った人には、そばの知らせが見えないので、画面の隅に出す。できなかったものがあれば、そちらだけにする。出したら true。 */
+const away = () => {
+  const all = Object.values(notes).filter(({ kind }) => kind !== 'wait');
+  const bad = all.filter(({ kind }) => kind === 'bad');
+  const shown = bad.length ? bad : all;
+  if (!shown.length) return false;
+  clearTimeout(hearing);  // 隅の知らせも読み上げられるので、2 回読ませない
+  say([...new Set(shown.map(({ text }) => text))].join(''), shown.length === 1 ? shown[0].undo : null);
+  return true;
 };
 const note = name => {
   const { text, kind, undo } = notes[name] ?? {};
@@ -161,11 +171,11 @@ const row = (id, title, what, control, ...below) => h('div', { class: 'setting' 
 const wishes = new Map();  // 部品の id → 選んだ値 { value }。書き終わるまで、前の値ではなく、こちらを見せる(続けて選んだときに、取り違えない)
 const shown = (id, value) => wishes.has(id) ? wishes.get(id).value : value;
 /** 部品で選んだ値をすぐに見せて、書く。 */
-function choose(id, value, set, at = id) {
+function choose(id, value, set, at = id, more = {}) {
   const wish = { value };
   wishes.set(id, wish);
+  change(set, at, { ...more, id, stale: () => wishes.get(id) !== wish, settled: () => { if (wishes.get(id) === wish) wishes.delete(id); } });
   draw();
-  change(set, at, { settled: () => { if (wishes.get(id) === wish) wishes.delete(id); } });
 }
 
 /** 1 つを選ぶメニュー。rows は [値, 名前, 説明]。names は、名前を書いた要素の id。what は、説明を書いた要素の id。 */
@@ -207,27 +217,36 @@ const flip = (id, name, on, set, [yes, no]) => h('button', { type: 'button', rol
 let last = Promise.resolve();
 const change = (set, at, more) => {
   const from = tab;
+  hush();  // 消すのは、人が選んだとき。順番を待っていた分が、前の分のできなかった知らせを消さないように
   return last = last.then(() => save(set, at, from, more));
 };
-/** sure は、公開されるものがあると見せた後で、「変える」を押したときだけ付ける。settled は、書き終わったか、書かないと決まったときに呼ぶ。 */
-async function save(set, at, from, { done = set.everywhere === undefined ? '保存しました。' : '保存しました。AI への案内は、次に始めるセッションから効きます。', undo = null, sure = false, settled = () => {} } = {}) {
-  hush();
+/** id は、選んだ部品。stale は、同じ部品で選び直したか(選び直したら、前に選んだ分は書かない)。sure は、公開されるものがあると見せた後で、「変える」を押したときだけ付ける。settled は、書き終わったか、書かないと決まったときに呼ぶ。 */
+async function save(set, at, from, { done = set.everywhere === undefined ? '保存しました。' : '保存しました。AI への案内は、次に始めるセッションから効きます。', undo = null, id = at, stale = () => false, sure = false, settled = () => {} } = {}) {
+  if (stale()) return;
+  const report = (text, kind, back) => {
+    if (notes[at]?.kind === 'bad' && notes[at].id !== id) return;  // 同じ行の、ほかの部品でできなかった知らせを残す
+    tell(at, text, kind, back);
+    notes[at].id = id;
+  };
+  const off = () => { if (tab !== from) away(); };
   if (busy) {
     settled();
-    tell(at, 'ほかの操作の途中だったので、書いていません。もう一度選んでください。', 'bad');
+    report('ほかの操作の途中だったので、書いていません。もう一度選んでください。', 'bad');
     draw();
-    return away([at], from);
+    off();
+    return;
   }
-  const slow = setTimeout(() => { tell(at, '保存しています…', 'wait'); draw(); }, 400);
+  const slow = setTimeout(() => { report('保存しています…', 'wait'); draw(); }, 400);
   try {
     if (set.submit && !sure) {
       const { told } = await send(set, false);
       if (told.length) {
-        hush();
+        if (notes[at]?.kind === 'wait') delete notes[at];
+        if (stale()) return;
         asking = { set, told };
         settled();
         draw();
-        const first = main.querySelector('.asking button');
+        const first = main.querySelector('[data-same="asking yes"]');
         if (first) first.focus();
         else if (tab === from) hear('公開のしかたは、まだ変えていません。メニューを閉じると、変えるかを選べます。');
         else say('公開のしかたは、まだ変えていません。「自分の設定」タブで、変えるかを選んでください。');
@@ -238,16 +257,16 @@ async function save(set, at, from, { done = set.everywhere === undefined ? '保�
     now = await send(set, true);
     if (set.everywhere === false) opened.add('project');
     if (set.folder?.path === typed.rule) typed.rule = '';
-    tell(at, done, 'done', undo);
+    report(done, 'done', undo);
   } catch (error) {
     if (set.submit || error.status === 409) asking = null;
     if (error.status === 409) now = await call('/api/settings').catch(() => now);
-    tell(at, error.status === 409 ? 'ほかの所で設定が変わっていたので、書かずに、今の設定を出し直しました。もう一度選んでください。' : error.message, 'bad');
+    report(error.status === 409 ? 'ほかの所で設定が変わっていたので、書かずに、今の設定を出し直しました。もう一度選んでください。' : error.message, 'bad');
   } finally {
     clearTimeout(slow);
     settled();
     draw();
-    away([at], from);
+    off();
   }
 }
 
@@ -492,9 +511,10 @@ const project = yes => run(yes ? 'write' : 'preview', async () => {
   const done = await ask({ do: 'project', folder: place.folder, wiki: place.wiki, scope: place.scope, write: place.write, yes });
   if (!yes) {
     place = { ...place, changed: done.changed, exposed: done.exposed };
-    return;
+    return '';
   }
   place = { ...place, now: done, changed: null, exposed: '', wrote: true };
+  return 'プロジェクトの設定を書きました。変わったファイルをコミットすると、ほかの人にも同じ設定が効きます。';
 }, yes ? '.wrote' : '[data-same="write"]');
 
 function projectForm() {
@@ -593,8 +613,11 @@ const forAll = () => [
 ];
 
 /** 確かめる枠は、答えると無くなるので、元の選ぶ欄へ戻す。枠のボタンはこちらで選んであるので、キーかマウスかは、押した出来事で見分ける(キーなら detail が 0)。 */
-const settle = async (event, answer) => {
-  await answer();
+const settle = (event, answer) => {
+  if (!asking) return;  // 続けて 2 回押した
+  const { set } = asking;
+  asking = null;
+  answer(set);
   if (landed) landed.byKey = event.detail === 0;
   onward(document.getElementById('set-submit'));
 };
@@ -607,8 +630,8 @@ const troubled = () => now.wikis.some(url => {
 
 /** ためてあった書き込みが公開されるときに、変えてよいかを、選んだ所で確かめる。 */
 const publishing = () => asking ? h('div', { class: 'band asking', role: 'group', 'aria-labelledby': 'asking-what' }, icon('caution'), h('div', { class: 'says', id: 'asking-what' }, asking.told.map(line => h('p', null, `${line}。`)), h('p', null, '変えますか?')),
-  h('p', { class: 'choose' }, h('button', { type: 'button', class: 'small', 'aria-describedby': 'asking-what', data: { same: 'asking yes' }, on: { click: event => settle(event, () => change(asking.set, 'set-submit', { sure: true })) } }, '変える'),
-    h('button', { type: 'button', class: 'small', data: { same: 'asking no' }, on: { click: event => settle(event, () => { asking = null; draw(); }) } }, 'やめる'))) : null;
+  h('p', { class: 'choose' }, h('button', { type: 'button', class: 'small', 'aria-describedby': 'asking-what', data: { same: 'asking yes' }, on: { click: event => settle(event, set => choose('set-submit', set.submit, set, 'set-submit', { sure: true })) } }, '変える'),
+    h('button', { type: 'button', class: 'small', data: { same: 'asking no' }, on: { click: event => settle(event, draw) } }, 'やめる'))) : null;
 
 const habits = () => [
   h('h2', null, 'AI の動き方'),
