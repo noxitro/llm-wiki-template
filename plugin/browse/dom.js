@@ -2,7 +2,7 @@
 // wiki の中身は、だれが書いたか分からない入力として扱う。HTML の文字列は作らず、いつも文字として入れる。
 
 const ATTRS = new Set(['role', 'type', 'name', 'for', 'title', 'id', 'open', 'hidden', 'disabled', 'tabindex', 'placeholder', 'autocomplete', 'autocapitalize', 'autofocus', 'spellcheck', 'min', 'max', 'step', 'rel', 'target',
-  'colspan', 'rowspan', 'scope', 'headers', 'lang', 'start', 'popover', 'inputmode', 'enterkeyhint', 'datetime', 'closedby', 'inert', 'maxlength', 'width', 'height', 'download', 'action', 'required', 'rows']);
+  'colspan', 'rowspan', 'scope', 'headers', 'lang', 'start', 'popover', 'inputmode', 'enterkeyhint', 'datetime', 'closedby', 'inert', 'maxlength', 'width', 'height', 'download', 'action', 'required', 'rows', 'novalidate']);
 
 const VERBATIM = new Set(['code', 'pre', 'kbd']);  // ブラウザの翻訳で、名前やコマンドを変えさせない
 
@@ -134,7 +134,7 @@ export function icon(name, label) {
 /** 絵だけのボタン。名前は、読み上げと、触れたとき・キーで選んだときの札の両方に使う。 */
 export const tool = (name, label, act, props) => h('button', { type: 'button', class: 'tool', 'aria-label': label, ...props, on: { click: act, ...props?.on } }, icon(name));
 
-/** button を押すと、すぐ下に開く小窓。外を押すか Esc で閉じる。 */
+/** button を押すと、すぐ下(下が狭ければ、上)に開く小窓。外を押すか Esc で閉じる。 */
 export function drop(button, css, ...inside) {
   const box = h('div', { class: css, popover: 'auto' }, inside);
   button.popoverTargetElement = box;
@@ -142,9 +142,15 @@ export function drop(button, css, ...inside) {
     if (event.newState !== 'open') return;
     const at = button.getBoundingClientRect();
     const wide = document.documentElement.clientWidth;
-    box.style.insetBlock = `${at.bottom + 4}px auto`;
+    const [under, over] = [innerHeight - at.bottom - 12, at.top - 12];
+    const up = under < 180 && over > under;  // 画面の下の端では、上に開く
+    box.style.insetBlock = up ? `auto ${innerHeight - at.top + 4}px` : `${at.bottom + 4}px auto`;
     box.style.insetInline = at.left + at.right > wide ? `auto ${Math.max(8, wide - at.right)}px` : `${Math.max(8, at.left)}px auto`;
-    box.style.maxBlockSize = `${Math.max(160, innerHeight - at.bottom - 12)}px`;
+    box.style.maxBlockSize = `${Math.max(160, up ? over : under)}px`;
+  });
+  box.addEventListener('toggle', event => {
+    const at = event.newState === 'open' && box.getBoundingClientRect();  // 幅は、開くまで分からない
+    if (at && (at.left < 8 || at.right > document.documentElement.clientWidth - 8)) box.style.insetInline = at.left < 8 ? '8px auto' : 'auto 8px';
   });
   return box;
 }
