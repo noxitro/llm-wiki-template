@@ -74,6 +74,7 @@ async function run(name, act, next = '') {
     const shown = document.getElementById(idOf('failed', name));
     if (shown) shown.focus();
     else if (failed[name] && tab !== from) say(`「${TABS.find(([key]) => key === from)[1]}」タブでした操作が、できませんでした。理由は、そのタブに出ています。`);  // 待つ間にタブを移った
+    else if (tab !== from) away(Object.keys(notes), from);
     else if (next) onward(main.querySelector(next));
   }
 }
@@ -90,6 +91,11 @@ const hear = text => {
 const tell = (name, text, kind = 'done', undo = null) => {
   notes[name] = { text, kind, undo };
   hear(text);
+};
+/** 待つ間にタブを移った人には、そばの知らせが見えないので、画面の隅に出す。 */
+const away = (names, from) => {
+  const text = names.map(name => notes[name]?.text ?? '').join('');
+  if (tab !== from && text) say(text);
 };
 const note = name => {
   const { text, kind, undo } = notes[name] ?? {};
@@ -130,6 +136,7 @@ const radios = (name, title, rows, value, pick, hint, required = false) => h('fi
   lack(name, 'どれかを選んでください。'));
 /** 要る欄が空なら、送らずに、その欄のそばに書いて、最初の欄へ移る。 */
 function filled(inside) {
+  for (const name in failed) if (inside.contains(document.getElementById(idOf('failed', name)))) delete failed[name];  // 押し直したら、前にできなかった理由は、もう古い
   const needed = [...inside.querySelectorAll('[required]')];
   const empty = needed.filter(el => el.type === 'radio' ? !needed.some(other => other.name === el.name && other.checked) : !el.value.trim()).map(el => el.dataset.need);
   for (const el of needed) amiss.delete(el.dataset.need);
@@ -151,12 +158,22 @@ const row = (id, title, what, control, ...below) => h('div', { class: 'setting' 
   h('div', null, h('p', { class: 'called', id: `${id}-name` }, title), what ? h('p', { class: 'soft', id: `${id}-what` }, what) : null),
   control, below);
 
-/** 1 つを選ぶメニュー。rows は [値, 名前, 説明]。names は、名前を書いた要素の id。 */
-function menu(id, names, value, rows, pick, off = false) {
-  const button = h('button', { type: 'button', class: 'button opens', id, disabled: off, 'aria-disabled': busy ? 'true' : null, 'aria-haspopup': 'menu', 'aria-labelledby': `${names} ${id}`, data: { same: id },
+const wishes = new Map();  // 部品の id → 選んだ値 { value }。書き終わるまで、前の値ではなく、こちらを見せる(続けて選んだときに、取り違えない)
+const shown = (id, value) => wishes.has(id) ? wishes.get(id).value : value;
+/** 部品で選んだ値をすぐに見せて、書く。 */
+function choose(id, value, set, at = id) {
+  const wish = { value };
+  wishes.set(id, wish);
+  draw();
+  change(set, at, { settled: () => { if (wishes.get(id) === wish) wishes.delete(id); } });
+}
+
+/** 1 つを選ぶメニュー。rows は [値, 名前, 説明]。names は、名前を書いた要素の id。what は、説明を書いた要素の id。 */
+function menu(id, names, value, rows, pick, { off = false, what = null } = {}) {
+  const button = h('button', { type: 'button', class: 'button opens', id, disabled: off, 'aria-disabled': busy ? 'true' : null, 'aria-haspopup': 'menu', 'aria-labelledby': `${names} ${id}`, 'aria-describedby': what, data: { same: id },
     on: { click: event => { if (busy) event.preventDefault(); }, keydown: event => { if (!busy && ['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); box.showPopover({ source: button }); } } } },
   h('span', null, rows.find(([v]) => v === value)?.[1] ?? value), icon('down'));
-  const items = rows.map(([v, name, what]) => h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(v === value), tabindex: '-1', on: { click: () => { box.hidePopover(); if (v !== value) pick(v); } } },
+  const items = rows.map(([v, name, what]) => h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(v === value), tabindex: '-1', on: { click: () => { box.hidePopover(); if (v !== value || late) pick(v); } } },
     icon('check'), h('span', null, name, what ? h('span', { class: 'soft' }, what) : null)));
   const box = drop(button, 'menu single', items);
   box.setAttribute('role', 'menu');
@@ -188,36 +205,49 @@ const flip = (id, name, on, set, [yes, no]) => h('button', { type: 'button', rol
 
 /** 選んだ設定を書いて、結果を at(部品か節の名前)のそばに出す。ほかの所で変わっていたら、書かずに今の設定を出し直す。続けて選んだものは、順に書く。 */
 let last = Promise.resolve();
-const change = (...asked) => last = last.then(() => save(...asked));
-async function save(set, at, done = set.everywhere === undefined ? '保存しました。' : '保存しました。AI への案内は、次に始めるセッションから効きます。', undo = null) {
-  if (busy) return draw();
+const change = (set, at, more) => {
+  const from = tab;
+  return last = last.then(() => save(set, at, from, more));
+};
+/** sure は、公開されるものがあると見せた後で、「変える」を押したときだけ付ける。settled は、書き終わったか、書かないと決まったときに呼ぶ。 */
+async function save(set, at, from, { done = set.everywhere === undefined ? '保存しました。' : '保存しました。AI への案内は、次に始めるセッションから効きます。', undo = null, sure = false, settled = () => {} } = {}) {
   hush();
+  if (busy) {
+    settled();
+    tell(at, 'ほかの操作の途中だったので、書いていません。もう一度選んでください。', 'bad');
+    draw();
+    return away([at], from);
+  }
   const slow = setTimeout(() => { tell(at, '保存しています…', 'wait'); draw(); }, 400);
   try {
-    if (set.submit && !asking) {
+    if (set.submit && !sure) {
       const { told } = await send(set, false);
       if (told.length) {
         hush();
         asking = { set, told };
+        settled();
         draw();
         const first = main.querySelector('.asking button');
         if (first) first.focus();
+        else if (tab === from) hear('公開のしかたは、まだ変えていません。メニューを閉じると、変えるかを選べます。');
         else say('公開のしかたは、まだ変えていません。「自分の設定」タブで、変えるかを選んでください。');
         return;
       }
     }
-    asking = null;
+    if (set.submit) asking = null;
     now = await send(set, true);
     if (set.everywhere === false) opened.add('project');
     if (set.folder?.path === typed.rule) typed.rule = '';
     tell(at, done, 'done', undo);
   } catch (error) {
-    asking = null;
+    if (set.submit || error.status === 409) asking = null;
     if (error.status === 409) now = await call('/api/settings').catch(() => now);
     tell(at, error.status === 409 ? 'ほかの所で設定が変わっていたので、書かずに、今の設定を出し直しました。もう一度選んでください。' : error.message, 'bad');
   } finally {
     clearTimeout(slow);
+    settled();
     draw();
+    away([at], from);
   }
 }
 
@@ -258,7 +288,6 @@ async function look(url) {
 
 /** wiki を変える操作。返事に、変わった後の様子が入っている。できて、押したボタンが無くなったら、next へ移る。 */
 const act = (name, url, asked, text, next) => run(name, async () => {
-  const from = tab;
   let state;
   try {
     state = await ask({ ...asked, wiki: url, yes: true });
@@ -267,9 +296,7 @@ const act = (name, url, asked, text, next) => run(name, async () => {
     throw error;
   }
   about.set(url, { state });
-  const said = [text, ...state.told.map(line => `${line}。`)].join('');
-  tell(name, said);
-  if (tab !== from) say(said);  // 待つ間にタブを移った人には、そばの知らせが見えない
+  tell(name, [text, ...state.told.map(line => `${line}。`)].join(''));
 }, next && `[data-same="${CSS.escape(next)}"]`);
 
 const urlForm = first => form(register,
@@ -499,8 +526,9 @@ function projectForm() {
 /** 説明には、いま選んでいるものの意味を出す。ほかの選択肢の意味は、メニューの中に出る。 */
 function choice(name, title, value, set, rows = now.choices[name], ...below) {
   const id = `set-${name}`;
-  return row(id, title, [rows.find(([v]) => v === value)?.[2], name === 'everywhere' && value === 'on' ? '(セッションの初めに、プラグインが、AI に短い案内を渡します)' : null],
-    menu(id, `${id}-name`, value, rows, picked => change(set(picked), id)), below, note(id));
+  const at = shown(id, value);
+  return row(id, title, [rows.find(([v]) => v === at)?.[2], name === 'everywhere' && at === 'on' ? '(セッションの初めに、プラグインが、AI に短い案内を渡します)' : null],
+    menu(id, `${id}-name`, at, rows, picked => choose(id, picked, set(picked)), { what: `${id}-what` }), below, note(id));
 }
 
 function folder(rule) {
@@ -509,13 +537,13 @@ function folder(rule) {
   const id = idOf('folder', path);
   const usual = (name, above) => (above ? `上のフォルダと同じ(${above})` : `ふだんの${name}`);
   const pick = (key, name, rows) => h('div', { class: 'pair' }, h('span', { id: `${id}-${key}-name` }, name),
-    menu(`${id}-${key}`, `${id} ${id}-${key}-name`, rule[key] ?? '', rows, value => change({ folder: { path, [key]: value } }, id), !rule.used));
+    menu(`${id}-${key}`, `${id} ${id}-${key}-name`, shown(`${id}-${key}`, rule[key] ?? ''), rows, value => choose(`${id}-${key}`, value, { folder: { path, [key]: value } }, id), { off: !rule.used }));
   return h('li', null, h('div', { class: 'head' }, h('p', { class: 'place', id, tabindex: '-1' }, path),
-    flip(`${id}-used`, `${path} で wiki を使う`, rule.used, on => change({ folder: { path, off: !on } }, id), ['使う', '使わない'])),
+    flip(`${id}-used`, `${path} で wiki を使う`, shown(`${id}-used`, rule.used), on => choose(`${id}-used`, on, { folder: { path, off: !on } }, id), ['使う', '使わない'])),
   h('div', { class: 'set' },
     now.wikis.length > 1 || rule.wiki ? pick('wiki', '保存先', [['', usual('保存先', wiki && label(wiki))], ...now.wikis.map(u => [u, label(u)])]) : null,
     pick('write', '書き方', [['', usual('書き方', now.choices.write.find(([v]) => v === write)?.[1])], ...now.choices.write]),
-    h('button', { type: 'button', class: 'small', 'aria-label': `${path} の設定を消す`, on: { click: () => change({ forget: path }, 'folders', `${path} の設定を消しました。`, () => change({ folder: rule }, 'folders', '元に戻しました。')) } }, '消す')),
+    h('button', { type: 'button', class: 'small', 'aria-label': `${path} の設定を消す`, on: { click: () => change({ forget: path }, 'folders', { done: `${path} の設定を消しました。`, undo: () => change({ folder: rule }, 'folders', { done: '元に戻しました。' }) }) } }, '消す')),
   note(id));
 }
 
@@ -578,8 +606,8 @@ const troubled = () => now.wikis.some(url => {
 });
 
 /** ためてあった書き込みが公開されるときに、変えてよいかを、選んだ所で確かめる。 */
-const publishing = () => asking ? h('div', { class: 'band asking', role: 'alert' }, icon('caution'), h('div', { class: 'says' }, asking.told.map(line => h('p', null, `${line}。`)), h('p', null, '変えますか?')),
-  h('p', { class: 'choose' }, h('button', { type: 'button', class: 'small', data: { same: 'asking yes' }, on: { click: event => settle(event, () => change(asking.set, 'set-submit')) } }, '変える'),
+const publishing = () => asking ? h('div', { class: 'band asking', role: 'group', 'aria-labelledby': 'asking-what' }, icon('caution'), h('div', { class: 'says', id: 'asking-what' }, asking.told.map(line => h('p', null, `${line}。`)), h('p', null, '変えますか?')),
+  h('p', { class: 'choose' }, h('button', { type: 'button', class: 'small', 'aria-describedby': 'asking-what', data: { same: 'asking yes' }, on: { click: event => settle(event, () => change(asking.set, 'set-submit', { sure: true })) } }, '変える'),
     h('button', { type: 'button', class: 'small', data: { same: 'asking no' }, on: { click: event => settle(event, () => { asking = null; draw(); }) } }, 'やめる'))) : null;
 
 const habits = () => [
@@ -596,7 +624,7 @@ const stores = () => [
   note('stores'),
   h('ul', { class: 'folders' }, now.wikis.map(oneWiki)),
   now.wikis.length > 1 ? row('set-wiki', 'ふだんの保存先', 'フォルダやプロジェクトで、保存先を決めていないときに使います。選ぶと、すぐに保存されます。',
-    menu('set-wiki', 'set-wiki-name', now.wikis[0], now.wikis.map(u => [u, label(u)]), url => change({ wikis: [url, ...now.wikis.filter(u => u !== url)] }, 'set-wiki')), note('set-wiki')) : null,
+    menu('set-wiki', 'set-wiki-name', shown('set-wiki', now.wikis[0]), now.wikis.map(u => [u, label(u)]), url => choose('set-wiki', url, { wikis: [url, ...now.wikis.filter(u => u !== url)] }), { what: 'set-wiki-what' }), note('set-wiki')) : null,
   fold('add', '別の保存先を追加する',
     h('p', { class: 'soft' }, '公開用と非公開用のように、知見を分けて置きたいときだけ使います。1 つで足りるなら、要りません。'), urlForm(false)),
 ];
@@ -611,10 +639,10 @@ const forMe = () => [
     form(findProject, field('folder', 'プロジェクトのフォルダ', null, { placeholder: example(), required: true }), button('find', '今の設定を見る', '見ています…', null, { class: 'button calm' }), trouble('find')),
     place ? projectForm() : null),
   fold('folders', 'フォルダごとの設定',
-    h('p', { class: 'soft' }, 'そのフォルダと、その下だけ、wiki を使わないことにしたり、保存先や書き方を変えたりします。プロジェクトの設定より先に効きます。この PC だけに残り、フォルダには何も置きません。'),
+    h('p', { class: 'soft' }, 'そのフォルダと、その下だけ、wiki を使わないことにしたり、保存先や書き方を変えたりします。プロジェクトの設定より先に効きます。この PC だけに残り、フォルダには何も置きません。', now.folders.length ? '下の一覧の変更は、すぐに保存されます。' : null),
     now.folders.length ? h('ul', { class: 'folders' }, now.folders.map(folder)) : null,
     note('folders'),
-    form(() => change({ folder: { path: typed.rule } }, 'rule', 'フォルダを足しました。'), field('rule', 'フォルダの場所', null, { placeholder: example(), required: true }), button('rule', 'フォルダを足す', '', null, { class: 'button calm' }), note('rule'))),
+    form(() => change({ folder: { path: typed.rule } }, 'rule', { done: 'フォルダを足しました。' }), field('rule', 'フォルダの場所', null, { placeholder: example(), required: true }), button('rule', 'フォルダを足す', '', null, { class: 'button calm' }), note('rule'))),
   now.icons.length ? [h('h2', null, 'すぐに開くアイコン'),
     h('div', { class: 'settings-list' }, row('icon', 'LLM Wiki のアイコン', now.icon ? `${now.icons.join('と')}に置いてあります。開くと、wiki がブラウザで出ます。` : `${now.icons.join('と')}に置くと、いつでもダブルクリックで wiki を開けます。`,
       button('icon', now.icon ? 'アイコンを消す' : 'アイコンを置く', now.icon ? '消しています…' : '置いています…', () => putIcon(!now.icon)), trouble('icon')))] : null,
