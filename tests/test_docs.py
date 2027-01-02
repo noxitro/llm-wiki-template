@@ -92,6 +92,15 @@ class AgentTest(unittest.TestCase):
                 self.assertIn(word, told)
         self.assertIn("自分がサブエージェントである", ways[1][0])  # 任せた先が、また任せない
 
+    def test_the_same_topic_waits_for_the_one_behind(self) -> None:
+        """裏に任せるときも、頼まれて自分で書くときも、同じ話題を裏で書いている間は始めない。"""
+        for name in ("delegate", "asked"):
+            [told] = [line for line in read(PLUGIN / "rules" / f"{name}.md").splitlines() if "同じ話題のことを頼んだ `wiki-write`" in line]
+            for words in ("結果が届くまで", "同じページが 2 つできる"):
+                self.assertIn(words, told, name)
+        self.assertIn("\n4. 結果が届いたら", read(PLUGIN / "rules" / "delegate.md"))  # asked.md が、この名前で指している
+        self.assertIn("「結果が届いたら」", read(PLUGIN / "rules" / "asked.md"))
+
     def test_each_can_do_its_own_work_only(self) -> None:
         tools = {name: set(Doc.parse(read(path)).get("tools")) for name, path in AGENTS.items()}
         self.assertEqual(tools, {"wiki-review": {"Bash", "PowerShell", "Read"},  # 審査する側は、書くことも、ほかの AI に頼むこともできない
